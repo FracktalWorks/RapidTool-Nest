@@ -1,0 +1,23 @@
+---
+description: Run the nest2d-verifier subagent on the current working tree
+---
+
+Invoke the `nest2d-verifier` subagent to audit the current state of the codebase.
+
+The subagent will:
+1. Run `npx tsc --noEmit` and report errors (if any) — once `package.json` exists. Report "not yet scaffolded" instead if it doesn't, rather than failing confusingly.
+2. Grep the diff for the specific anti-patterns documented in the per-directory `CLAUDE.md` files:
+   - `packages/nest-core` importing React, DOM globals, or anything from `cad-ui`/`cad-core`/`src`
+   - `NestResult` shape drift between the client-worker adapter and the backend-job adapter
+   - `addPart` / `removePart` without paired `geometryCache.set` / `.delete`
+   - Rotation applied after translation, or sign convention inconsistent with "counter-clockwise positive"
+   - Whole-store subscriptions (`useNestStore()` / `useSheetStore()`) without a selector
+   - Cross-layer imports (`cad-core` → `cad-ui`, `cad-ui` → `src`, `nest-core` → anything in this repo)
+3. Verify the two invariants from the root `CLAUDE.md`:
+   - Compute-path parity — client and backend paths produce identical `NestResult` shapes
+   - Geometry-cache lifecycle — paired `set`/`delete`
+4. Return a punch list sorted by severity (BLOCKER / CRITICAL / HIGH / NIT) with file:line refs.
+
+Use this command after non-trivial changes — new features, refactors, anything touching the compute path or the two invariants. The subagent never modifies code; it only reports.
+
+Brief the agent with: the commit / files changed in this session (run `git status` first if unsure), and which invariant the change is most at risk of breaking.

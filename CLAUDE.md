@@ -1,0 +1,121 @@
+# RapidTool-Nest2D — Claude Project Brief
+
+Browser-based sheet-nesting app: import flat DXF parts → set quantities → configure a material sheet → auto-nest → export cut-ready DXF/ZIP for laser, plasma, router, or plotter. Same problem [nest2d](https://github.com/VovaStelmashchuk/nest2d) solves, built from scratch in RapidTool's own design system.
+
+**Status: pre-implementation.** This repo currently holds architecture, harness, and planning docs only — no application code yet. See [PROGRESS.md](PROGRESS.md) before assuming anything is built.
+
+Three-layer monorepo, same shape as Fixture/SoftJaws/ShadowBox, plus one new package specific to this product:
+
+```
+src/                      ← nest domain (parts, sheet, workflow)
+packages/cad-ui/          ← generic React UI (layout, primitives, branding) — copied from a sibling
+packages/cad-core/        ← pure 3D/mesh algorithms — reused narrowly (file-download, bbox math only)
+packages/nest-core/       ← pure 2D nesting compute: DXF I/O, polygon math, BLF/NFP algorithms — NEW, this repo's own package
+packages/storage/         ← project persistence (autosave, session) — copied from Fixture/ShadowBox, Phase 2
+```
+
+This file is loaded into **every** session, including subagents. Keep it lean — directory-specific rules live in the per-folder `CLAUDE.md` files below, which Claude additively loads when you work inside them.
+
+---
+
+## Where to find what
+
+| File | When it loads | What it covers |
+|---|---|---|
+| `CLAUDE.md` (this file) | Every session | Domain conventions, the two invariants, compute-path architecture, commands, house style |
+| `src/CLAUDE.md` | Working anywhere in `src/` | Layer-placement decision, dependency direction, feature shape, store rules |
+| `src/features/CLAUDE.md` | Working in a workflow step | The six steps, mandatory feature shape, step-content + compute-hook patterns, registration |
+| `packages/cad-ui/CLAUDE.md` | Editing the cad-ui package | What belongs / doesn't belong here, generic-stores API, forbidden imports |
+| `packages/cad-core/CLAUDE.md` | Editing the cad-core package | Why this package is used narrowly here (2D, not 3D) |
+| `packages/nest-core/CLAUDE.md` | Editing the nest-core package | The isomorphism rule, DXF I/O, algorithm modules, `NestResult` contract |
+| `packages/storage/CLAUDE.md` | Editing the storage package | Deferred to Phase 2 — what it will hold and why it isn't wired up yet |
+| `PROGRESS.md` | Look up before claiming anything is done | Authoritative status per workflow step and phase, current priorities, known issues — the project's memory across sessions |
+| `docs/PRD.md` | Before any scoping decision | Full product requirements: personas, use cases, feature scope, phased plan, open questions |
+
+---
+
+## Domain conventions — get these wrong and every layout silently breaks
+
+This is a flat, 2D-nesting app. No Z axis, no Three.js scene graph for the working geometry (a 3D preview, if ever added, is a display concern layered on top — not the source of truth).
+
+| Concept | Convention |
+|---|---|
+| Units | **Millimetres**, everywhere — parts, sheet dimensions, spacing/kerf. Matches nest2d and the rest of the RapidTool suite. Never mix in inches without an explicit, labelled conversion at the UI boundary. |
+| Sheet origin | `(0, 0)` at the sheet's **bottom-left** corner. `x` grows right, `y` grows up — standard right-handed 2D CAD convention, matching DXF's own coordinate space. |
+| Rotation | Degrees, **counter-clockwise positive**, applied about each part's own centroid *before* translating it into place. |
+| Part identity | A DXF file may contain multiple closed-loop parts. Each extracted part gets its own id; **quantity** is a separate field from part identity (one imported part, `quantity: 12`, is not twelve stored parts). |
+
+If you ever write a placement as `{x: rotationDeg, y: x}` or apply rotation after translation, you have already shipped the bug.
+
+---
+
+## Two invariants — break either and the system silently corrupts output
+
+### Invariant 1 — compute-path parity
+
+Nesting can run in **two places** (see "Compute architecture" below): a client-side Web Worker, or the shared `RapidTool-Backend` job queue for jobs past the complexity threshold. Both paths **must** resolve to the exact same result shape:
+
+```ts
+interface NestResult {
+  sheets: Array<{
+    placements: Array<{ partId: string; x: number; y: number; rotationDeg: number }>;
+  }>;
+  requested: number;   // total part instances requested
+  placed: number;      // total part instances actually placed
+  failureReason?: 'plate_too_small' | 'no_solution' | null;
+}
+```
+
+The review viewport and the DXF/ZIP exporter must be able to consume a `NestResult` **without caring which engine produced it**. If the client-worker adapter and the backend-job adapter ever diverge on this shape (field names, rotation sign, origin convention), the viewport or export will silently misrender for whichever path the user happened to take. Both adapters are thin wrappers around the *same* pure functions in `packages/nest-core/` — see that package's `CLAUDE.md` for why it must stay isomorphic.
+
+### Invariant 2 — geometry-cache lifecycle (adopt from day one)
+
+Parsed part outlines (polygon vertex arrays) are non-serialisable at any real scale and don't belong in Zustand directly — this is the same lesson SoftJaws already paid for with Three.js `Float32Array`s. Adopt the same pattern from the start:
+
+- A module-level `geometryCache: Map<partId, Polygon[]>` holds the actual outline data.
+- The Zustand store holds metadata only (id, name, bbox, quantity, rotation setting).
+- Every part added to the store MUST pair with a `geometryCache.set`; every part removed MUST pair with a `geometryCache.delete`.
+- Full session reset clears both.
+
+Do not defer this "until it's a problem" — retrofitting it after the store already holds raw geometry is exactly how SoftJaws shipped the bug it now documents as an invariant.
+
+---
+
+## Compute architecture — where nesting actually runs
+
+Decided after reviewing `RapidTool-Backend`'s existing `jobQueue.service.ts` (BACK-SCALE-02): don't build new infrastructure, use what's already there.
+
+- **Default path — client-side.** Nesting runs in a Web Worker in the browser, using `packages/nest-core`'s algorithm (bottom-left-fill for v1, no-fit-polygon for v1.1). Zero marginal server cost, matches how SoftJaws (CSG) and ShadowBox (OpenCV.js) already do heavy compute.
+- **Overflow path — shared backend job queue.** For jobs past a complexity threshold (define an equivalent to Fixture's ADR-03 — e.g. total placed-part instances × average polygon vertex count, or a wall-clock estimate from the client worker itself), submit to `RapidTool-Backend`'s existing job queue as a new `JobType.NEST_LAYOUT`, following the exact pattern `JobType.EXPORT_WORKPIECE` already established (`backend/src/services/jobQueue.service.ts` in [RapidTool-Backend](https://github.com/FracktalWorks/RapidTool-Backend)): Postgres-backed queue, `SELECT ... FOR UPDATE SKIP LOCKED` claiming, SSE progress, S3 input/output, presigned download URL.
+- **Important nuance:** `EXPORT_WORKPIECE` today is a durable-async *wrapper*, not a compute backend — the client still does the heavy lifting and just uploads the result. A `NEST_LAYOUT` job that actually computes server-side (rather than just tracking a client-computed result) needs a real runner — reuse `packages/nest-core` there too (see that package's isomorphism rule), don't write a second algorithm in Node.
+- **Capacity note:** the backend's worker pool caps at 5 concurrent jobs, shared across *all* job types in the whole backend, not per-product. Large Nest jobs compete with large Fixture exports for the same slots — budget for that when defining the complexity threshold, don't assume dedicated headroom.
+
+Full rationale and the options considered: `docs/PRD.md` §9.1 and §12.
+
+---
+
+## Commands
+
+Not yet available — `package.json` hasn't been scaffolded (Phase 0, not started). Once it is, this section should read like the sibling repos':
+
+```bash
+npx tsc --noEmit          # typecheck
+npm run lint              # eslint
+npm run dev                # vite dev server
+npm run build              # tsc -b && vite build
+```
+
+Update this section the moment the app is scaffolded — don't leave it aspirational.
+
+---
+
+## House style
+
+- Comments only when the WHY is non-obvious. Never explain WHAT (well-named identifiers do that).
+- No backwards-compat shims, no `// removed because…` comments, no half-implementations.
+- Match scope to the request — a bug fix is one fix, not surrounding cleanup.
+- File references in chat: markdown links `[file.tsx:42](src/file.tsx#L42)`, never bare paths or backticks.
+- After meaningful changes, update `PROGRESS.md` proactively. Don't ask first. (`/progress` runs this.)
+- After non-trivial changes to compute-path or invariant-touching code, run `/verify`.
+
+When in doubt, **read `docs/PRD.md` and `PROGRESS.md`**, not your assumptions about what's already built.
