@@ -1,6 +1,8 @@
 # `packages/cad-ui/` — Generic UI primitives + workflow scaffolding
 
-This package is copied from a sibling RapidTool product (ShadowBox is the closest architectural analog — browser-only, worker-driven, flat-input-to-manufacturable-output) as the Phase 0 starting point, then kept in sync with the family's shared conventions. It is the same single source of truth for generic, reusable UI across the RapidTool product family (Fixture, SoftJaws, ShadowBox, Nest) — not a fork with Nest-specific edits baked in.
+Copied in from **RapidTool-Fixture** (Phase 0, per explicit founder direction — the PRD's original plan nominated ShadowBox as the closest architectural analog, superseded), then pruned of every 3D/Three.js module: `controls/`, `transform/`, `viewport/`, `PositionControl`/`RotationControl`/`PartThumbnail` (3D-coordinate and mesh-thumbnail primitives), `transformStore`. Nest has no 3D viewport at all, so none of that applied.
+
+**Important, discovered during the copy — the "single source of truth" framing overstates reality.** Fixture's `cad-ui` has no `WorkflowNavigation`, no shadcn primitives (`Button`/`Accordion`/`Badge`/`DropdownMenu`), and no `branding/` folder — SoftJaws' copy has some of these, ShadowBox's has none either. The three sibling repos' `cad-ui` packages have genuinely diverged, not just theoretically. Don't assume a component documented in another repo's `CLAUDE.md` actually exists here — check `src/` in this package first. Missing pieces this repo needed were built locally in this app's own `src/` instead (`RapidToolLogo.tsx`, `ThemeToggle.tsx`, an inline step-nav in `ContextOptionsPanel`) — see `PROGRESS.md`'s Phase 0 notes for the full list and the promote-later plan.
 
 ## Hard rule — what belongs here
 
@@ -11,15 +13,15 @@ A component / hook / store belongs in `cad-ui` if and only if **another RapidToo
 
 If you find yourself writing `sheet` or `nestResult` or `partQuantity` in a file under `packages/cad-ui/`, **stop**. It belongs in `src/`, not here.
 
-## What lives in this package (inherited from siblings — keep in sync, don't drift needlessly)
+## What actually lives in this package (verified as of Phase 0 — not aspirational)
 
-- **UI primitives** (shadcn/Radix-based): `Button`, `DropdownMenu`, `Accordion`, `Badge`, `cn()`.
-- **Branding**: `RapidToolLogo`, `ThemeToggle` (framework-agnostic — receives `theme`/`setTheme` as props).
-- **Layout**: `DashboardLayout` + config types, `useDashboardLayout`.
+- **Layout**: `DashboardLayout` + config types (`layout/`).
 - **Sidebar / toolbar**: `SidebarIcon`, `SidebarIconGroup`, `SidebarDivider`, `SidebarSection`, `VerticalToolbar`.
 - **Panel primitives**: `CollapsiblePanel`, `LoadingIndicator`, `LoadingOverlay`.
-- **Inputs**: `NumberInput`, `PartThumbnail`, `StepProgress`, `SkipStep`.
-- **Generic stores** (Zustand): `useWorkflowStore` (configure Nest's 6 steps at startup), `useSelectionStore`, `useUIStore`, `useHistoryStore`.
+- **Inputs**: `NumberInput`, `StepProgress`, `SkipStep`. (Not here: `PartThumbnail` — dropped, it rendered a 3D mesh preview; a 2D DXF part thumbnail would need a different, SVG-outline-based component, not built yet.)
+- **Generic stores** (Zustand): `useWorkflowStore` (configured with Nest's 6 steps at startup, `src/layout/AppShell.tsx`), `useSelectionStore`, `useUIStore`, `useHistoryStore`.
+- **Utils**: `cn()`-equivalent helper (`utils/utils.ts`).
+- **Not here** (built locally in this app's `src/` instead, see above): shadcn primitives (`Button`/`Accordion`/`Badge`/`DropdownMenu`), branding (`RapidToolLogo`/`ThemeToggle`), `WorkflowNavigation`.
 
 ## New candidate for this package — evaluate, don't assume
 

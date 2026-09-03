@@ -1,11 +1,12 @@
-# `packages/cad-core/` — Pure 3D/mesh algorithms (used narrowly here)
+# `packages/cad-core/` — deliberately minimal, NOT copied from a sibling
 
-This package's charter, inherited from the sibling products, is **3D mesh** compute: STL parsing, CSG boolean ops, mesh export, 3D coordinate helpers. Nest is a **2D, DXF-based** app — most of `cad-core` doesn't apply here.
+**Resolved in Phase 0:** checked all three siblings (Fixture, SoftJaws, ShadowBox) — their `cad-core` packages are all the same shape, all carrying identical heavy peer deps (`three`, `three-bvh-csg`, `three-stdlib`, `manifold-3d`) for STL parsing, CSG, mesh export, 3D coordinate helpers. There's no lighter variant anywhere in the family to borrow. Copying any of them wholesale would drag full 3D-mesh tooling into a flat 2D DXF app for a single function's worth of benefit — so this package was built from scratch, minimal, instead of copied-and-pruned like `cad-ui` was.
 
-## What Nest actually reuses from this package
+## What's actually here
 
-- `downloadFile(data, name, mime)` — generic browser-download mechanics, used for DXF/ZIP export same as siblings use it for STL export.
-- Generic AABB / bounding-box math, if it's dimension-agnostic (2D bbox is a degenerate case of 3D bbox with z=0) — check before assuming; if the existing helper is hardcoded to `THREE.Box3`, write a small 2D-native version in `nest-core` instead of forcing a 3D type through a 2D problem.
+- `downloadFile(data, name, mime)` (`src/download.ts`) — the one piece worth pulling out of the siblings' `exportSTL.ts`, standalone, with its STL-specific neighbors left behind. Zero Three.js dependency in its own body — verified before extracting it.
+
+That's it for now. 2D bbox math lives in `packages/nest-core/src/geometry/polygon.ts` instead (see below) — it never needed a 3D-generic home at all.
 
 ## What does NOT belong here
 

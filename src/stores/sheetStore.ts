@@ -1,0 +1,46 @@
+/**
+ * sheetStore — material sheet configuration. Mirrors SoftJaws' viseStore
+ * role: global config every downstream step depends on.
+ */
+import { create } from 'zustand';
+import { devtools } from 'zustand/middleware';
+import { immer } from 'zustand/middleware/immer';
+
+export interface SheetState {
+  width: number;
+  height: number;
+  spacing: number;
+  sheetCount: number;
+}
+
+interface SheetActions {
+  updateSheet: (patch: Partial<SheetState>) => void;
+  resetSheet: () => void;
+}
+
+// nest2d's own defaults are a reasonable starting bar (docs/PRD.md §4/§10).
+const DEFAULT_SHEET: SheetState = {
+  width: 1219, // mm — a common 4x8ft sheet's shorter edge
+  height: 2438,
+  spacing: 3,
+  sheetCount: 1,
+};
+
+export const useSheetStore = create<SheetState & SheetActions>()(
+  devtools(
+    immer((set) => ({
+      ...DEFAULT_SHEET,
+
+      updateSheet: (patch) =>
+        set((state) => {
+          Object.assign(state, patch);
+        }),
+
+      resetSheet: () =>
+        set((state) => {
+          Object.assign(state, DEFAULT_SHEET);
+        }),
+    })),
+    { name: 'sheetStore' },
+  ),
+);

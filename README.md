@@ -10,7 +10,7 @@ Browser-based sheet-nesting app. Import flat DXF parts → set quantities → co
 
 ## Status
 
-**Pre-implementation.** This repo currently holds the product requirements, architecture reference, and Claude Code harness — no application code exists yet. See [`PROGRESS.md`](PROGRESS.md) for the live, authoritative status of every workflow step and project phase before assuming anything described below is actually built.
+**Phase 0 (scaffold) done. Phase 1 (real features) not started.** The app builds, typechecks, lints clean, and runs — all 6 workflow steps are wired end-to-end — but DXF parsing, the nesting algorithm, and DXF export are all documented stubs. See [`PROGRESS.md`](PROGRESS.md) for the live, authoritative status of every workflow step and project phase before assuming anything described below actually works.
 
 ---
 
@@ -49,18 +49,16 @@ For the Claude Code project brief (conventions, invariants, dependency rules), s
 
 ---
 
-## Tech stack (planned)
+## Tech stack
 
-| Layer | Technology |
-|---|---|
-| Framework | React 18+ / TypeScript / Vite — matching the rest of the suite |
-| State | Zustand |
-| Styling | Tailwind CSS + shadcn/ui (via `cad-ui`) |
-| 2D rendering | SVG/Canvas viewport for sheet layouts (new — the suite's other products are 3D-first) |
-| Nesting engine | Hand-rolled bottom-left-fill (v1), no-fit-polygon (v1.1), possibly WASM-accelerated |
-| Overflow compute | [RapidTool-Backend](https://github.com/FracktalWorks/RapidTool-Backend) job queue (Postgres + SSE + S3) |
-
-Not yet scaffolded — see [`PROGRESS.md`](PROGRESS.md) Phase 0.
+| Layer | Technology | Status |
+|---|---|---|
+| Framework | React 18 / TypeScript / Vite 7 | In place |
+| State | Zustand | In place |
+| Styling | Tailwind CSS v4 (`@tailwindcss/vite`) — no shadcn/ui yet, see `PROGRESS.md`'s Phase 0 notes on the `cad-ui` gap | In place, minimal |
+| 2D rendering | SVG/Canvas viewport for sheet layouts (new — the suite's other products are 3D-first) | Placeholder only (`Viewport2D`) |
+| Nesting engine | Hand-rolled bottom-left-fill (v1), no-fit-polygon (v1.1), possibly WASM-accelerated | Not implemented — Phase 1 |
+| Overflow compute | [RapidTool-Backend](https://github.com/FracktalWorks/RapidTool-Backend) job queue (Postgres + SSE + S3) | Not wired up — Phase 3 |
 
 ---
 
@@ -82,4 +80,9 @@ Not yet scaffolded — see [`PROGRESS.md`](PROGRESS.md) Phase 0.
 
 ## Getting started
 
-Nothing to run yet — Phase 0 (repo scaffold: `package.json`, workspaces, copying `cad-ui`/`cad-core` from a sibling) hasn't started. Check [`PROGRESS.md`](PROGRESS.md) for current priorities before picking up work.
+```bash
+npm install
+npm run dev       # http://localhost:5173
+```
+
+The app runs — 6-step shell, real Sheet Setup controls, everything else a labeled stub. Check [`PROGRESS.md`](PROGRESS.md) for exactly what's real vs. stubbed and current priorities before picking up work.

@@ -2,7 +2,7 @@
 
 Browser-based sheet-nesting app: import flat DXF parts → set quantities → configure a material sheet → auto-nest → export cut-ready DXF/ZIP for laser, plasma, router, or plotter. Same problem [nest2d](https://github.com/VovaStelmashchuk/nest2d) solves, built from scratch in RapidTool's own design system.
 
-**Status: pre-implementation.** This repo currently holds architecture, harness, and planning docs only — no application code yet. See [PROGRESS.md](PROGRESS.md) before assuming anything is built.
+**Status: Phase 0 done, Phase 1 not started.** The app scaffolds, builds, and runs — 6-step shell, stores, gates all wired — but every actual feature (DXF parsing, the nesting algorithm, DXF export) is a stub that throws "not implemented yet." See [PROGRESS.md](PROGRESS.md) before assuming any given step actually works.
 
 Three-layer monorepo, same shape as Fixture/SoftJaws/ShadowBox, plus one new package specific to this product:
 
@@ -96,16 +96,14 @@ Full rationale and the options considered: `docs/PRD.md` §9.1 and §12.
 
 ## Commands
 
-Not yet available — `package.json` hasn't been scaffolded (Phase 0, not started). Once it is, this section should read like the sibling repos':
-
 ```bash
-npx tsc --noEmit          # typecheck
+npx tsc -b --noEmit       # typecheck
 npm run lint              # eslint
 npm run dev                # vite dev server
-npm run build              # tsc -b && vite build
+npm run build              # vite build
 ```
 
-Update this section the moment the app is scaffolded — don't leave it aspirational.
+The `nest-verifier` agent (in `.claude/agents/`) runs the typecheck plus an invariant + anti-pattern grep. Invoke via `/verify` after non-trivial changes.
 
 ---
 

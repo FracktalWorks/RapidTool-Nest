@@ -180,7 +180,7 @@ Options considered and why Option A (client-first) won over a from-scratch backe
 
 ### Phase 0 — Setup
 - Scaffold `package.json` + workspaces in this repo (`RapidTool-Nest`) following the Fixture/SoftJaws/ShadowBox monorepo shape: `src/`, `packages/cad-ui/`, `packages/cad-core/`, `packages/nest-core/`, `packages/storage/`.
-- Copy `cad-ui` and `cad-core` from the most structurally similar sibling (ShadowBox is the closest analog: browser-only, worker-driven, 2D-input-to-manufacturable-output) as the starting point, then prune what's irrelevant.
+- Copy `cad-ui` and `cad-core` from the most structurally similar sibling as the starting point, then prune what's irrelevant. **Superseded in execution:** `cad-ui` was copied from Fixture per explicit founder direction, not ShadowBox as planned here; `cad-core` was built minimal rather than copied at all, once all three siblings turned out to share the same heavy 3D-mesh peer deps with nothing lighter to borrow. See `PROGRESS.md`'s Phase 0 notes and `packages/cad-core/CLAUDE.md` for the reasoning.
 - Stand up the empty `DashboardLayout` shell with the 6 workflow steps registered (stubs) and step gates wired, before any real feature logic — fastest way to get something demoable and to validate the design-system reuse assumption (§8) early.
 - **Status: not started.** See `PROGRESS.md` for the live checklist — that file is authoritative over this section for day-to-day status; this section is the plan, not the tracker.
 
