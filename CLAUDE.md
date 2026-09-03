@@ -1,4 +1,4 @@
-# RapidTool-Nest2D — Claude Project Brief
+# RapidTool-Nest — Claude Project Brief
 
 Browser-based sheet-nesting app: import flat DXF parts → set quantities → configure a material sheet → auto-nest → export cut-ready DXF/ZIP for laser, plasma, router, or plotter. Same problem [nest2d](https://github.com/VovaStelmashchuk/nest2d) solves, built from scratch in RapidTool's own design system.
 

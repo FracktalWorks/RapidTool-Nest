@@ -1,6 +1,6 @@
 # `src/` — Application layer
 
-Nest2D domain code. Knows about parts, sheets, quantities, placements, workflow. Imports `cad-ui`, `cad-core`, and `nest-core`, never the reverse.
+Nest domain code. Knows about parts, sheets, quantities, placements, workflow. Imports `cad-ui`, `cad-core`, and `nest-core`, never the reverse.
 
 ## Layer-placement decision
 
@@ -10,7 +10,7 @@ Before adding any new file, answer this in order:
 Pure logic, no React, no DOM?
    ├─ Nesting/DXF domain (would this run in the Node backend job too?) → packages/nest-core/
    ├─ Generic mesh/file/bbox utility (would PCB/Fixture/SoftJaws also use it?) → packages/cad-core/
-   └─ Nest2D UI-adjacent, not portable                                → src/features/<step>/utils/
+   └─ Nest UI-adjacent, not portable                                → src/features/<step>/utils/
 
 React component or hook?
    ├─ Zero domain knowledge (Button, NumberInput, ViewCube, cn, generic stores)

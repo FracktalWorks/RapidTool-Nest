@@ -10,4 +10,4 @@ The Phase 1 exit criterion (`docs/PRD.md` §11) is the core loop working end-to-
 
 - `useFileSession` — the current in-progress project's state (imported parts, sheet config, last `NestResult`) as a single reopenable unit.
 - `FileAutoSave` — periodic snapshot so a browser refresh doesn't lose an in-progress nest job.
-- `UndoRedoManager` — if the app ends up needing undo/redo on the sheet-setup or quantities steps; evaluate whether Nest2D's linear-workflow shape actually needs this before copying it wholesale.
+- `UndoRedoManager` — if the app ends up needing undo/redo on the sheet-setup or quantities steps; evaluate whether Nest's linear-workflow shape actually needs this before copying it wholesale.

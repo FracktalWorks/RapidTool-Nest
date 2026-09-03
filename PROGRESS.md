@@ -1,4 +1,4 @@
-# RapidTool-Nest2D — Progress
+# RapidTool-Nest — Progress
 
 **Last updated:** 2026-09-03
 **Branch:** `main`
@@ -17,7 +17,7 @@ Architecture, harness, and planning docs exist. No application code exists yet. 
 ### Phase 0 — Setup
 - [x] PRD written and reviewed (`docs/PRD.md`)
 - [x] Root + per-package `CLAUDE.md` architecture reference written
-- [x] `.claude/` harness (settings, hooks, `/progress`, `/verify`, `nest2d-verifier` agent) in place
+- [x] `.claude/` harness (settings, hooks, `/progress`, `/verify`, `nest-verifier` agent) in place
 - [x] `PROGRESS.md` (this file) established
 - [ ] `package.json` + monorepo workspace scaffolded
 - [ ] `cad-ui` and `cad-core` copied in from a sibling repo (ShadowBox is the nominated closest analog) and pruned
@@ -71,12 +71,13 @@ Architecture, harness, and planning docs exist. No application code exists yet. 
 
 ## Open questions still blocking real scoping (from `docs/PRD.md` §12 — unresolved as of this update)
 
-1. Product naming — "RapidTool Nest2D" is the repo name; final product name not yet confirmed.
-2. Business model — free suite add-on vs. bundled vs. metered, undecided.
-3. DXF-only vs. DXF+SVG import scope for v1 — undecided.
-4. Cross-suite integration depth/priority — undecided.
+1. Business model — free suite add-on vs. bundled vs. metered, undecided.
+2. DXF-only vs. DXF+SVG import scope for v1 — undecided.
+3. Cross-suite integration depth/priority — undecided.
 
-(Compute-location, the PRD's original open question #1, is **resolved** — see root `CLAUDE.md`'s "Compute architecture" section: client-side Web Worker by default, `RapidTool-Backend`'s existing job queue as the overflow path via a new `JobType.NEST_LAYOUT`.)
+**Resolved this session:**
+- Compute location — client-side Web Worker by default, `RapidTool-Backend`'s existing job queue as the overflow path via a new `JobType.NEST_LAYOUT`. See root `CLAUDE.md`'s "Compute architecture" section.
+- Product naming — renamed from `RapidTool-Nest2D` to **`RapidTool-Nest`**, deliberately, to avoid a name this close to the reference project's own ("nest2d").
 
 ---
 
@@ -91,3 +92,4 @@ None yet — no code exists to have issues in.
 | Date | Summary |
 |---|---|
 | 2026-09-03 | Repo initialized. PRD, root + per-package `CLAUDE.md` files, `.claude/` harness, this file, and `README.md` written and committed. No application code yet. |
+| 2026-09-03 | Renamed product/repo from `RapidTool-Nest2D` to `RapidTool-Nest` across all docs and the harness (`nest2d-verifier` → `nest-verifier`), to avoid a name this close to the reference project's own. GitHub-side repo rename still pending — no tool available in this session to do it directly; needs a manual rename in repo Settings (see note to founder). |

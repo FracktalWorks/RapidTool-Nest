@@ -1,4 +1,4 @@
-# RapidTool Nest2D — Product Requirements Document
+# RapidTool Nest — Product Requirements Document
 ### A sheet-nesting workflow app for the RapidTool suite, built to nest2d's problem, RapidTool's design system
 
 **Status:** Living document — architecture decisions get updated here as they're resolved, not left stale
@@ -136,13 +136,13 @@ Following the "would another RapidTool product use this unchanged?" test from `p
 
 **What already exists there, reusable as-is:** a generic, durable, Postgres-backed job queue — `SELECT ... FOR UPDATE SKIP LOCKED` claiming, max 5 concurrent jobs, SSE progress streaming per job, S3 input/output, presigned download URLs, priority + queue-position estimate. It currently supports one `JobType`: `EXPORT_WORKPIECE`, built for Fixture designs exceeding a complexity threshold (ADR-03: triangles × components > 2,000,000).
 
-**Important nuance, not to gloss over:** `EXPORT_WORKPIECE` today is a durable-async *wrapper*, not a compute backend — read `runExportWorkpiece()` in that file. Phase 1 (current, there) is "client pre-computes the export and uploads to S3; backend just verifies the file and hands back a durable download URL." Actual server-side *compute* is explicitly still a "Phase 2 (future)" note in that file. So adding Nest2D's overflow path gets durable async + progress + resumable download for free, but if it needs to actually *compute* server-side (rather than just track a client-computed result), someone has to write that runner.
+**Important nuance, not to gloss over:** `EXPORT_WORKPIECE` today is a durable-async *wrapper*, not a compute backend — read `runExportWorkpiece()` in that file. Phase 1 (current, there) is "client pre-computes the export and uploads to S3; backend just verifies the file and hands back a durable download URL." Actual server-side *compute* is explicitly still a "Phase 2 (future)" note in that file. So adding Nest's overflow path gets durable async + progress + resumable download for free, but if it needs to actually *compute* server-side (rather than just track a client-computed result), someone has to write that runner.
 
 **The plan:**
 - **Default path:** nesting runs in a Web Worker in the browser, using `packages/nest-core`'s algorithm (BLF for v1, NFP for v1.1). Zero marginal server cost — matches how SoftJaws (CSG) and ShadowBox (OpenCV.js) already do heavy compute.
-- **Overflow path:** define a Nest2D-equivalent complexity threshold (e.g. total placed-part instances × average polygon vertex count, or a wall-clock estimate reported by the client worker itself before committing to a full run). Past it, submit to `RapidTool-Backend` as a new `JobType.NEST_LAYOUT`, following `EXPORT_WORKPIECE`'s exact pattern.
+- **Overflow path:** define a Nest-equivalent complexity threshold (e.g. total placed-part instances × average polygon vertex count, or a wall-clock estimate reported by the client worker itself before committing to a full run). Past it, submit to `RapidTool-Backend` as a new `JobType.NEST_LAYOUT`, following `EXPORT_WORKPIECE`'s exact pattern.
 - **The overflow runner reuses `packages/nest-core`**, not a second hand-written Node algorithm — this is *why* `nest-core` must stay isomorphic (§8, and see its own `CLAUDE.md`).
-- **Capacity note:** the backend's worker pool caps at 5 concurrent jobs, shared across *all* job types in the whole backend, not per-product. Large Nest2D jobs will compete with large Fixture exports for the same slots — a real capacity-planning input, not a hypothetical.
+- **Capacity note:** the backend's worker pool caps at 5 concurrent jobs, shared across *all* job types in the whole backend, not per-product. Large Nest jobs will compete with large Fixture exports for the same slots — a real capacity-planning input, not a hypothetical.
 
 Options considered and why Option A (client-first) won over a from-scratch backend (nest2d's own approach) or a naive hybrid: client-side compute costs RapidTool nothing per job regardless of concurrent users, matching every other RapidTool product's cost model; nest2d's own server-cost/credit-metering model is a symptom of *not* having this option, not evidence it's necessary. The "hybrid" isn't even new work — it's already-existing shared infrastructure once `NEST_LAYOUT` is added.
 
@@ -179,7 +179,7 @@ Options considered and why Option A (client-first) won over a from-scratch backe
 ## 11. Engineering project plan
 
 ### Phase 0 — Setup
-- Scaffold `package.json` + workspaces in this repo (`RapidTool-Nest2D`) following the Fixture/SoftJaws/ShadowBox monorepo shape: `src/`, `packages/cad-ui/`, `packages/cad-core/`, `packages/nest-core/`, `packages/storage/`.
+- Scaffold `package.json` + workspaces in this repo (`RapidTool-Nest`) following the Fixture/SoftJaws/ShadowBox monorepo shape: `src/`, `packages/cad-ui/`, `packages/cad-core/`, `packages/nest-core/`, `packages/storage/`.
 - Copy `cad-ui` and `cad-core` from the most structurally similar sibling (ShadowBox is the closest analog: browser-only, worker-driven, 2D-input-to-manufacturable-output) as the starting point, then prune what's irrelevant.
 - Stand up the empty `DashboardLayout` shell with the 6 workflow steps registered (stubs) and step gates wired, before any real feature logic — fastest way to get something demoable and to validate the design-system reuse assumption (§8) early.
 - **Status: not started.** See `PROGRESS.md` for the live checklist — that file is authoritative over this section for day-to-day status; this section is the plan, not the tracker.
@@ -214,7 +214,7 @@ DXF parsing and the nesting algorithm are the two components with no RapidTool p
 ## 12. Open questions
 
 1. ~~Compute location~~ — **Resolved**, see §9.1: client-side default, `RapidTool-Backend` job queue overflow.
-2. **Product naming.** This repo is named `RapidTool-Nest2D`. An earlier draft of this PRD flagged a name this close to the reference project's own ("nest2d") as a real trademark/confusion risk worth avoiding deliberately — worth confirming this was a conscious call and not just momentum from the repo already being created under that name, since renaming later touches branding, URLs, and the suite's cross-links.
+2. ~~Product naming~~ — **Resolved.** Renamed from the repo's initial `RapidTool-Nest2D` to **`RapidTool-Nest`**, specifically to put clear distance between this product and the reference project's own name ("nest2d") — a deliberate call, not left to momentum from how the repo happened to be created.
 3. **Business model:** does this ship free (loss-leader / suite-value-add), bundled into an existing RapidTool plan, or does it need its own metering like nest2d's credit system? Affects whether Phase 3 needs real billing work, and interacts with §9.1's compute-cost model (client-side compute is "free" to RapidTool regardless of the business model chosen, which somewhat decouples this decision from the architecture one).
 4. **DXF-only or DXF+SVG import?** nest2d has drifted to DXF-only in practice; confirm that's the right v1 scope for this audience.
 5. **Cross-suite integration depth:** is "nest a profile exported from another RapidTool product" a real, prioritized use case, or a nice-to-have for later? Changes whether Phase 3's integration work should move earlier.

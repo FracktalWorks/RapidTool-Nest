@@ -59,7 +59,7 @@ export function <Step>StepContent() {
 ## Workflow registration
 
 The step is registered in:
-1. `src/workflow/steps.ts` — adds to the `NEST2D_WORKFLOW_STEPS` array.
+1. `src/workflow/steps.ts` — adds to the `NEST_WORKFLOW_STEPS` array.
 2. `src/workflow/stepConfig.ts` — labels, description, icon, skippable flag.
 3. `src/workflow/gates.ts` — when the step becomes available.
 4. `src/components/ContextOptionsPanel/` — maps step id → step content component.

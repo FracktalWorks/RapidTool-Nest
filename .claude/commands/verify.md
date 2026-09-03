@@ -1,8 +1,8 @@
 ---
-description: Run the nest2d-verifier subagent on the current working tree
+description: Run the nest-verifier subagent on the current working tree
 ---
 
-Invoke the `nest2d-verifier` subagent to audit the current state of the codebase.
+Invoke the `nest-verifier` subagent to audit the current state of the codebase.
 
 The subagent will:
 1. Run `npx tsc --noEmit` and report errors (if any) — once `package.json` exists. Report "not yet scaffolded" instead if it doesn't, rather than failing confusingly.

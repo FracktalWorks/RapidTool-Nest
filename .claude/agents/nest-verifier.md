@@ -1,6 +1,6 @@
 ---
-name: nest2d-verifier
-description: Verifies code edits to RapidTool-Nest2D don't violate project invariants. Invoke after non-trivial changes, especially anything touching the compute path (client worker vs. backend job) or nest-core. Fast — runs tsc (once scaffolded) and greps the diff for the specific risks this architecture is prone to. Returns PASS or a punch list. Never fixes anything.
+name: nest-verifier
+description: Verifies code edits to RapidTool-Nest don't violate project invariants. Invoke after non-trivial changes, especially anything touching the compute path (client worker vs. backend job) or nest-core. Fast — runs tsc (once scaffolded) and greps the diff for the specific risks this architecture is prone to. Returns PASS or a punch list. Never fixes anything.
 tools: Read, Grep, Glob, Bash
 model: haiku
 ---

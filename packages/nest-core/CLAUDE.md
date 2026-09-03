@@ -1,6 +1,6 @@
 # `packages/nest-core/` — Pure 2D nesting compute (this repo's own package)
 
-This is Nest2D's equivalent of `cad-core`, but for the 2D nesting domain instead of 3D mesh ops. It doesn't exist in the sibling repos — it's new, and it's the one package in this monorepo where getting the charter right matters most.
+This is Nest's equivalent of `cad-core`, but for the 2D nesting domain instead of 3D mesh ops. It doesn't exist in the sibling repos — it's new, and it's the one package in this monorepo where getting the charter right matters most.
 
 ## The hard rule that makes this package different from a normal "pure logic" package
 
