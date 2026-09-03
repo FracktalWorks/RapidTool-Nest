@@ -18,3 +18,4 @@ npm-debug.log*
 *.sw?
 .vite/
 coverage/
+*.tsbuildinfo

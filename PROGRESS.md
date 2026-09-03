@@ -1,36 +1,42 @@
 # RapidTool-Nest — Progress
 
 **Last updated:** 2026-09-03
-**Branch:** `main`
+**Branch:** `claude/phase-0-scaffold` (PR pending)
 **This file is the project's memory across sessions until the project ships.** Read it before claiming any step is done; update it proactively after any meaningful change (`/progress` runs the checklist). If this file and a `CLAUDE.md` disagree, this file wins for *current status* — but flag the mismatch so the `CLAUDE.md` gets corrected too.
 
 ---
 
 ## Where things stand, in one line
 
-Architecture, harness, and planning docs exist. No application code exists yet. Nothing has been scaffolded — no `package.json`, no build, no dev server. Phase 0 (below) has not started.
+Phase 0 is functionally done: the app scaffolds, builds, typechecks, and lints clean, with all 6 workflow steps wired end-to-end as stubs. Every actual feature (DXF parsing, the nesting algorithm, DXF export) is still a documented "not implemented yet" throw — Phase 1 work, not started.
 
 ---
 
 ## Phase checklist (from `docs/PRD.md` §11)
 
-### Phase 0 — Setup
+### Phase 0 — Setup — DONE
 - [x] PRD written and reviewed (`docs/PRD.md`)
 - [x] Root + per-package `CLAUDE.md` architecture reference written
 - [x] `.claude/` harness (settings, hooks, `/progress`, `/verify`, `nest-verifier` agent) in place
 - [x] `PROGRESS.md` (this file) established
-- [ ] `package.json` + monorepo workspace scaffolded
-- [ ] `cad-ui` and `cad-core` copied in from a sibling repo (ShadowBox is the nominated closest analog) and pruned
-- [ ] Empty `DashboardLayout` shell with the 6 workflow steps registered as stubs, gates wired
-- [ ] Confirm the design-system-reuse assumption (`docs/PRD.md` §8) holds once real code lands here
+- [x] `package.json` + npm workspace scaffolded (`packages/*`) — React 18, Vite 7, Tailwind v4, Zustand
+- [x] `cad-ui` copied in from **RapidTool-Fixture** (founder's explicit call, not ShadowBox as originally planned in the PRD — Fixture was the base actually used) and pruned of every 3D/Three.js module (`controls/`, `transform/`, `viewport/`, `PositionControl`/`RotationControl`/`PartThumbnail`, `transformStore`) — Nest2D has no 3D viewport at all
+- [x] `cad-core` built **minimal**, not copied — deliberate deviation from the PRD's original "copy and prune" plan. Fixture's, SoftJaws', and ShadowBox's cad-core all carry identical heavy peer deps (`three`, `three-bvh-csg`, `three-stdlib`, `manifold-3d`) with no lighter variant anywhere in the family to borrow instead; copying any of them wholesale would drag 3D-mesh tooling into a flat 2D DXF app for zero benefit. Only `downloadFile()` was worth keeping — extracted standalone into `packages/cad-core/src/download.ts`.
+- [x] `nest-core` skeleton created — `types.ts` (`NestResult`, `Part`, `Polygon`, `SheetConfig`), `geometry/polygon.ts` (bbox/rotate/translate, implemented), `dxf/parser.ts` + `dxf/writer.ts` + `algorithms/nestBLF.ts` (typed, throw "not implemented yet" — Phase 1)
+- [x] Empty `DashboardLayout` shell with the 6 workflow steps registered as stubs, gates wired (`src/workflow/`, `src/components/ContextOptionsPanel/`, one `<Step>StepContent.tsx` per step)
+- [x] `nestStore` / `sheetStore` / `geometryCache` (Invariant 2) stood up
+- [x] Build pipeline verified working: `npm install`, `npx tsc -b --noEmit`, `npm run lint`, `npm run build`, and a dev-server smoke check (module graph transforms and serves with no errors) all pass clean as of this commit
+- [ ] Confirm the design-system-reuse assumption (`docs/PRD.md` §8) holds at real feature scale — Phase 0 only proves the shell; Phase 1's real step logic is the actual test
+
+**Known gap opened by the cad-ui swap:** Fixture's `cad-ui` has no `WorkflowNavigation`, no `Button`/`Accordion`/`Badge`/`DropdownMenu` (shadcn primitives), and no `branding/` (SoftJaws' `cad-ui` has some of these; ShadowBox's has none either — the three sibling copies have genuinely diverged, not just theoretically). Built local, minimal stand-ins instead of pulling more from other repos: `src/components/RapidToolLogo.tsx`, `src/components/ThemeToggle.tsx` (plain button + `data-theme`, no `next-themes`), and an inline step-nav footer in `ContextOptionsPanel` (no shared `WorkflowNavigation`). Candidates to promote to `cad-ui` — or reconcile with the sibling repos' versions — once a second thing needs them; not a Phase 0 blocker.
 
 ### Phase 1 — MVP core loop
-- [ ] Step 1 — Import: DXF parsing spike (`nest-core`), part extraction, thumbnails
-- [ ] Step 2 — Quantities & rotation
-- [ ] Step 3 — Sheet setup + pre-flight validation
-- [ ] Step 4 — BLF nesting algorithm in a Web Worker, `NestResult` contract implemented
-- [ ] Step 5 — 2D result viewport (`Viewport2D`), placed/unplaced readout
-- [ ] Step 6 — DXF export, single + multi-sheet ZIP
+- [ ] Step 1 — Import: DXF parsing spike (`nest-core`'s `parseDXF`, currently throws), part extraction, thumbnails
+- [ ] Step 2 — Quantities & rotation (UI stub exists, no real controls yet)
+- [ ] Step 3 — Sheet setup — **UI is real**, wired to `sheetStore` (width/height/spacing/sheetCount via `NumberInput`); pre-flight "sheet too small" validation against actual part bboxes still stubbed (`sheetFitsLargestPart` in `ContextOptionsPanel` is a placeholder `true`)
+- [ ] Step 4 — BLF nesting algorithm in a Web Worker, `NestResult` contract implemented — `useNest()` hook exists and calls `nestBLF()` synchronously (no worker yet, `nestBLF` itself throws)
+- [ ] Step 5 — 2D result viewport (`Viewport2D`) — placeholder text only, no real sheet rendering
+- [ ] Step 6 — DXF export, single + multi-sheet ZIP (`writeDXF` throws)
 - [ ] **Exit criterion not yet met**: real shop DXFs in → nested layout → cut-ready files out
 
 ### Phase 2 — Quality & parity gaps
@@ -51,21 +57,21 @@ Architecture, harness, and planning docs exist. No application code exists yet. 
 
 | # | Step | Status |
 |---|---|---|
-| 1 | Import | Not started — spec in `docs/PRD.md` §7, dir shape in `src/features/CLAUDE.md` |
-| 2 | Quantities & Rotation | Not started |
-| 3 | Sheet Setup | Not started |
-| 4 | Nest | Not started — this is where the compute-path architecture (root `CLAUDE.md`) actually gets exercised for the first time |
-| 5 | Review Results | Not started |
-| 6 | Export | Not started |
+| 1 | Import | Stub UI wired into the real workflow; no upload/parsing logic |
+| 2 | Quantities & Rotation | Stub UI; no controls yet |
+| 3 | Sheet Setup | **Real** — live `NumberInput` controls bound to `sheetStore` |
+| 4 | Nest | Stub UI + a real `useNest()` hook shape; underlying algorithm not implemented |
+| 5 | Review Results | Stub — reads `nestStore.result` correctly, nothing to show yet since nothing can produce a result |
+| 6 | Export | Stub — disabled button, `writeDXF` not implemented |
 
 ---
 
 ## What's next (priority order)
 
-1. Scaffold `package.json` + workspaces, copy `cad-ui`/`cad-core` from ShadowBox, stand up the empty step shell (rest of Phase 0).
-2. Spike DXF parsing in `nest-core` — flagged in the PRD as the riskiest new dependency; do this before committing to a full Step 1 UI.
-3. Spike the BLF nesting algorithm in a Worker — second-riskiest item, de-risk alongside DXF parsing.
-4. Everything else in Phase 1 follows once those two spikes de-risk the unknowns.
+1. Spike DXF parsing in `nest-core`'s `parseDXF` — the riskiest remaining unknown (arc/spline tessellation, which JS DXF library to lean on). Do this before investing more in Step 1's UI.
+2. Spike the BLF nesting algorithm (`nestBLF`) — second-riskiest item, de-risk alongside DXF parsing per the PRD's sequencing rationale.
+3. Once both spike results land: wire Step 4 into an actual Web Worker (currently synchronous in `useNest()`), and implement the sheet-fit pre-flight check in Step 3/`ContextOptionsPanel` using real part bboxes instead of the placeholder `true`.
+4. Steps 2, 5, 6 follow once 1 and 4 produce real data to build against.
 
 ---
 
@@ -75,15 +81,20 @@ Architecture, harness, and planning docs exist. No application code exists yet. 
 2. DXF-only vs. DXF+SVG import scope for v1 — undecided.
 3. Cross-suite integration depth/priority — undecided.
 
-**Resolved this session:**
+**Resolved:**
 - Compute location — client-side Web Worker by default, `RapidTool-Backend`'s existing job queue as the overflow path via a new `JobType.NEST_LAYOUT`. See root `CLAUDE.md`'s "Compute architecture" section.
 - Product naming — renamed from `RapidTool-Nest2D` to **`RapidTool-Nest`**, deliberately, to avoid a name this close to the reference project's own ("nest2d").
+- `cad-ui` source repo — Fixture, per explicit founder direction (PRD originally nominated ShadowBox; superseded).
 
 ---
 
 ## Known issues
 
-None yet — no code exists to have issues in.
+| Issue | Severity | Notes |
+|---|---|---|
+| GitHub repo rename to `RapidTool-Nest` was pending a manual step | Resolved | Repo is live at `github.com/FracktalWorks/RapidTool-Nest`; confirmed via a successful push in this session. |
+| `sheetFitsLargestPart` gate is a placeholder (`true` whenever the sheet has positive dimensions) | Low, tracked | Real check needs per-part bbox data, which doesn't exist until Step 1 is real. Flagged inline in `ContextOptionsPanel`. |
+| `cad-ui`'s `WorkflowNavigation`/shadcn-primitives/branding gap (see Phase 0 notes above) | Low, tracked | Working around it locally in `src/`; not blocking. |
 
 ---
 
@@ -92,4 +103,5 @@ None yet — no code exists to have issues in.
 | Date | Summary |
 |---|---|
 | 2026-09-03 | Repo initialized. PRD, root + per-package `CLAUDE.md` files, `.claude/` harness, this file, and `README.md` written and committed. No application code yet. |
-| 2026-09-03 | Renamed product/repo from `RapidTool-Nest2D` to `RapidTool-Nest` across all docs and the harness (`nest2d-verifier` → `nest-verifier`), to avoid a name this close to the reference project's own. GitHub-side repo rename still pending — no tool available in this session to do it directly; needs a manual rename in repo Settings (see note to founder). |
+| 2026-09-03 | Renamed product/repo from `RapidTool-Nest2D` to `RapidTool-Nest` across all docs and the harness (`nest2d-verifier` → `nest-verifier`), to avoid a name this close to the reference project's own. |
+| 2026-09-03 | **Phase 0 complete.** Scaffolded the app (package.json/workspaces, Vite, Tailwind v4, TypeScript). Copied `cad-ui` from Fixture (per founder direction) and pruned its 3D-only modules. Built a deliberately minimal `cad-core` instead of copying one (see Phase 0 notes). Stood up `nest-core`'s typed skeleton. Wired the 6-step `DashboardLayout` shell end-to-end with gates, stores, and stub step content. Verified clean `tsc`, `eslint`, and `vite build`, plus a dev-server smoke check. |
