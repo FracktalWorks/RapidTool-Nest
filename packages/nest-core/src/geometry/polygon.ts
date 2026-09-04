@@ -4,6 +4,17 @@
  */
 import type { Point, Polygon } from '../types';
 
+/** Signed area (shoelace formula) — positive for CCW winding, negative for CW. */
+export function area(polygon: Polygon): number {
+  let sum = 0;
+  for (let i = 0; i < polygon.length; i++) {
+    const a = polygon[i];
+    const b = polygon[(i + 1) % polygon.length];
+    sum += a.x * b.y - b.x * a.y;
+  }
+  return sum / 2;
+}
+
 export function boundingBox(polygon: Polygon): { width: number; height: number } {
   if (polygon.length === 0) return { width: 0, height: 0 };
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;

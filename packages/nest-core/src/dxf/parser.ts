@@ -1,13 +1,129 @@
 /**
  * DXF parser — extracts closed-loop part outlines from an uploaded DXF file.
  *
- * NOT IMPLEMENTED YET. This is Phase 1's riskiest spike (PROGRESS.md,
- * "What's next" #2) — arc/polyline/spline tessellation into Polygon[], one
- * Part per closed loop. Evaluate an existing JS DXF library before hand-
- * rolling this; see docs/PRD.md §9.3.
+ * Uses the `dxf` npm package (pure JS, no DOM/Node-only APIs — safe for the
+ * isomorphism rule in this package's CLAUDE.md) for entity parsing and
+ * per-entity tessellation: it already turns ARC/CIRCLE/ELLIPSE/SPLINE and
+ * bulged LWPOLYLINE/POLYLINE segments into flat point arrays, resolving
+ * block INSERT transforms along the way (`Helper.toPolylines()`).
+ *
+ * What this file adds on top: DXF entities that are inherently closed
+ * (a closed LWPOLYLINE, a full circle) map 1:1 to a part outline, but a
+ * part is often drawn as several open LINE/ARC segments that only form a
+ * closed profile when chained end-to-end. `chainIntoClosedLoops` does that
+ * chaining by greedy endpoint matching within JOIN_TOLERANCE_MM.
+ *
+ * Known limitation (flagged, not solved here): a part with an internal
+ * hole is two closed loops (outer boundary + inner hole), but `Part` only
+ * has a single `outline` ring — there's no hole representation yet. For
+ * now every closed loop becomes its own `Part`, which is wrong for holed
+ * parts. Revisit if/when `Part` grows a `holes?: Polygon[]` field.
  */
-import type { Part } from '../types';
+import { Helper } from 'dxf';
+import type { Part, Point, Polygon } from '../types';
+import { area, boundingBox } from '../geometry/polygon';
 
-export function parseDXF(_fileContents: string, _sourceFileName: string): Part[] {
-  throw new Error('parseDXF: not implemented — Phase 1 spike, see docs/PRD.md §9.3');
+/** Endpoints within this distance (mm) are treated as the same point when chaining segments. */
+const JOIN_TOLERANCE_MM = 0.01;
+
+/** Degenerate loops smaller than this (mm^2) are dropped as parsing noise, not real parts. */
+const MIN_LOOP_AREA_MM2 = 1e-4;
+
+let idCounter = 0;
+function generatePartId(): string {
+  idCounter += 1;
+  return `part-${Date.now().toString(36)}-${idCounter}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function pointsClose(a: Point, b: Point, tolerance: number): boolean {
+  return Math.abs(a.x - b.x) <= tolerance && Math.abs(a.y - b.y) <= tolerance;
+}
+
+function isClosed(points: Point[], tolerance: number): boolean {
+  return points.length >= 3 && pointsClose(points[0], points[points.length - 1], tolerance);
+}
+
+/**
+ * Greedily chains open point-sequences end-to-end (matching either endpoint,
+ * reversing segments as needed) into closed loops. Sequences that never
+ * close are dropped — an open contour isn't a valid part outline.
+ */
+function chainIntoClosedLoops(openSegments: Point[][], tolerance: number): Polygon[] {
+  const remaining = openSegments.map((s) => s.slice());
+  const loops: Polygon[] = [];
+
+  while (remaining.length > 0) {
+    let chain = remaining.shift()!;
+    let extended = true;
+    while (extended && !isClosed(chain, tolerance)) {
+      extended = false;
+      const head = chain[0];
+      const tail = chain[chain.length - 1];
+      for (let i = 0; i < remaining.length; i++) {
+        const seg = remaining[i];
+        if (pointsClose(seg[0], tail, tolerance)) {
+          chain = chain.concat(seg.slice(1));
+        } else if (pointsClose(seg[seg.length - 1], tail, tolerance)) {
+          chain = chain.concat(seg.slice(0, -1).reverse());
+        } else if (pointsClose(seg[seg.length - 1], head, tolerance)) {
+          chain = seg.slice(0, -1).concat(chain);
+        } else if (pointsClose(seg[0], head, tolerance)) {
+          chain = seg.slice(1).reverse().concat(chain);
+        } else {
+          continue;
+        }
+        remaining.splice(i, 1);
+        extended = true;
+        break;
+      }
+    }
+    if (isClosed(chain, tolerance)) {
+      loops.push(chain.slice(0, -1)); // drop the duplicated closing point
+    }
+  }
+
+  return loops;
+}
+
+export function parseDXF(fileContents: string, sourceFileName: string): Part[] {
+  let polylines: { vertices: [number, number][] }[];
+  try {
+    polylines = new Helper(fileContents).toPolylines().polylines;
+  } catch (err) {
+    throw new Error(
+      `Failed to parse "${sourceFileName}": ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  const closedLoops: Polygon[] = [];
+  const openSegments: Point[][] = [];
+
+  for (const { vertices } of polylines) {
+    if (vertices.length < 2) continue;
+    const points = vertices.map(([x, y]): Point => ({ x, y }));
+    if (isClosed(points, JOIN_TOLERANCE_MM)) {
+      closedLoops.push(points.slice(0, -1));
+    } else {
+      openSegments.push(points);
+    }
+  }
+
+  closedLoops.push(...chainIntoClosedLoops(openSegments, JOIN_TOLERANCE_MM));
+
+  const parts: Part[] = closedLoops
+    .filter((loop) => Math.abs(area(loop)) >= MIN_LOOP_AREA_MM2)
+    .map((outline) => ({
+      id: generatePartId(),
+      sourceFileName,
+      outline,
+      bbox: boundingBox(outline),
+      quantity: 1,
+      rotationAllowed: [0, 90, 180, 270],
+    }));
+
+  if (parts.length === 0) {
+    throw new Error(`No closed part outlines found in "${sourceFileName}"`);
+  }
+
+  return parts;
 }
