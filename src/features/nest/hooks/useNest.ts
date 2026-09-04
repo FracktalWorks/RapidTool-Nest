@@ -1,18 +1,22 @@
 /**
  * useNest — the compute-hook for Step 4 (src/features/CLAUDE.md's
- * "Compute-hook pattern"). Not implemented yet: nestBLF in @rapidtool/
- * nest-core throws until Phase 1's algorithm spike lands, and the
- * client-worker / backend-job path split (root CLAUDE.md "Compute
- * architecture") doesn't exist yet either — this is a straight synchronous
- * call for now so the rest of the shell has something to wire against.
+ * "Compute-hook pattern"). `nestBLF` is real now (Phase 1 algorithm spike);
+ * the client-worker / backend-job path split (root CLAUDE.md "Compute
+ * architecture") doesn't exist yet — this stays a synchronous call until
+ * that split lands.
  */
 import { useCallback, useState } from 'react';
+import type { PartMeta } from '@/stores/nestStore';
 import { nestBLF } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
 import { geometryCache } from '@/stores/geometryCache';
 
 type Status = 'idle' | 'running' | 'success' | 'error';
+
+function plateTooSmallMessage(largest: PartMeta, sheetWidth: number, sheetHeight: number): string {
+  return `Plate too small, need at least ${largest.bbox.width}×${largest.bbox.height} mm, current is ${sheetWidth}×${sheetHeight} mm.`;
+}
 
 export function useNest() {
   const [status, setStatus] = useState<Status>('idle');
@@ -32,9 +36,25 @@ export function useNest() {
       setError('No parts imported.');
       return;
     }
-    if (!parts.some((p) => p.quantity > 0)) {
+    const requestedParts = parts.filter((p) => p.quantity > 0);
+    if (requestedParts.length === 0) {
       setStatus('error');
       setError('All quantities are zero.');
+      return;
+    }
+
+    // Belt-and-suspenders re-check of the step-3 gate (src/features/CLAUDE.md
+    // compute-hook pattern, item 3) — bbox-only, same approximation nestBLF
+    // itself uses for axis-aligned rotation, so it can short-circuit before
+    // running the algorithm at all.
+    const largest = requestedParts.reduce((a, b) =>
+      Math.max(a.bbox.width, a.bbox.height) >= Math.max(b.bbox.width, b.bbox.height) ? a : b,
+    );
+    const fitsUnrotated = largest.bbox.width <= sheet.width && largest.bbox.height <= sheet.height;
+    const fitsRotated = largest.bbox.height <= sheet.width && largest.bbox.width <= sheet.height;
+    if (!fitsUnrotated && !fitsRotated) {
+      setStatus('error');
+      setError(plateTooSmallMessage(largest, sheet.width, sheet.height));
       return;
     }
 
@@ -47,6 +67,17 @@ export function useNest() {
       }));
       const result = nestBLF(fullParts, sheet);
       setResult(result);
+
+      if (result.failureReason === 'plate_too_small') {
+        setStatus('error');
+        setError(plateTooSmallMessage(largest, sheet.width, sheet.height));
+        return;
+      }
+      if (result.failureReason === 'no_solution') {
+        setStatus('error');
+        setError(`No solution found, ${result.placed} of ${result.requested} parts placed.`);
+        return;
+      }
       setStatus('success');
     } catch (err) {
       setStatus('error');

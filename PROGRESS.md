@@ -8,7 +8,7 @@
 
 ## Where things stand, in one line
 
-Phase 0 is done. Phase 1 has started: DXF parsing is real (`parseDXF`, backed by the `dxf` npm package) and wired into Step 1's UI — a real DXF upload now produces real parts in `nestStore`. The nesting algorithm and DXF export are still "not implemented yet" throws.
+Phase 0 is done. Phase 1 is well underway: DXF parsing is real and wired into Step 1, and the BLF nesting algorithm is real and wired into Step 4 — a real DXF upload + sheet config now produces a real `NestResult`. DXF export (Step 6) is still a "not implemented yet" throw; Steps 2 and 5 are still stub UI with nothing real behind them yet.
 
 ---
 
@@ -34,7 +34,7 @@ Phase 0 is done. Phase 1 has started: DXF parsing is real (`parseDXF`, backed by
 - [x] Step 1 — Import: DXF parsing spike done — `nest-core`'s `parseDXF` is real, wired into the Import step UI. Thumbnails not done (bbox-only display for now).
 - [ ] Step 2 — Quantities & rotation (UI stub exists, no real controls yet)
 - [ ] Step 3 — Sheet setup — **UI is real**, wired to `sheetStore` (width/height/spacing/sheetCount via `NumberInput`); pre-flight "sheet too small" validation against actual part bboxes still stubbed (`sheetFitsLargestPart` in `ContextOptionsPanel` is a placeholder `true`)
-- [ ] Step 4 — BLF nesting algorithm in a Web Worker, `NestResult` contract implemented — `useNest()` hook exists and calls `nestBLF()` synchronously (no worker yet, `nestBLF` itself throws)
+- [x] Step 4 — BLF nesting algorithm spike done — `nestBLF` is real (axis-aligned bbox collision, corner-point candidate placement, multi-sheet overflow). `useNest()` calls it synchronously; still no Web Worker (client-worker/backend-job path split from root `CLAUDE.md`'s "Compute architecture" not built yet — everything runs on the main thread today).
 - [ ] Step 5 — 2D result viewport (`Viewport2D`) — placeholder text only, no real sheet rendering
 - [ ] Step 6 — DXF export, single + multi-sheet ZIP (`writeDXF` throws)
 - [ ] **Exit criterion not yet met**: real shop DXFs in → nested layout → cut-ready files out
@@ -60,18 +60,21 @@ Phase 0 is done. Phase 1 has started: DXF parsing is real (`parseDXF`, backed by
 | 1 | Import | **Real** — DXF upload, `parseDXF`, parts land in `nestStore`/`geometryCache`; no thumbnails yet |
 | 2 | Quantities & Rotation | Stub UI; no controls yet |
 | 3 | Sheet Setup | **Real** — live `NumberInput` controls bound to `sheetStore` |
-| 4 | Nest | Stub UI + a real `useNest()` hook shape; underlying algorithm not implemented |
-| 5 | Review Results | Stub — reads `nestStore.result` correctly, nothing to show yet since nothing can produce a result |
+| 4 | Nest | **Real** — `nestBLF` runs synchronously via `useNest()`; surfaces `plate_too_small`/`no_solution` with nest2d's exact wording. No Web Worker yet (main-thread only). |
+| 5 | Review Results | Stub — reads `nestStore.result` correctly (which is now real data), but still no `Viewport2D` rendering or placed/unplaced readout |
 | 6 | Export | Stub — disabled button, `writeDXF` not implemented |
 
 ---
 
 ## What's next (priority order)
 
-1. ~~Spike DXF parsing~~ — **Done this session.** See "DXF parsing spike" below.
-2. Spike the BLF nesting algorithm (`nestBLF`) — the remaining riskiest item.
-3. Once the BLF spike lands: wire Step 4 into an actual Web Worker (currently synchronous in `useNest()`), and implement the sheet-fit pre-flight check in Step 3/`ContextOptionsPanel` using real part bboxes — **no longer blocked on the data side**, since `nestStore.parts[].bbox` is now real; still blocked on deciding what "largest part" comparison logic replaces the placeholder `true`.
-4. Steps 2, 5, 6 follow once 2 produces real `NestResult` data to build against. Step 1 could still use per-part thumbnails (a rendered SVG/canvas of `outline`) — deferred, not blocking.
+1. ~~Spike DXF parsing~~ — **Done.** See "DXF parsing spike" below.
+2. ~~Spike the BLF nesting algorithm~~ — **Done this session.** See "BLF algorithm spike" below. Both riskiest Phase 1 unknowns are now de-risked.
+3. Wire the `ContextOptionsPanel` `sheetFitsLargestPart` gate to real bbox data — `useNest()` already does an equivalent belt-and-suspenders check internally, but the step-3→step-4 gate itself (`src/components/ContextOptionsPanel/index.tsx:61`) is still the `true` placeholder. Now unblocked on both the data side (`nestStore.parts[].bbox`) and the comparison-logic side (copy `useNest.ts`'s largest-by-max-dimension + unrotated/rotated-90 check).
+4. Step 5 (`Viewport2D`) — render the real `NestResult` now available from Step 4: per-sheet pagination, placed/unplaced readout, part outlines drawn via `translate(rotate(part.outline, rotationDeg), x, y)` (the placement contract `nestBLF.ts`'s file comment documents).
+5. Step 6 (`writeDXF`) can follow once Step 5 proves the placement contract renders correctly — same transform math, different output format.
+6. Step 2 (quantities/rotation UI) — real controls over `nestStore`'s existing `setQuantity`; low-risk, can happen anytime.
+7. Wire Step 4 into an actual Web Worker (currently synchronous in `useNest()`) — worth doing once real shop-file job sizes exist to benchmark against, not urgent while parts counts are small.
 
 ### DXF parsing spike — what shipped and what's known-incomplete
 
@@ -83,6 +86,17 @@ Phase 0 is done. Phase 1 has started: DXF parsing is real (`parseDXF`, backed by
 - **Known limitation:** no `$INSUNITS` handling — the parser assumes the DXF's raw coordinate values are already millimetres (per root `CLAUDE.md`'s mm-everywhere convention). A file authored in inches would silently produce parts 25.4x too small. Revisit if real shop DXFs turn out not to be mm already.
 - **Known limitation:** the endpoint-chaining is greedy, not a full topology solve — pathological files with many ambiguously-matchable segment endpoints (e.g. two segments sharing exactly the same pair of endpoints) can chain into the wrong loop. Fine for the common case (one part = one closed profile with no ambiguity); revisit if real shop files hit this.
 - Multi-file import UX limits (20 files / 5MB each, from `docs/PRD.md` §10) are enforced in `ImportStepContent.tsx`, not `nest-core` (a UI-layer concern, not a parsing concern).
+
+### BLF algorithm spike — what shipped and what's known-incomplete
+
+- Classic corner-point bottom-left-fill: candidates are the sheet origin plus the right/top edges of every already-placed part's bbox; instances (quantity expanded) are placed largest-polygon-area-first (rotation-invariant, unlike bbox area) at the lowest-then-leftmost candidate that fits without overlapping (bbox collision inflated by `sheet.spacing`). Sheets fill first-fit — every already-open sheet is tried before a new one opens, up to `sheet.sheetCount`; a sheet that fits nothing is never opened (no phantom empty sheets in the result).
+- **Established the `Placement.{x,y}` contract** (previously undefined — `NestResult`'s doc comment only described the shape, not what `x`/`y` mean numerically): `translate(rotate(part.outline, rotationDeg), x, y)` reconstructs the final placed outline, i.e. `x`/`y` are literally the `translate()` call's `dx`/`dy` args, applied after rotation about the outline's own centroid. This is the contract the DXF writer and `Viewport2D` must both follow once they exist — documented in `nestBLF.ts`'s file comment and in `types.ts`'s `Placement` interface.
+- Added `boundingBoxMin()` to `polygon.ts` (bbox's min corner — `boundingBox()` only ever returned width/height) to compute that translation: place the rotated outline's bbox min corner at the chosen candidate point.
+- Hand-verified with 5 synthetic test cases (simple pack, multi-sheet overflow, `plate_too_small`, partial placement with `failureReason: null`, and a part that only fits via rotation) — all passed, including a numeric check that the rotation/translation math actually lands the rotated shape's bbox at the intended sheet position.
+- `useNest()` was previously a bare passthrough that always reported `status: 'success'`. Now does the compute-hook pattern's belt-and-suspenders "sheet too small" pre-check (bbox-only, before running the algorithm) and branches on `NestResult.failureReason` afterward to surface nest2d's exact wording ("plate too small, need at least W×H, current is w×h" / "no solution found, N of M parts placed").
+- **Known limitation, not solved here:** collision is axis-aligned-bbox only (v1, per `docs/PRD.md` §9.2) — a part with `rotationAllowed: 'free'` is approximated with the same four right-angle rotations as a fixed part, since intermediate angles can't improve bbox-based packing without true polygon-fit (NFP) collision. That's the documented v1.1 upgrade (`nestNFP`).
+- **Known limitation:** placement is greedy first-fit with no backtracking — a different instance ordering could pack tighter in some cases. Fine for a v1 spike; revisit once real shop-job benchmarks (`docs/PRD.md` §10) show it matters.
+- **Not done:** the `ContextOptionsPanel` step-3→step-4 gate (`sheetFitsLargestPart`) still doesn't use this — see "What's next" #3.
 
 ---
 
@@ -104,7 +118,7 @@ Phase 0 is done. Phase 1 has started: DXF parsing is real (`parseDXF`, backed by
 | Issue | Severity | Notes |
 |---|---|---|
 | GitHub repo rename to `RapidTool-Nest` was pending a manual step | Resolved | Repo is live at `github.com/FracktalWorks/RapidTool-Nest`; confirmed via a successful push in this session. |
-| `sheetFitsLargestPart` gate is a placeholder (`true` whenever the sheet has positive dimensions) | Low, tracked | Real bbox data now exists (`nestStore.parts[].bbox`, since this session's DXF-parsing work) — wiring the actual comparison is still open. Flagged inline in `ContextOptionsPanel`. |
+| `sheetFitsLargestPart` gate is a placeholder (`true` whenever the sheet has positive dimensions) | Low, tracked | Real bbox data exists and `useNest.ts` already has the equivalent check inline — just needs porting into `ContextOptionsPanel`. See "What's next" #3. |
 | `Part.outline` has no hole representation | Low, tracked | A closed-loop-per-`Part` DXF parse turns a part's outer boundary and any internal hole into two separate `Part`s. See PROGRESS.md's "DXF parsing spike" notes above. |
 | `cad-ui`'s `WorkflowNavigation`/shadcn-primitives/branding gap (see Phase 0 notes above) | Low, tracked | Working around it locally in `src/`; not blocking. |
 
@@ -117,4 +131,5 @@ Phase 0 is done. Phase 1 has started: DXF parsing is real (`parseDXF`, backed by
 | 2026-09-03 | Repo initialized. PRD, root + per-package `CLAUDE.md` files, `.claude/` harness, this file, and `README.md` written and committed. No application code yet. |
 | 2026-09-03 | Renamed product/repo from `RapidTool-Nest2D` to `RapidTool-Nest` across all docs and the harness (`nest2d-verifier` → `nest-verifier`), to avoid a name this close to the reference project's own. |
 | 2026-09-03 | **Phase 0 complete.** Scaffolded the app (package.json/workspaces, Vite, Tailwind v4, TypeScript). Copied `cad-ui` from Fixture (per founder direction) and pruned its 3D-only modules. Built a deliberately minimal `cad-core` instead of copying one (see Phase 0 notes). Stood up `nest-core`'s typed skeleton. Wired the 6-step `DashboardLayout` shell end-to-end with gates, stores, and stub step content. Verified clean `tsc`, `eslint`, and `vite build`, plus a dev-server smoke check. |
-| 2026-09-04 | **DXF parsing spike done (Phase 1, priority #1).** Evaluated `dxf-parser` vs. the `dxf` npm package; picked `dxf` since its `Helper.toPolylines()` already tessellates arcs/circles/ellipses/splines/bulged-polylines and resolves block-INSERT transforms, leaving only "chain open segments into closed loops" as new logic. Implemented `parseDXF` in `packages/nest-core/src/dxf/parser.ts` (greedy endpoint-chaining, `area()` added to `polygon.ts` to filter degenerate loops, ambient types added for the untyped `dxf` package). Wired it into `src/features/import/components/ImportStepContent.tsx` — real file upload, per-file error handling, 20-file/5MB limits from the PRD. Hand-verified against a synthetic DXF covering all four cases (closed polyline, circle, line+arc chain, 3-line chain) — all parsed correctly. `tsc -b --noEmit` and `eslint .` both clean. Known limitations (holes not represented, no `$INSUNITS` handling, greedy not topological chaining) documented above and in the parser's file comment, not solved. |
+| 2026-09-04 | **DXF parsing spike done (Phase 1, priority #1).** Evaluated `dxf-parser` vs. the `dxf` npm package; picked `dxf` since its `Helper.toPolylines()` already tessellates arcs/circles/ellipses/splines/bulged-polylines and resolves block-INSERT transforms, leaving only "chain open segments into closed loops" as new logic. Implemented `parseDXF` in `packages/nest-core/src/dxf/parser.ts` (greedy endpoint-chaining, `area()` added to `polygon.ts` to filter degenerate loops, ambient types added for the untyped `dxf` package). Wired it into `src/features/import/components/ImportStepContent.tsx` — real file upload, per-file error handling, 20-file/5MB limits from the PRD. Hand-verified against a synthetic DXF covering all four cases (closed polyline, circle, line+arc chain, 3-line chain) — all parsed correctly. `tsc -b --noEmit` and `eslint .` both clean. Known limitations (holes not represented, no `$INSUNITS` handling, greedy not topological chaining) documented above and in the parser's file comment, not solved. Committed as `f191c40`, pushed to `main`. Verified clean by `nest-verifier` (Invariant 2 pairing confirmed correct, zero isomorphism violations). |
+| 2026-09-04 | **BLF nesting algorithm spike done (Phase 1, priority #2 — both riskiest Phase 1 unknowns now de-risked).** Implemented `nestBLF` for real: corner-point bottom-left-fill, axis-aligned bbox collision, largest-area-first placement, first-fit multi-sheet overflow. Established the `Placement.{x,y}` = post-rotation `translate()` args contract (previously undefined) and added `boundingBoxMin()` to `polygon.ts` to support it. Rewired `useNest()` to actually branch on `NestResult.failureReason` (previously always reported success) and added the compute-hook pattern's belt-and-suspenders sheet-fit pre-check. Hand-verified with 5 synthetic test cases including a numeric rotation/translation sanity check. `tsc -b --noEmit`, `eslint .`, and `npm run build` all clean. Known limitations (bbox-only collision approximates 'free' rotation with the four right angles, greedy non-backtracking placement) documented in the algorithm's file comment and above, not solved — that's the v1.1 NFP upgrade's job. |

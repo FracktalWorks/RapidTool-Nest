@@ -15,8 +15,7 @@ export function area(polygon: Polygon): number {
   return sum / 2;
 }
 
-export function boundingBox(polygon: Polygon): { width: number; height: number } {
-  if (polygon.length === 0) return { width: 0, height: 0 };
+function extents(polygon: Polygon): { minX: number; minY: number; maxX: number; maxY: number } {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const p of polygon) {
     if (p.x < minX) minX = p.x;
@@ -24,7 +23,20 @@ export function boundingBox(polygon: Polygon): { width: number; height: number }
     if (p.x > maxX) maxX = p.x;
     if (p.y > maxY) maxY = p.y;
   }
+  return { minX, minY, maxX, maxY };
+}
+
+export function boundingBox(polygon: Polygon): { width: number; height: number } {
+  if (polygon.length === 0) return { width: 0, height: 0 };
+  const { minX, minY, maxX, maxY } = extents(polygon);
   return { width: maxX - minX, height: maxY - minY };
+}
+
+/** Bounding box's bottom-left corner — needed alongside boundingBox() to place a rotated outline at an absolute sheet position. */
+export function boundingBoxMin(polygon: Polygon): Point {
+  if (polygon.length === 0) return { x: 0, y: 0 };
+  const { minX, minY } = extents(polygon);
+  return { x: minX, y: minY };
 }
 
 /** Rotate about the polygon's own centroid, counter-clockwise-positive (root CLAUDE.md convention). */
