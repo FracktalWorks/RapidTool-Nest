@@ -57,7 +57,7 @@ Phase 0 is done. Phase 1 is close to the full core loop: Steps 1–5 are all rea
 
 | # | Step | Status |
 |---|---|---|
-| 1 | Import | **Real** — DXF upload, `parseDXF`, parts land in `nestStore`/`geometryCache`; no thumbnails yet |
+| 1 | Import | **Real** — DXF upload, `parseDXF`, parts land in `nestStore`/`geometryCache`, plus a real per-part outline thumbnail (`PartThumbnail`) |
 | 2 | Quantities & Rotation | **Real** — per-part `NumberInput` quantity + rotation-allowance checkbox |
 | 3 | Sheet Setup | **Real** — live `NumberInput` controls bound to `sheetStore`, plus a real too-small-sheet gate blocking advance to Step 4 |
 | 4 | Nest | **Real** — `nestBLF` runs synchronously via `useNest()`; surfaces `plate_too_small`/`no_solution` with nest2d's exact wording. No Web Worker yet (main-thread only). |
@@ -76,7 +76,7 @@ Phase 0 is done. Phase 1 is close to the full core loop: Steps 1–5 are all rea
 6. **Step 6 (`writeDXF`) — the last Phase 1 gap.** Same transform math `Viewport2D` already proved correct (`translate(rotate(part.outline, rotationDeg), x, y)`), different output format (DXF entities instead of SVG). Preserve original part geometry (not re-tessellated — `docs/PRD.md` §9.3), one file per sheet, ZIP when `sheets.length > 1` via `cad-core`'s `downloadFile()`.
 7. Wire Step 4 into an actual Web Worker (currently synchronous in `useNest()`) — worth doing once real shop-file job sizes exist to benchmark against, not urgent while parts counts are small.
 8. Write down a repeatable "run the app" recipe as a project skill (`/run-skill-generator`) — every session so far has re-set-up the dev-server + headless-Chromium driver from scratch. Still not done, now three sessions in.
-9. **New:** per-part thumbnails in the Import step list (currently just bbox text) — `Viewport2D`'s per-placement rendering logic (rotate outline, draw as SVG polygon) is directly reusable at a small scale for a single-part preview; low-risk, cosmetic-only, not blocking.
+9. ~~Per-part thumbnails in the Import step list~~ — **Done this session.** See below.
 10. **New:** `tailwindcss-animate` (or equivalent) for the ported Accordion/DropdownMenu open/close transitions — currently instant, no animation, since this app's Tailwind v4 CSS-first setup doesn't have the plugin wired up. Cosmetic only.
 
 ### DXF parsing spike — what shipped and what's known-incomplete
@@ -127,7 +127,17 @@ Prompted directly by user feedback after running the app themselves: "the UI was
 - **Step 2 (Quantities & Rotation) implemented for real**, not just UI polish — this was still an open Phase 1 item independent of the UI ask. Per-part `NumberInput` quantity (wired to the existing `nestStore.setQuantity`) and a rotation-allowance checkbox (new `nestStore.setRotationAllowed` action — metadata-only, correctly doesn't touch `geometryCache`, matching Invariant 2) inside a `Card` per part.
 - Hand-verified the entire six-step tour live in a headless browser, light and dark, with a real multi-part multi-quantity DXF: zero console errors at every step, and the BLF placement itself is now visually inspectable for the first time (confirmed bottom-left clustering behavior matches the algorithm's design).
 - **Known limitation, not solved here:** Accordion/DropdownMenu open/close instantly — the `tailwindcss-animate`-style transition classes SoftJaws' originals used were dropped since this app's Tailwind v4 CSS-first setup doesn't have that plugin wired up. Cosmetic only.
-- **Not done:** per-part thumbnails in Import (see "What's next" #9); a `tailwindcss-animate` setup (see "What's next" #10).
+- **Not done:** a `tailwindcss-animate` setup (see "What's next" #10).
+
+### Per-part thumbnails — direct port of a real gap found via Fixture/SoftJaws deep-dive
+
+A follow-up, deeper investigation (app-level `src/` in Fixture and SoftJaws, not just their shared `cad-ui`/`cad-core` packages, plus an attempt to check the live production sites — both required login this session didn't have credentials for) confirmed: Fixture's actual part list (`PartItemAccordion.tsx`) shows real per-part thumbnails via a mesh-snapshot component; SoftJaws' has none, just a generic file icon. Nest had neither.
+
+- New `src/components/PartThumbnail/index.tsx` — a small SVG render of one part's actual outline, not a generic icon. Same bbox-fit-and-Y-flip approach `Viewport2D` uses, generalized for an outline whose bbox doesn't start at the origin (a sheet always does; an arbitrary DXF part's own coordinates usually don't) — `matrix(1,0,0,-1,0,2*minY+height)` flips about the bbox's own vertical center rather than assuming `minY = 0`.
+- Wired into `ImportStepContent`'s part rows via `geometryCache.get(part.id)` — read-only, Invariant-2-safe (no new cache writes).
+- Hand-verified visually: four distinct synthetic test shapes (rectangle, circle, line+arc D-shape, 3-line triangle) all render as their correct, correctly-oriented outlines in the part list.
+- **Same investigation surfaced two much larger real, working systems in Fixture worth a deliberate priority call, not silently built:** a real in-memory Undo/Redo (`packages/storage/UndoRedoManager.ts`, plain class, capped history, wired in `WorkflowShell.tsx`) and a real Save/Load system (`useFileSession.ts`, File System Access API + IndexedDB-persisted file handle for silent restore, Blob-download fallback for Firefox). Both are genuine features, not UI chrome — SoftJaws' equivalent header buttons are permanently disabled stubs, confirming Fixture is the one with the real pattern. Deliberately not built without checking priority first, since this project's own root `CLAUDE.md`/this file explicitly park persistence at Phase 2 — see "Open questions" / next session.
+- Also confirmed via this investigation: Nest's own `getStepGate` shape (pure function, narrow `{allowed, reason}` input/output) already matches SoftJaws' pattern, which the investigation independently flagged as the better one to copy over Fixture's scattered-inline-alert approach — nothing to change here, already done right from Phase 0.
 
 ### Persistent toolbar + Reset — direct screenshot comparison against sibling products
 

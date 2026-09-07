@@ -1,0 +1,45 @@
+/**
+ * PartThumbnail — small SVG render of one part's outline. Fixture's actual
+ * part list (RapidTool-Fixture/src/components/PartItemAccordion.tsx) shows
+ * real per-part thumbnails via its cad-ui PartThumbnail (a 3D mesh snapshot);
+ * this is the 2D-outline equivalent for Nest, since a DXF part has no mesh
+ * to render — SoftJaws' own part list has no thumbnail at all, just a
+ * generic file icon.
+ *
+ * Same bbox-fit + Y-flip approach as Viewport2D, generalized for an outline
+ * whose bbox doesn't start at the origin (Viewport2D's sheet always does;
+ * an arbitrary DXF part's own coordinates usually don't).
+ */
+import type { Polygon } from '@rapidtool/nest-core';
+import { boundingBox, boundingBoxMin } from '@rapidtool/nest-core';
+
+export interface PartThumbnailProps {
+  outline: Polygon;
+  size?: number;
+  className?: string;
+}
+
+export function PartThumbnail({ outline, size = 32, className }: PartThumbnailProps) {
+  if (outline.length === 0) return null;
+
+  const { x: minX, y: minY } = boundingBoxMin(outline);
+  const { width, height } = boundingBox(outline);
+  const pad = Math.max(width, height, 1) * 0.1;
+  const viewBox = `${minX - pad} ${minY - pad} ${width + pad * 2} ${height + pad * 2}`;
+  const points = outline.map((p) => `${p.x},${p.y}`).join(' ');
+
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox={viewBox}
+      preserveAspectRatio="xMidYMid meet"
+      className={className}
+    >
+      {/* Flip Y about the bbox's own vertical center — domain is Y-up, SVG is Y-down. */}
+      <g transform={`matrix(1,0,0,-1,0,${2 * minY + height})`}>
+        <polygon points={points} className="fill-primary/15 stroke-primary" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+      </g>
+    </svg>
+  );
+}
