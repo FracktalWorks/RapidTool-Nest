@@ -6,11 +6,13 @@
  * that split lands.
  */
 import { useCallback, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type { PartMeta } from '@/stores/nestStore';
 import { nestBLF } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
 import { geometryCache } from '@/stores/geometryCache';
+import { fitsSheetInSomeRotation, largestByMaxDimension } from '@/utils/sheetFit';
 
 type Status = 'idle' | 'running' | 'success' | 'error';
 
@@ -23,12 +25,14 @@ export function useNest() {
   const [error, setError] = useState<string | null>(null);
   const parts = useNestStore((s) => s.parts);
   const setResult = useNestStore((s) => s.setResult);
-  const sheet = useSheetStore((s) => ({
-    width: s.width,
-    height: s.height,
-    spacing: s.spacing,
-    sheetCount: s.sheetCount,
-  }));
+  const sheet = useSheetStore(
+    useShallow((s) => ({
+      width: s.width,
+      height: s.height,
+      spacing: s.spacing,
+      sheetCount: s.sheetCount,
+    })),
+  );
 
   const generate = useCallback(() => {
     if (parts.length === 0) {
@@ -44,15 +48,10 @@ export function useNest() {
     }
 
     // Belt-and-suspenders re-check of the step-3 gate (src/features/CLAUDE.md
-    // compute-hook pattern, item 3) — bbox-only, same approximation nestBLF
-    // itself uses for axis-aligned rotation, so it can short-circuit before
-    // running the algorithm at all.
-    const largest = requestedParts.reduce((a, b) =>
-      Math.max(a.bbox.width, a.bbox.height) >= Math.max(b.bbox.width, b.bbox.height) ? a : b,
-    );
-    const fitsUnrotated = largest.bbox.width <= sheet.width && largest.bbox.height <= sheet.height;
-    const fitsRotated = largest.bbox.height <= sheet.width && largest.bbox.width <= sheet.height;
-    if (!fitsUnrotated && !fitsRotated) {
+    // compute-hook pattern, item 3), sharing the exact bbox check the gate
+    // itself uses (src/utils/sheetFit.ts) so the two can't disagree.
+    const largest = largestByMaxDimension(requestedParts)!;
+    if (!fitsSheetInSomeRotation(largest.bbox, sheet.width, sheet.height)) {
       setStatus('error');
       setError(plateTooSmallMessage(largest, sheet.width, sheet.height));
       return;

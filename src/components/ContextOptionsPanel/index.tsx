@@ -4,12 +4,14 @@
  * src/features/CLAUDE.md's registration convention.
  */
 import { useMemo } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { Upload, Hash, Ruler, Cog, Eye, Download } from 'lucide-react';
 import { useWorkflow } from '@/hooks/useWorkflow';
 import { NEST_WORKFLOW_STEPS, STEP_CONFIG, getStepGate } from '@/workflow';
 import type { NestWorkflowStep } from '@/workflow';
 import { useNestStore } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
+import { fitsSheetInSomeRotation, largestByMaxDimension } from '@/utils/sheetFit';
 import { CollapsiblePanel, StepProgress } from '@rapidtool/cad-ui';
 
 import { ImportStepContent } from '@/features/import/components/ImportStepContent';
@@ -51,14 +53,21 @@ export function ContextOptionsPanel() {
     goToStep,
   } = useWorkflow();
 
-  const partCount = useNestStore((s) => s.parts.length);
-  const anyQuantityPositive = useNestStore((s) => s.parts.some((p) => p.quantity > 0));
+  const parts = useNestStore((s) => s.parts);
   const nestResultAvailable = useNestStore((s) => s.result !== null && !s.result.failureReason);
-  const sheet = useSheetStore((s) => ({ width: s.width, height: s.height }));
+  const sheet = useSheetStore(useShallow((s) => ({ width: s.width, height: s.height })));
 
-  // Phase 0: sheet-fit check against imported parts isn't wired up yet
-  // (needs per-part bbox comparison once Step 1 actually produces parts).
-  const sheetFitsLargestPart = sheet.width > 0 && sheet.height > 0;
+  const partCount = parts.length;
+  const requestedParts = useMemo(() => parts.filter((p) => p.quantity > 0), [parts]);
+  const anyQuantityPositive = requestedParts.length > 0;
+
+  // Real bbox check (src/utils/sheetFit.ts) — same logic useNest's
+  // belt-and-suspenders re-check uses, so the gate and the algorithm never
+  // disagree about what "too small" means.
+  const sheetFitsLargestPart = useMemo(() => {
+    const largest = largestByMaxDimension(requestedParts);
+    return largest ? fitsSheetInSomeRotation(largest.bbox, sheet.width, sheet.height) : true;
+  }, [requestedParts, sheet.width, sheet.height]);
 
   const gateInputs = { partCount, anyQuantityPositive, sheetFitsLargestPart, nestResultAvailable };
 
@@ -74,6 +83,10 @@ export function ContextOptionsPanel() {
   );
 
   if (!currentStep || !currentStepMeta) return null;
+
+  const nextStepId = NEST_WORKFLOW_STEPS[currentStepIndex + 1];
+  const nextGate = nextStepId ? getStepGate(nextStepId, gateInputs) : null;
+  const nextDisabled = isLastStep || !(nextGate?.allowed ?? true);
 
   const StepIcon = STEP_ICONS[currentStep];
   const StepContent = STEP_COMPONENTS[currentStep];
@@ -133,8 +146,9 @@ export function ContextOptionsPanel() {
         </div>
         <button
           type="button"
-          onClick={nextStep}
-          disabled={isLastStep}
+          onClick={() => !nextDisabled && nextStep()}
+          disabled={nextDisabled}
+          title={nextGate && !nextGate.allowed ? nextGate.reason : undefined}
           className="px-3 py-1.5 text-sm rounded-md bg-primary text-primary-foreground disabled:opacity-40"
         >
           Next

@@ -4,10 +4,19 @@
  * with the DXF-parsing spike, not blocked by it).
  */
 import { NumberInput } from '@rapidtool/cad-ui';
+import { useShallow } from 'zustand/react/shallow';
 import { useSheetStore } from '@/stores/sheetStore';
 
 export function SheetSetupStepContent() {
-  const { width, height, spacing, sheetCount, updateSheet } = useSheetStore();
+  const { width, height, spacing, sheetCount, updateSheet } = useSheetStore(
+    useShallow((s) => ({
+      width: s.width,
+      height: s.height,
+      spacing: s.spacing,
+      sheetCount: s.sheetCount,
+      updateSheet: s.updateSheet,
+    })),
+  );
 
   return (
     <div className="p-4 space-y-3">
