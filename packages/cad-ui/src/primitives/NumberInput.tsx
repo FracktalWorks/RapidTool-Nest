@@ -30,6 +30,9 @@ const styles: Record<string, React.CSSProperties> = {
     fontFamily: 'monospace',
     fontWeight: 500,
   },
+  inputWrapper: {
+    position: 'relative',
+  },
   input: {
     height: '28px',
     padding: '4px 8px',
@@ -41,6 +44,15 @@ const styles: Record<string, React.CSSProperties> = {
     color: 'var(--input-text, #1f2937)',
     outline: 'none',
     width: '100%',
+  },
+  unit: {
+    position: 'absolute',
+    right: '8px',
+    top: '50%',
+    transform: 'translateY(-50%)',
+    fontSize: '10px',
+    color: 'hsl(var(--muted-foreground, 220 9% 46%))',
+    pointerEvents: 'none',
   },
 };
 
@@ -82,6 +94,7 @@ export const NumberInput: React.FC<NumberInputProps> = ({
   min,
   max,
   className,
+  unit,
   disabled = false,
 }) => {
   const handleChange = useCallback(
@@ -103,16 +116,19 @@ export const NumberInput: React.FC<NumberInputProps> = ({
           {label}
         </label>
       )}
-      <input
-        type="number"
-        value={displayValue}
-        onChange={handleChange}
-        style={styles.input}
-        step={step}
-        min={min}
-        max={max}
-        disabled={disabled}
-      />
+      <div style={styles.inputWrapper}>
+        <input
+          type="number"
+          value={displayValue}
+          onChange={handleChange}
+          style={unit ? { ...styles.input, paddingRight: '32px' } : styles.input}
+          step={step}
+          min={min}
+          max={max}
+          disabled={disabled}
+        />
+        {unit && <span style={styles.unit}>{unit}</span>}
+      </div>
     </div>
   );
 };

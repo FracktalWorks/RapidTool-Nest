@@ -1,3 +1,4 @@
+import { Button } from '@rapidtool/cad-ui';
 import { useNest } from '../hooks/useNest';
 
 export function NestStepContent() {
@@ -5,14 +6,9 @@ export function NestStepContent() {
 
   return (
     <div className="p-4 space-y-3">
-      <button
-        type="button"
-        onClick={generate}
-        disabled={status === 'running'}
-        className="w-full py-2 rounded-md bg-primary text-primary-foreground text-sm font-medium disabled:opacity-50"
-      >
+      <Button className="w-full" onClick={generate} disabled={status === 'running'}>
         {status === 'running' ? 'Nesting…' : 'Nest'}
-      </button>
+      </Button>
       {error && <p className="text-xs text-destructive">{error}</p>}
       {status === 'success' && <p className="text-xs text-muted-foreground">Nest complete — see Review.</p>}
     </div>

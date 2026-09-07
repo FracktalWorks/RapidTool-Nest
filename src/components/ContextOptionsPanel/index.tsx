@@ -12,7 +12,8 @@ import type { NestWorkflowStep } from '@/workflow';
 import { useNestStore } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
 import { fitsSheetInSomeRotation, largestByMaxDimension } from '@/utils/sheetFit';
-import { CollapsiblePanel, StepProgress } from '@rapidtool/cad-ui';
+import { Card, CollapsiblePanel, WorkflowNavigation } from '@rapidtool/cad-ui';
+import type { StepDefinition } from '@rapidtool/cad-ui';
 
 import { ImportStepContent } from '@/features/import/components/ImportStepContent';
 import { QuantitiesStepContent } from '@/features/quantities/components/QuantitiesStepContent';
@@ -44,7 +45,6 @@ export function ContextOptionsPanel() {
     currentStep,
     currentStepMeta,
     currentStepIndex,
-    totalSteps,
     completedSteps,
     isFirstStep,
     isLastStep,
@@ -71,44 +71,46 @@ export function ContextOptionsPanel() {
 
   const gateInputs = { partCount, anyQuantityPositive, sheetFitsLargestPart, nestResultAvailable };
 
-  const stepList = useMemo(
+  const gateById = useMemo(
+    () => new Map(NEST_WORKFLOW_STEPS.map((id) => [id, getStepGate(id, gateInputs)])),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [partCount, anyQuantityPositive, sheetFitsLargestPart, nestResultAvailable],
+  );
+
+  const navSteps: StepDefinition[] = useMemo(
     () =>
       NEST_WORKFLOW_STEPS.map((id) => ({
         id,
-        meta: STEP_CONFIG[id],
-        gate: getStepGate(id, gateInputs),
+        label: STEP_CONFIG[id].shortLabel,
+        icon: STEP_ICONS[id],
+        skippable: STEP_CONFIG[id].skippable,
       })),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [partCount, anyQuantityPositive, sheetFitsLargestPart, nestResultAvailable],
+    [],
   );
 
   if (!currentStep || !currentStepMeta) return null;
 
   const nextStepId = NEST_WORKFLOW_STEPS[currentStepIndex + 1];
   const nextGate = nextStepId ? getStepGate(nextStepId, gateInputs) : null;
-  const nextDisabled = isLastStep || !(nextGate?.allowed ?? true);
+  const nextBlocked = !(nextGate?.allowed ?? true);
 
   const StepIcon = STEP_ICONS[currentStep];
   const StepContent = STEP_COMPONENTS[currentStep];
 
   return (
     <div className="flex-1 flex flex-col min-h-0 h-full">
-      <div className="p-4 border-b border-border">
-        <div className="flex items-center gap-3 mb-2">
-          <div className="w-10 h-10 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center flex-shrink-0">
-            <StepIcon className="w-5 h-5 text-primary" />
+      <div className="p-3 border-b border-border">
+        <Card className="p-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center flex-shrink-0">
+              <StepIcon className="w-5 h-5 text-primary" />
+            </div>
+            <div className="flex-1 min-w-0">
+              <h2 className="font-semibold text-lg leading-tight truncate">{currentStepMeta.label}</h2>
+              <p className="text-xs text-muted-foreground">{currentStepMeta.description}</p>
+            </div>
           </div>
-          <div className="flex-1">
-            <h2 className="font-semibold text-lg leading-tight">{currentStepMeta.label}</h2>
-            <p className="text-xs text-muted-foreground">{currentStepMeta.description}</p>
-          </div>
-        </div>
-        <StepProgress
-          currentStep={currentStepIndex + 1}
-          totalSteps={totalSteps}
-          completedCount={completedSteps.length}
-          barHeight={6}
-        />
+        </Card>
       </div>
 
       <div className="flex-1 overflow-auto min-h-0">
@@ -118,42 +120,20 @@ export function ContextOptionsPanel() {
         <StepContent />
       </div>
 
-      {/* Minimal Phase 0 step nav — no shared WorkflowNavigation exists in
-          the cad-ui copied from Fixture; build a real one here or promote
-          to cad-ui once a second product wants it. */}
-      <div className="p-3 border-t border-border flex items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={prevStep}
-          disabled={isFirstStep}
-          className="px-3 py-1.5 text-sm rounded-md border border-border disabled:opacity-40"
-        >
-          Back
-        </button>
-        <div className="flex gap-1">
-          {stepList.map(({ id, gate }) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => gate.allowed && goToStep(id)}
-              disabled={!gate.allowed}
-              title={gate.allowed ? STEP_CONFIG[id].label : gate.reason}
-              className={`w-2 h-2 rounded-full ${
-                id === currentStep ? 'bg-primary' : gate.allowed ? 'bg-border' : 'bg-border/40'
-              }`}
-            />
-          ))}
-        </div>
-        <button
-          type="button"
-          onClick={() => !nextDisabled && nextStep()}
-          disabled={nextDisabled}
-          title={nextGate && !nextGate.allowed ? nextGate.reason : undefined}
-          className="px-3 py-1.5 text-sm rounded-md bg-primary text-primary-foreground disabled:opacity-40"
-        >
-          Next
-        </button>
-      </div>
+      <WorkflowNavigation
+        steps={navSteps}
+        currentStep={currentStep}
+        completedSteps={completedSteps}
+        isFirstStep={isFirstStep}
+        isLastStep={isLastStep}
+        nextDisabled={nextBlocked}
+        nextDisabledReason={nextGate?.reason}
+        onNext={nextStep}
+        onPrev={prevStep}
+        onGoToStep={(id) => goToStep(id as NestWorkflowStep)}
+        stepDisabled={(id) => !(gateById.get(id as NestWorkflowStep)?.allowed ?? true)}
+        lastStepLabel="Export"
+      />
     </div>
   );
 }

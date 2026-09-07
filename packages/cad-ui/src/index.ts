@@ -15,6 +15,8 @@
  * - Panels: CollapsiblePanel for property panels
  * - Loading: LoadingIndicator, LoadingOverlay
  * - Primitives: NumberInput, StepProgress, SkipStep
+ * - UI: Button, Badge, Card, Accordion, DropdownMenu (shadcn/Radix-based)
+ * - Panels: CollapsiblePanel, WorkflowNavigation
  * - Stores: Selection, Workflow, UI, History state management
  */
 
@@ -27,7 +29,7 @@ export * from './sidebar';
 // Toolbar - Vertical/horizontal tool buttons
 export * from './toolbar';
 
-// Panels - Collapsible accordion panels
+// Panels - Collapsible panels, WorkflowNavigation
 export * from './panels';
 
 // Loading - Loading indicators and overlays
@@ -35,6 +37,9 @@ export * from './loading';
 
 // Primitives - Input components (NumberInput, etc)
 export * from './primitives';
+
+// UI - shadcn/Radix-based primitives (Button, Badge, Card, Accordion, DropdownMenu)
+export * from './components/ui';
 
 // Stores - Zustand state management
 export * from './stores';

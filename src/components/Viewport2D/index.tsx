@@ -1,28 +1,184 @@
 /**
- * Viewport2D — flat sheet-layout viewer (docs/PRD.md §7 step 5). Phase 0
- * placeholder; real SVG/canvas pan-zoom rendering of a NestResult is Phase 1.
+ * Viewport2D — flat sheet-layout viewer (docs/PRD.md §7 step 5). Always
+ * mounted as the main content area (src/layout/AppShell.tsx), independent of
+ * the active workflow step: shows the empty sheet before a nest run, and the
+ * real placed layout after one. Renders each placement with nest-core's own
+ * `translate(rotate(outline, rotationDeg), x, y)` — the Placement contract
+ * documented in packages/nest-core/src/algorithms/nestBLF.ts — so this stays
+ * in lockstep with whatever produced the NestResult.
+ *
  * Promote to cad-ui only once a second RapidTool product wants a 2D layout
  * viewer too (packages/cad-ui/CLAUDE.md).
  */
+import { useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { rotate, translate } from '@rapidtool/nest-core';
+import type { Placement, Polygon } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
+import { geometryCache } from '@/stores/geometryCache';
+
+const CHART_COLOR_COUNT = 8;
+
+function placementToPoints(outline: Polygon, placement: Placement): string {
+  const placed = translate(rotate(outline, placement.rotationDeg), placement.x, placement.y);
+  return placed.map((p) => `${p.x},${p.y}`).join(' ');
+}
 
 export function Viewport2D() {
-  const partCount = useNestStore((s) => s.parts.length);
+  const parts = useNestStore((s) => s.parts);
   const result = useNestStore((s) => s.result);
-  const { width, height } = useSheetStore(useShallow((s) => ({ width: s.width, height: s.height })));
+  const sheet = useSheetStore(useShallow((s) => ({ width: s.width, height: s.height })));
+  const [requestedSheetIndex, setRequestedSheetIndex] = useState(0);
+
+  const sheetsCount = result?.sheets.length ?? 0;
+  const sheetIndex = Math.min(requestedSheetIndex, Math.max(0, sheetsCount - 1));
+  const currentSheet = result?.sheets[sheetIndex] ?? null;
+
+  // Stable color per part across renders/sheets, keyed by import order.
+  // Cycles past 8 parts — a physical cut sheet can't fold a 9th part type
+  // into "Other" the way a chart legend can, so some hue reuse is accepted
+  // past the palette's validated 8-slot categorical set (dataviz skill).
+  const chartColorByPartId = useMemo(() => {
+    const map = new Map<string, number>();
+    parts.forEach((p, i) => map.set(p.id, (i % CHART_COLOR_COUNT) + 1));
+    return map;
+  }, [parts]);
+
+  const placedCountByPartId = useMemo(() => {
+    const counts = new Map<string, number>();
+    if (result) {
+      for (const s of result.sheets) {
+        for (const placement of s.placements) {
+          counts.set(placement.partId, (counts.get(placement.partId) ?? 0) + 1);
+        }
+      }
+    }
+    return counts;
+  }, [result]);
+
+  // Only meaningful once a nest attempt has actually been made — before
+  // that, "0 placed" isn't a shortfall, there's just nothing to compare yet.
+  const unplacedParts = useMemo(
+    () =>
+      result
+        ? parts
+            .map((p) => ({ part: p, unplaced: p.quantity - (placedCountByPartId.get(p.id) ?? 0) }))
+            .filter((entry) => entry.unplaced > 0)
+        : [],
+    [result, parts, placedCountByPartId],
+  );
 
   return (
-    <div className="w-full h-full flex items-center justify-center bg-secondary/30">
-      <div className="text-center text-muted-foreground max-w-sm px-6">
-        <p className="text-sm font-medium text-foreground mb-1">2D viewport — not built yet</p>
-        <p className="text-xs">
-          {partCount} part{partCount === 1 ? '' : 's'} imported · sheet {width}×{height} mm
-          {result ? ` · last nest: ${result.placed}/${result.requested} placed` : ''}
-        </p>
-        <p className="text-xs mt-2">Real sheet rendering lands in Phase 1 (PROGRESS.md).</p>
+    <div className="w-full h-full flex flex-col bg-secondary/30">
+      <div className="flex items-center justify-between gap-3 px-4 py-2 border-b border-border bg-card/60 text-xs">
+        <div className="text-muted-foreground">
+          {parts.length} part{parts.length === 1 ? '' : 's'} imported · sheet {sheet.width}×{sheet.height} mm
+        </div>
+        {result && (
+          <div className="flex items-center gap-3">
+            <span className={result.failureReason ? 'text-destructive font-medium' : 'text-foreground font-medium'}>
+              {result.failureReason === 'plate_too_small'
+                ? 'Plate too small'
+                : result.failureReason === 'no_solution'
+                  ? 'No solution found'
+                  : result.placed === result.requested
+                    ? 'All parts placed'
+                    : `${result.placed} of ${result.requested} placed`}
+            </span>
+            {sheetsCount > 1 && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  aria-label="Previous sheet"
+                  disabled={sheetIndex === 0}
+                  onClick={() => setRequestedSheetIndex((i) => Math.max(0, i - 1))}
+                  className="p-0.5 rounded disabled:opacity-30 hover:bg-secondary"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <span className="text-muted-foreground tabular-nums">
+                  Sheet {sheetIndex + 1} / {sheetsCount}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Next sheet"
+                  disabled={sheetIndex === sheetsCount - 1}
+                  onClick={() => setRequestedSheetIndex((i) => Math.min(sheetsCount - 1, i + 1))}
+                  className="p-0.5 rounded disabled:opacity-30 hover:bg-secondary"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
+
+      <div className="flex-1 min-h-0 p-6">
+        <svg
+          viewBox={`0 0 ${Math.max(sheet.width, 1)} ${Math.max(sheet.height, 1)}`}
+          preserveAspectRatio="xMidYMid meet"
+          className="w-full h-full"
+        >
+          {/* Flip Y: domain is bottom-left-origin/Y-up (root CLAUDE.md), SVG is top-left/Y-down. */}
+          <g transform={`matrix(1,0,0,-1,0,${sheet.height})`}>
+            <rect
+              x={0}
+              y={0}
+              width={sheet.width}
+              height={sheet.height}
+              fill="hsl(var(--card))"
+              stroke="hsl(var(--border))"
+              strokeWidth={2}
+              vectorEffect="non-scaling-stroke"
+            />
+            {currentSheet?.placements.map((placement, i) => {
+              const outline = geometryCache.get(placement.partId);
+              if (!outline) return null;
+              const colorSlot = chartColorByPartId.get(placement.partId) ?? 1;
+              return (
+                <polygon
+                  key={`${placement.partId}-${i}`}
+                  points={placementToPoints(outline, placement)}
+                  style={{ fill: `var(--chart-${colorSlot})`, stroke: `var(--chart-${colorSlot})` }}
+                  fillOpacity={0.55}
+                  strokeWidth={1.5}
+                  vectorEffect="non-scaling-stroke"
+                />
+              );
+            })}
+          </g>
+        </svg>
+      </div>
+
+      {parts.length > 0 && (
+        <div className="border-t border-border bg-card/60 px-4 py-2 flex items-center gap-3 overflow-x-auto">
+          {parts.map((part) => {
+            const colorSlot = chartColorByPartId.get(part.id) ?? 1;
+            const placedCount = placedCountByPartId.get(part.id) ?? 0;
+            return (
+              <div key={part.id} className="flex items-center gap-1.5 shrink-0 text-xs">
+                <span
+                  className="w-2.5 h-2.5 rounded-sm shrink-0"
+                  style={{ backgroundColor: `var(--chart-${colorSlot})` }}
+                />
+                <span className="text-muted-foreground whitespace-nowrap">
+                  {part.bbox.width.toFixed(0)}×{part.bbox.height.toFixed(0)}mm
+                  {result ? ` (${placedCount}/${part.quantity})` : ` ×${part.quantity}`}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {unplacedParts.length > 0 && (
+        <div className="border-t border-border px-4 py-2 text-xs text-destructive">
+          Unplaced: {unplacedParts.map(({ part, unplaced }) => `${unplaced}× ${part.bbox.width.toFixed(0)}×${part.bbox.height.toFixed(0)}mm`).join(', ')}
+        </div>
+      )}
     </div>
   );
 }

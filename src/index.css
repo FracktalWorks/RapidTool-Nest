@@ -23,6 +23,10 @@
   --color-card-foreground: hsl(var(--card-foreground));
   --color-destructive: hsl(var(--destructive));
   --color-destructive-foreground: hsl(var(--destructive-foreground));
+  --color-ring: hsl(var(--ring));
+  --color-input: hsl(var(--input));
+  --color-popover: hsl(var(--popover));
+  --color-popover-foreground: hsl(var(--popover-foreground));
 }
 
 /* Light theme (default) */
@@ -42,6 +46,22 @@
   --card-foreground: 160 15% 12%;
   --destructive: 0 72% 51%;
   --destructive-foreground: 0 0% 100%;
+  --ring: 165 70% 32%;
+  --input: 150 10% 86%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 160 15% 12%;
+
+  /* Categorical part-fill palette for Viewport2D (dataviz skill's validated
+     default 8-hue order — CVD-safe adjacent pairs, fixed order, not brand
+     hues, since it's identity-coding distinct parts, not chrome). */
+  --chart-1: #2a78d6;
+  --chart-2: #eb6834;
+  --chart-3: #1baf7a;
+  --chart-4: #eda100;
+  --chart-5: #e87ba4;
+  --chart-6: #008300;
+  --chart-7: #4a3aa7;
+  --chart-8: #e34948;
 }
 
 /* Dark theme — toggled via [data-theme="dark"] on <html> (see ThemeToggle.tsx) */
@@ -61,6 +81,19 @@
   --card-foreground: 150 10% 92%;
   --destructive: 0 70% 55%;
   --destructive-foreground: 160 14% 8%;
+  --ring: 165 60% 45%;
+  --input: 160 12% 18%;
+  --popover: 160 13% 11%;
+  --popover-foreground: 150 10% 92%;
+
+  --chart-1: #3987e5;
+  --chart-2: #d95926;
+  --chart-3: #199e70;
+  --chart-4: #c98500;
+  --chart-5: #d55181;
+  --chart-6: #008300;
+  --chart-7: #9085e9;
+  --chart-8: #e66767;
 }
 
 html,

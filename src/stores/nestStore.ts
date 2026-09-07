@@ -25,6 +25,7 @@ interface NestActions {
   addPart: (meta: PartMeta, outline: import('@rapidtool/nest-core').Polygon) => void;
   removePart: (id: string) => void;
   setQuantity: (id: string, quantity: number) => void;
+  setRotationAllowed: (id: string, rotationAllowed: number[] | 'free') => void;
   setResult: (result: NestResult | null) => void;
   reset: () => void;
 }
@@ -57,6 +58,13 @@ export const useNestStore = create<NestState & NestActions>()(
         set((state) => {
           const part = state.parts.find((p) => p.id === id);
           if (part) part.quantity = quantity;
+          state.result = null;
+        }),
+
+      setRotationAllowed: (id, rotationAllowed) =>
+        set((state) => {
+          const part = state.parts.find((p) => p.id === id);
+          if (part) part.rotationAllowed = rotationAllowed;
           state.result = null;
         }),
 

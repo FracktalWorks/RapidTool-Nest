@@ -3,6 +3,8 @@
  * geometryCache + nestStore (Invariant 2, root CLAUDE.md).
  */
 import { useCallback, useRef, useState } from 'react';
+import { Upload, X } from 'lucide-react';
+import { Button, Card } from '@rapidtool/cad-ui';
 import { parseDXF } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
 
@@ -65,7 +67,8 @@ export function ImportStepContent() {
 
   return (
     <div className="p-4 space-y-3">
-      <label className="block border-2 border-dashed border-border rounded-lg p-8 text-center text-sm text-muted-foreground cursor-pointer hover:border-foreground/40 transition-colors">
+      <label className="flex flex-col items-center gap-2 border-2 border-dashed border-border rounded-lg p-8 text-center text-sm text-muted-foreground cursor-pointer hover:border-primary/40 hover:bg-primary/5 transition-colors">
+        <Upload className="w-6 h-6 text-muted-foreground" />
         {isImporting ? 'Importing…' : 'Click to upload DXF file(s)'}
         <input
           ref={inputRef}
@@ -91,27 +94,28 @@ export function ImportStepContent() {
       <p className="text-xs text-muted-foreground">{parts.length} part(s) imported.</p>
 
       {parts.length > 0 && (
-        <ul className="space-y-1">
+        <div className="space-y-1.5">
           {parts.map((part) => (
-            <li
-              key={part.id}
-              className="flex items-center gap-2 text-xs border border-border rounded px-2 py-1"
-            >
-              <span className="truncate flex-1">{part.sourceFileName}</span>
-              <span className="text-muted-foreground shrink-0">
+            <Card key={part.id} className="flex items-center gap-2 text-xs px-2 py-1.5">
+              <span className="truncate flex-1" title={part.sourceFileName}>
+                {part.sourceFileName}
+              </span>
+              <span className="text-muted-foreground shrink-0 tabular-nums">
                 {part.bbox.width.toFixed(1)} × {part.bbox.height.toFixed(1)} mm
               </span>
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon"
                 aria-label={`Remove ${part.sourceFileName}`}
-                className="shrink-0 text-muted-foreground hover:text-destructive"
+                className="shrink-0 h-6 w-6 text-muted-foreground hover:text-destructive"
                 onClick={() => removePart(part.id)}
               >
-                ✕
-              </button>
-            </li>
+                <X className="w-3.5 h-3.5" />
+              </Button>
+            </Card>
           ))}
-        </ul>
+        </div>
       )}
     </div>
   );
