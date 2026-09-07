@@ -4,14 +4,10 @@
  * src/features/CLAUDE.md's registration convention.
  */
 import { useMemo } from 'react';
-import { useShallow } from 'zustand/react/shallow';
-import { Upload, Hash, Ruler, Cog, Eye, Download } from 'lucide-react';
 import { useWorkflow } from '@/hooks/useWorkflow';
-import { NEST_WORKFLOW_STEPS, STEP_CONFIG, getStepGate } from '@/workflow';
+import { useWorkflowGates } from '@/hooks/useWorkflowGates';
+import { NEST_WORKFLOW_STEPS, STEP_CONFIG, STEP_ICONS } from '@/workflow';
 import type { NestWorkflowStep } from '@/workflow';
-import { useNestStore } from '@/stores/nestStore';
-import { useSheetStore } from '@/stores/sheetStore';
-import { fitsSheetInSomeRotation, largestByMaxDimension } from '@/utils/sheetFit';
 import { Card, CollapsiblePanel, WorkflowNavigation } from '@rapidtool/cad-ui';
 import type { StepDefinition } from '@rapidtool/cad-ui';
 
@@ -21,15 +17,6 @@ import { SheetSetupStepContent } from '@/features/sheet-setup/components/SheetSe
 import { NestStepContent } from '@/features/nest/components/NestStepContent';
 import { ReviewStepContent } from '@/features/review/components/ReviewStepContent';
 import { ExportStepContent } from '@/features/export/components/ExportStepContent';
-
-const STEP_ICONS: Record<NestWorkflowStep, React.FC<{ className?: string }>> = {
-  import: Upload,
-  quantities: Hash,
-  'sheet-setup': Ruler,
-  nest: Cog,
-  review: Eye,
-  export: Download,
-};
 
 const STEP_COMPONENTS: Record<NestWorkflowStep, React.FC> = {
   import: ImportStepContent,
@@ -53,29 +40,7 @@ export function ContextOptionsPanel() {
     goToStep,
   } = useWorkflow();
 
-  const parts = useNestStore((s) => s.parts);
-  const nestResultAvailable = useNestStore((s) => s.result !== null && !s.result.failureReason);
-  const sheet = useSheetStore(useShallow((s) => ({ width: s.width, height: s.height })));
-
-  const partCount = parts.length;
-  const requestedParts = useMemo(() => parts.filter((p) => p.quantity > 0), [parts]);
-  const anyQuantityPositive = requestedParts.length > 0;
-
-  // Real bbox check (src/utils/sheetFit.ts) — same logic useNest's
-  // belt-and-suspenders re-check uses, so the gate and the algorithm never
-  // disagree about what "too small" means.
-  const sheetFitsLargestPart = useMemo(() => {
-    const largest = largestByMaxDimension(requestedParts);
-    return largest ? fitsSheetInSomeRotation(largest.bbox, sheet.width, sheet.height) : true;
-  }, [requestedParts, sheet.width, sheet.height]);
-
-  const gateInputs = { partCount, anyQuantityPositive, sheetFitsLargestPart, nestResultAvailable };
-
-  const gateById = useMemo(
-    () => new Map(NEST_WORKFLOW_STEPS.map((id) => [id, getStepGate(id, gateInputs)])),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [partCount, anyQuantityPositive, sheetFitsLargestPart, nestResultAvailable],
-  );
+  const { gateById } = useWorkflowGates();
 
   const navSteps: StepDefinition[] = useMemo(
     () =>
@@ -91,7 +56,7 @@ export function ContextOptionsPanel() {
   if (!currentStep || !currentStepMeta) return null;
 
   const nextStepId = NEST_WORKFLOW_STEPS[currentStepIndex + 1];
-  const nextGate = nextStepId ? getStepGate(nextStepId, gateInputs) : null;
+  const nextGate = nextStepId ? gateById.get(nextStepId) : null;
   const nextBlocked = !(nextGate?.allowed ?? true);
 
   const StepIcon = STEP_ICONS[currentStep];
