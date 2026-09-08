@@ -10,15 +10,16 @@
  * Promote to cad-ui only once a second RapidTool product wants a 2D layout
  * viewer too (packages/cad-ui/CLAUDE.md).
  */
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Maximize } from 'lucide-react';
 import { boundingBoxMin, rotate, translate } from '@rapidtool/nest-core';
 import type { Placement, Polygon } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
 import type { PartMeta } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
 import { geometryCache } from '@/stores/geometryCache';
+import { useSvgPanZoom } from './useSvgPanZoom';
 
 const CHART_COLOR_COUNT = 8;
 
@@ -67,6 +68,12 @@ export function Viewport2D() {
   const result = useNestStore((s) => s.result);
   const sheet = useSheetStore(useShallow((s) => ({ width: s.width, height: s.height, spacing: s.spacing })));
   const [requestedSheetIndex, setRequestedSheetIndex] = useState(0);
+  const svgRef = useRef<SVGSVGElement>(null);
+  const { viewBox, isPanning, fit, zoomIn, zoomOut, handlers } = useSvgPanZoom(
+    svgRef,
+    Math.max(sheet.width, 1),
+    Math.max(sheet.height, 1),
+  );
 
   const sheetsCount = result?.sheets.length ?? 0;
   const sheetIndex = Math.min(requestedSheetIndex, Math.max(0, sheetsCount - 1));
@@ -162,11 +169,34 @@ export function Viewport2D() {
         )}
       </div>
 
-      <div className="flex-1 min-h-0 p-6">
+      <div className="flex-1 min-h-0 p-6 relative">
+        <div className="absolute top-3 right-3 z-10 flex flex-col rounded-md border border-border bg-card/90 shadow-sm overflow-hidden">
+          <button
+            type="button"
+            aria-label="Zoom in"
+            onClick={zoomIn}
+            className="p-1.5 hover:bg-secondary border-b border-border"
+          >
+            <ZoomIn className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            aria-label="Zoom out"
+            onClick={zoomOut}
+            className="p-1.5 hover:bg-secondary border-b border-border"
+          >
+            <ZoomOut className="w-4 h-4" />
+          </button>
+          <button type="button" aria-label="Fit to sheet" onClick={fit} className="p-1.5 hover:bg-secondary">
+            <Maximize className="w-4 h-4" />
+          </button>
+        </div>
         <svg
-          viewBox={`0 0 ${Math.max(sheet.width, 1)} ${Math.max(sheet.height, 1)}`}
+          ref={svgRef}
+          viewBox={`${viewBox.x} ${viewBox.y} ${viewBox.w} ${viewBox.h}`}
           preserveAspectRatio="xMidYMid meet"
-          className="w-full h-full"
+          className={`w-full h-full touch-none ${isPanning ? 'cursor-grabbing' : 'cursor-grab'}`}
+          {...handlers}
         >
           {/* Flip Y: domain is bottom-left-origin/Y-up (root CLAUDE.md), SVG is top-left/Y-down. */}
           <g transform={`matrix(1,0,0,-1,0,${sheet.height})`}>
