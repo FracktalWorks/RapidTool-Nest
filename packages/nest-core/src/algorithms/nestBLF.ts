@@ -1,6 +1,6 @@
 /**
  * Bottom-left-fill nesting — the v1 baseline algorithm (docs/PRD.md §9.2).
- * Axis-aligned bounding-box collision checks, 0/90/180/270deg rotation.
+ * Polygon-accurate collision (see below), 0/90/180/270deg rotation.
  *
  * This is the function both the client-worker adapter and the
  * RapidTool-Backend NEST_LAYOUT job runner call — same isomorphism
@@ -13,22 +13,44 @@
  * "rotate about centroid, then translate" rule, and it's the contract the
  * DXF writer and Viewport2D must both follow once they exist.
  *
- * Algorithm: classic corner-point bottom-left-fill. Candidate points are
- * the sheet's own origin plus the right/top edges of every already-placed
- * part's bbox; instances are placed largest-area-first (rotation-invariant,
- * unlike bbox area) at the lowest-then-leftmost candidate that fits without
- * overlapping (bbox collision, inflated by `sheet.spacing`). Sheets are
- * filled first-fit (try every already-open sheet before opening a new one),
- * up to `sheet.sheetCount`.
+ * Algorithm: corner-point bottom-left-fill. Candidate points are the
+ * sheet's own origin, the right/top edges of every already-placed part's
+ * bbox, AND every actual vertex of every already-placed part's real outline
+ * (see `generateCandidatePoints`) — instances are placed largest-area-first
+ * (rotation-invariant, unlike bbox area) at the lowest-then-leftmost
+ * candidate that fits without colliding. Sheets are filled first-fit (try
+ * every already-open sheet before opening a new one), up to
+ * `sheet.sheetCount`.
  *
- * Known v1 limitation: collision is axis-aligned-bbox only, so a part with
- * `rotationAllowed: 'free'` is approximated with the same four right-angle
- * rotations as a fixed part — intermediate angles can't improve bbox-based
- * packing anyway without true polygon-fit (NFP) collision. That's the
- * v1.1 quality upgrade (`nestNFP`, docs/PRD.md §9.2).
+ * Collision (upgraded from pure bbox, per a real shop file's feedback —
+ * bbox-only collision left visible, avoidable gaps between irregular parts
+ * whose real outlines didn't actually overlap): each candidate is checked
+ * against every already-placed part in two stages. A bbox check (inflated
+ * by `sheet.spacing`) is tried first — if the bboxes are already that far
+ * apart, the real shapes are provably at least `spacing` apart too (a
+ * shape's bbox always contains it, so bbox distance is a lower bound on
+ * real distance), so the candidate is accepted with no further work. Only
+ * when bboxes are close/overlapping does `polygonsCollide` run, and it runs
+ * against each part's **convex hull**, not its raw outline — a real shop
+ * file exposed that a tessellated arc/circle can carry 100+ vertices, and
+ * full-outline collision at that density was far too slow for the main
+ * thread (no Web Worker yet). A hull always contains its source shape and
+ * is always contained by that shape's bbox, so hull-vs-hull collision is
+ * strictly tighter than the original bbox-vs-bbox test while staying cheap
+ * regardless of tessellation density — this is what lets two irregular
+ * shapes (say, a circle and a triangle) actually nest close together
+ * instead of being rejected the moment their boxes touch.
+ *
+ * Still short of true no-fit-polygon nesting (`nestNFP`, docs/PRD.md
+ * §9.2's v1.1 upgrade) two ways: vertex-based candidates approximate the
+ * touching positions NFP would compute exactly, and hull-based collision
+ * can't discover a fit tucked into a *concave* part's own notch (a hull
+ * ignores concavities by definition) — only NFP handles that correctly. A
+ * part with `rotationAllowed: 'free'` is still approximated with the same
+ * four right-angle rotations.
  */
 import type { NestResult, NestSheet, Part, Placement, Point, Polygon, SheetConfig } from '../types';
-import { area, boundingBox, boundingBoxMin, rotate } from '../geometry/polygon';
+import { area, boundingBox, boundingBoxMin, convexHull, polygonsCollide, rotate, translate } from '../geometry/polygon';
 
 const DEFAULT_ROTATIONS = [0, 90, 180, 270];
 
@@ -39,8 +61,13 @@ interface PlacedRect {
   height: number;
 }
 
+interface PlacedInstance {
+  rect: PlacedRect;
+  hull: Polygon;
+}
+
 interface SheetState {
-  placedRects: PlacedRect[];
+  placed: PlacedInstance[];
   placements: Placement[];
 }
 
@@ -78,57 +105,118 @@ function rectsOverlap(a: PlacedRect, b: PlacedRect, spacing: number): boolean {
   );
 }
 
-function generateCandidatePoints(placedRects: PlacedRect[], spacing: number): Point[] {
+/**
+ * Vertex candidates only come from the `VERTEX_CANDIDATE_WINDOW` most
+ * recently placed instances, not every part on the sheet. Recently-placed
+ * parts are the ones most likely to be spatially near the current
+ * bottom-left frontier this heuristic is building outward from, so the
+ * bound costs little in practice while keeping candidate count from growing
+ * unboundedly as a sheet fills up. Bbox-corner candidates stay unbounded
+ * (all placed parts) since they're cheap — one point per part, no
+ * per-vertex growth.
+ */
+const VERTEX_CANDIDATE_WINDOW = 25;
+
+/**
+ * Candidates are bbox corners (cheap, always-useful fallback, from every
+ * placed part) plus every hull vertex of the most-recently-placed parts
+ * (bounded, see above) — the latter is what lets the search discover
+ * positions tucked closer to a neighbor's real silhouette than its bbox
+ * would allow. Each candidate `c` means "place the new instance's
+ * rotated-hull bbox-min corner at `c`", same convention
+ * `findBestPosition`/the final placement math already use. Sorted
+ * ascending by (y, then x) so `findBestPosition` can return on the first
+ * feasible one instead of scanning the whole list every time.
+ */
+function generateCandidatePoints(placed: PlacedInstance[], spacing: number): Point[] {
   const points: Point[] = [{ x: 0, y: 0 }];
-  for (const r of placedRects) {
-    points.push({ x: r.x + r.width + spacing, y: r.y });
-    points.push({ x: r.x, y: r.y + r.height + spacing });
+  for (const p of placed) {
+    points.push({ x: p.rect.x + p.rect.width + spacing, y: p.rect.y });
+    points.push({ x: p.rect.x, y: p.rect.y + p.rect.height + spacing });
   }
+  const recent = placed.length > VERTEX_CANDIDATE_WINDOW ? placed.slice(-VERTEX_CANDIDATE_WINDOW) : placed;
+  for (const p of recent) {
+    for (const v of p.hull) points.push({ x: v.x, y: v.y });
+  }
+  points.sort((a, b) => a.y - b.y || a.x - b.x);
   return points;
 }
 
-/** Lowest-then-leftmost fitting candidate for a `width` x `height` rect, or null if none fit. */
+/**
+ * True if placing a `width`x`height`-bboxed instance at `dx,dy` (already
+ * rotated, not yet translated) would collide with anything already on the
+ * sheet. The bbox check runs first as a fast, *safe* reject: a shape's bbox
+ * always contains it, so if the bboxes (inflated by `spacing`) are already
+ * clear, the real hulls are guaranteed at least `spacing` apart too — no
+ * need for the expensive exact check. Only candidates whose bbox is
+ * close/overlapping fall through to `polygonsCollide` (and only then is the
+ * translated hull actually materialized), which is where two irregular
+ * shapes get to prove they don't overlap even though their boxes do.
+ */
+function candidateCollides(
+  rotatedHull: Polygon,
+  dx: number,
+  dy: number,
+  candidateRect: PlacedRect,
+  placed: PlacedInstance[],
+  spacing: number,
+): boolean {
+  let translated: Polygon | null = null;
+  for (const p of placed) {
+    if (!rectsOverlap(candidateRect, p.rect, spacing)) continue;
+    if (!translated) translated = translate(rotatedHull, dx, dy);
+    if (polygonsCollide(translated, p.hull, spacing)) return true;
+  }
+  return false;
+}
+
+/** Lowest-then-leftmost fitting candidate for a rotated hull, or null if none fit. */
 function findBestPosition(
   candidates: Point[],
+  hull: Polygon,
+  rotatedMin: Point,
   width: number,
   height: number,
-  placedRects: PlacedRect[],
+  placed: PlacedInstance[],
   sheet: SheetConfig,
 ): Point | null {
-  let best: Point | null = null;
   for (const c of candidates) {
     if (c.x < 0 || c.y < 0) continue;
     if (c.x + width > sheet.width || c.y + height > sheet.height) continue;
     const candidateRect: PlacedRect = { x: c.x, y: c.y, width, height };
-    if (placedRects.some((r) => rectsOverlap(candidateRect, r, sheet.spacing))) continue;
-    if (!best || c.y < best.y || (c.y === best.y && c.x < best.x)) best = c;
+    const dx = c.x - rotatedMin.x;
+    const dy = c.y - rotatedMin.y;
+    if (candidateCollides(hull, dx, dy, candidateRect, placed, sheet.spacing)) continue;
+    return c; // candidates are pre-sorted (y, then x) — first fit is the best fit.
   }
-  return best;
+  return null;
 }
 
 /** Tries every allowed rotation for `instance` on one sheet; commits the best fit, if any. */
 function tryPlaceOnSheet(state: SheetState, instance: Instance, sheet: SheetConfig): boolean {
-  const candidates = generateCandidatePoints(state.placedRects, sheet.spacing);
+  const candidates = generateCandidatePoints(state.placed, sheet.spacing);
 
-  let best: { point: Point; rotationDeg: number; width: number; height: number } | null = null;
+  let best: { point: Point; rotationDeg: number; width: number; height: number; rotatedHull: Polygon; rotatedMin: Point } | null = null;
   for (const rotationDeg of instance.rotations) {
-    const rotated = rotate(instance.outline, rotationDeg);
-    const { width, height } = boundingBox(rotated);
-    const point = findBestPosition(candidates, width, height, state.placedRects, sheet);
+    // Hull, not the raw outline, for both the fit-search and the eventual
+    // placed-instance bookkeeping — see this file's header comment on why.
+    const rotatedHull = convexHull(rotate(instance.outline, rotationDeg));
+    const { width, height } = boundingBox(rotatedHull);
+    const rotatedMin = boundingBoxMin(rotatedHull);
+    const point = findBestPosition(candidates, rotatedHull, rotatedMin, width, height, state.placed, sheet);
     if (point && (!best || point.y < best.point.y || (point.y === best.point.y && point.x < best.point.x))) {
-      best = { point, rotationDeg, width, height };
+      best = { point, rotationDeg, width, height, rotatedHull, rotatedMin };
     }
   }
   if (!best) return false;
 
-  const rotatedMin = boundingBoxMin(rotate(instance.outline, best.rotationDeg));
-  state.placedRects.push({ x: best.point.x, y: best.point.y, width: best.width, height: best.height });
-  state.placements.push({
-    partId: instance.partId,
-    x: best.point.x - rotatedMin.x,
-    y: best.point.y - rotatedMin.y,
-    rotationDeg: best.rotationDeg,
+  const dx = best.point.x - best.rotatedMin.x;
+  const dy = best.point.y - best.rotatedMin.y;
+  state.placed.push({
+    rect: { x: best.point.x, y: best.point.y, width: best.width, height: best.height },
+    hull: translate(best.rotatedHull, dx, dy),
   });
+  state.placements.push({ partId: instance.partId, x: dx, y: dy, rotationDeg: best.rotationDeg });
   return true;
 }
 
@@ -154,7 +242,7 @@ export function nestBLF(parts: Part[], sheet: SheetConfig): NestResult {
     if (placedOnExisting) continue;
 
     if (sheetsState.length < maxSheets) {
-      const newSheet: SheetState = { placedRects: [], placements: [] };
+      const newSheet: SheetState = { placed: [], placements: [] };
       // Only count this sheet as "opened" if the instance actually fits on it —
       // an empty sheet from a too-big part shouldn't consume the sheet-count
       // budget or show up as a blank sheet in the result.
