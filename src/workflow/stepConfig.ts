@@ -37,7 +37,7 @@ export const STEP_CONFIG: Record<NestWorkflowStep, StepMeta> = {
     label: 'Nest',
     shortLabel: 'Nest',
     description: 'Automatically arrange parts to minimize waste',
-    helpText: 'Runs in your browser by default. Large jobs may run on RapidTool’s shared backend instead — same result either way.',
+    helpText: 'Runs entirely in your browser — there is no backend job queue yet, so very large jobs may be slow.',
     skippable: false,
   },
   review: {

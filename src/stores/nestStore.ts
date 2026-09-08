@@ -3,7 +3,7 @@
  * Invariant 2), quantities, rotation settings, and the current NestResult.
  */
 import { create } from 'zustand';
-import { devtools } from 'zustand/middleware';
+import { devtools, subscribeWithSelector } from 'zustand/middleware';
 import { immer } from 'zustand/middleware/immer';
 import type { NestResult } from '@rapidtool/nest-core';
 import { geometryCache } from './geometryCache';
@@ -27,6 +27,15 @@ interface NestActions {
   setQuantity: (id: string, quantity: number) => void;
   setRotationAllowed: (id: string, rotationAllowed: number[] | 'free') => void;
   setResult: (result: NestResult | null) => void;
+  /**
+   * Bulk-replace all part metadata — for undo/redo and project-file load
+   * (src/hooks/useProjectSession.ts). Metadata only, same as every other
+   * action here: the caller must separately clear/repopulate geometryCache
+   * with the matching outlines (Invariant 2, root CLAUDE.md) — this action
+   * doesn't touch it, since a bulk restore's outlines come from the
+   * snapshot/file being restored, not from a single new part.
+   */
+  restoreParts: (parts: PartMeta[]) => void;
   reset: () => void;
 }
 
@@ -37,49 +46,57 @@ const initialState: NestState = {
 
 export const useNestStore = create<NestState & NestActions>()(
   devtools(
-    immer((set) => ({
-      ...initialState,
+    subscribeWithSelector(
+      immer((set) => ({
+        ...initialState,
 
-      addPart: (meta, outline) =>
-        set((state) => {
-          geometryCache.set(meta.id, outline);
-          state.parts.push(meta);
-          state.result = null; // any part change invalidates the last nest result
-        }),
+        addPart: (meta, outline) =>
+          set((state) => {
+            geometryCache.set(meta.id, outline);
+            state.parts.push(meta);
+            state.result = null; // any part change invalidates the last nest result
+          }),
 
-      removePart: (id) =>
-        set((state) => {
-          geometryCache.delete(id);
-          state.parts = state.parts.filter((p) => p.id !== id);
-          state.result = null;
-        }),
+        removePart: (id) =>
+          set((state) => {
+            geometryCache.delete(id);
+            state.parts = state.parts.filter((p) => p.id !== id);
+            state.result = null;
+          }),
 
-      setQuantity: (id, quantity) =>
-        set((state) => {
-          const part = state.parts.find((p) => p.id === id);
-          if (part) part.quantity = quantity;
-          state.result = null;
-        }),
+        setQuantity: (id, quantity) =>
+          set((state) => {
+            const part = state.parts.find((p) => p.id === id);
+            if (part) part.quantity = quantity;
+            state.result = null;
+          }),
 
-      setRotationAllowed: (id, rotationAllowed) =>
-        set((state) => {
-          const part = state.parts.find((p) => p.id === id);
-          if (part) part.rotationAllowed = rotationAllowed;
-          state.result = null;
-        }),
+        setRotationAllowed: (id, rotationAllowed) =>
+          set((state) => {
+            const part = state.parts.find((p) => p.id === id);
+            if (part) part.rotationAllowed = rotationAllowed;
+            state.result = null;
+          }),
 
-      setResult: (result) =>
-        set((state) => {
-          state.result = result;
-        }),
+        setResult: (result) =>
+          set((state) => {
+            state.result = result;
+          }),
 
-      reset: () =>
-        set((state) => {
-          geometryCache.clear();
-          state.parts = [];
-          state.result = null;
-        }),
-    })),
+        restoreParts: (parts) =>
+          set((state) => {
+            state.parts = parts;
+            state.result = null;
+          }),
+
+        reset: () =>
+          set((state) => {
+            geometryCache.clear();
+            state.parts = [];
+            state.result = null;
+          }),
+      })),
+    ),
     { name: 'nestStore' },
   ),
 );

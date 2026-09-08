@@ -1,7 +1,9 @@
 /**
  * RapidToolLogo — brand mark, adapted from Fixture's local version.
- * Dropped the 'Thuast' display font (proprietary asset not in this repo) in
- * favor of the system sans stack — swap back in once the asset is sourced.
+ * Uses the real 'Thuast' wordmark font (sourced from the live family apps —
+ * same company's brand asset as Fixture/ShadowBox, see index.css's
+ * @font-face), with the system sans stack as a graceful fallback if the
+ * font ever fails to load.
  */
 import { Zap } from 'lucide-react';
 
@@ -28,7 +30,7 @@ export function RapidToolLogo({
   return (
     <div className={`flex flex-col ${config.gap} leading-none ${className}`}>
       <div className={`flex items-center ${config.iconGap}`}>
-        <div className={`font-sans font-bold ${config.main} tracking-tight`}>
+        <div className={`font-thuast ${config.main} tracking-tight`}>
           <span className="text-foreground">Rapid</span>
           <span className="text-primary">Tool</span>
         </div>

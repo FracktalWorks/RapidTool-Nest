@@ -1,0 +1,198 @@
+/**
+ * useProjectSession — Nest-specific glue between @rapidtool/storage's
+ * generic UndoRedoManager/useFileSession and this app's own stores
+ * (nestStore, sheetStore, geometryCache). Per src/CLAUDE.md's layer rule:
+ * the generic mechanism lives in packages/storage, the product-domain
+ * wiring (what a "snapshot" actually contains, how to apply one back) lives
+ * here.
+ *
+ * One combined snapshot (parts metadata + their outlines + sheet config)
+ * backs both undo/redo and the saved project file — the same "whole
+ * project document" concept either way, just one kept in memory and one
+ * written to disk.
+ *
+ * Debounced (500ms) history recording is driven by a Zustand subscription
+ * on nestStore.parts / sheetStore's whole state, rather than instrumenting
+ * every call site that mutates them (NumberInput fires onChange per
+ * keystroke; per-call-site recording would flood the undo stack one entry
+ * per digit typed). `result` changes are deliberately excluded — a nest
+ * run doesn't belong in undo history, and nestStore already re-derives
+ * `result: null` on every parts/sheet mutation, restored or not.
+ */
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  UndoRedoManager,
+  useFileSession,
+  RAPIDTOOL_NEST_FILE_EXTENSION,
+  RAPIDTOOL_NEST_FILE_VERSION,
+  RAPIDTOOL_NEST_MIME_TYPE,
+} from '@rapidtool/storage';
+import type { RapidToolNestFile, SerializedPoint } from '@rapidtool/storage';
+import { useNestStore } from '@/stores/nestStore';
+import type { PartMeta } from '@/stores/nestStore';
+import { useSheetStore } from '@/stores/sheetStore';
+import type { SheetState } from '@/stores/sheetStore';
+import { geometryCache } from '@/stores/geometryCache';
+
+const HISTORY_DEBOUNCE_MS = 500;
+
+interface Snapshot {
+  parts: PartMeta[];
+  outlines: Record<string, SerializedPoint[]>;
+  sheet: SheetState;
+}
+
+function currentSheetState(): SheetState {
+  const { width, height, spacing, sheetCount } = useSheetStore.getState();
+  return { width, height, spacing, sheetCount };
+}
+
+function takeSnapshot(): Snapshot {
+  const parts = useNestStore.getState().parts;
+  const outlines: Record<string, SerializedPoint[]> = {};
+  for (const part of parts) {
+    outlines[part.id] = geometryCache.get(part.id) ?? [];
+  }
+  return { parts, outlines, sheet: currentSheetState() };
+}
+
+/** Applies a snapshot into nestStore/sheetStore/geometryCache — the one place both undo/redo and file-load restore through. */
+function restoreSnapshot(snapshot: Snapshot): void {
+  geometryCache.clear();
+  for (const part of snapshot.parts) {
+    geometryCache.set(part.id, snapshot.outlines[part.id] ?? []);
+  }
+  useNestStore.getState().restoreParts(snapshot.parts);
+  useSheetStore.getState().updateSheet(snapshot.sheet);
+}
+
+function snapshotToFile(snapshot: Snapshot, projectName: string): RapidToolNestFile {
+  return {
+    version: RAPIDTOOL_NEST_FILE_VERSION,
+    savedAt: new Date().toISOString(),
+    projectName,
+    sheet: snapshot.sheet,
+    parts: snapshot.parts.map((part) => ({
+      id: part.id,
+      sourceFileName: part.sourceFileName,
+      outline: snapshot.outlines[part.id] ?? [],
+      bbox: part.bbox,
+      quantity: part.quantity,
+      rotationAllowed: part.rotationAllowed,
+    })),
+  };
+}
+
+function fileToSnapshot(file: RapidToolNestFile): Snapshot {
+  const parts: PartMeta[] = [];
+  const outlines: Record<string, SerializedPoint[]> = {};
+  for (const part of file.parts) {
+    parts.push({
+      id: part.id,
+      sourceFileName: part.sourceFileName,
+      bbox: part.bbox,
+      quantity: part.quantity,
+      rotationAllowed: part.rotationAllowed,
+    });
+    outlines[part.id] = part.outline;
+  }
+  return { parts, outlines, sheet: file.sheet };
+}
+
+export function useProjectSession() {
+  // Constructed once via a lazy useState initializer, not a ref — same
+  // one-time-construction intent, but doesn't touch a ref during render
+  // (react-hooks/refs forbids that).
+  const [history] = useState(() => {
+    const manager = new UndoRedoManager<Snapshot>({ maxStates: 50 });
+    manager.reset(takeSnapshot());
+    return manager;
+  });
+
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
+  const refreshFlags = useCallback(() => {
+    setCanUndo(history.canUndo);
+    setCanRedo(history.canRedo);
+  }, [history]);
+
+  // Guards the history-push subscription against firing on a restore we
+  // triggered ourselves (undo/redo/file-load) — those must not create a new
+  // history entry, or undo would immediately re-push what it just popped.
+  const isRestoringRef = useRef(false);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  const fileSession = useFileSession<RapidToolNestFile>({
+    fileType: {
+      fileExtension: RAPIDTOOL_NEST_FILE_EXTENSION,
+      mimeType: RAPIDTOOL_NEST_MIME_TYPE,
+      description: 'RapidTool Nest Project File',
+    },
+    getSnapshot: () => snapshotToFile(takeSnapshot(), 'Nest Project'),
+    suggestedName: () => 'nest-project',
+    onLoad: (file) => {
+      isRestoringRef.current = true;
+      restoreSnapshot(fileToSnapshot(file));
+      isRestoringRef.current = false;
+      history.reset(takeSnapshot());
+      refreshFlags();
+    },
+  });
+  const fileSessionRef = useRef(fileSession);
+  useEffect(() => {
+    fileSessionRef.current = fileSession;
+  });
+
+  useEffect(() => {
+    const onDocumentChanged = () => {
+      if (isRestoringRef.current) return;
+      fileSessionRef.current.markDirty();
+      clearTimeout(debounceRef.current);
+      debounceRef.current = setTimeout(() => {
+        history.push(takeSnapshot());
+        refreshFlags();
+      }, HISTORY_DEBOUNCE_MS);
+    };
+
+    const unsubParts = useNestStore.subscribe((state) => state.parts, onDocumentChanged);
+    const unsubSheet = useSheetStore.subscribe(onDocumentChanged);
+
+    return () => {
+      unsubParts();
+      unsubSheet();
+      clearTimeout(debounceRef.current);
+    };
+  }, [history, refreshFlags]);
+
+  const undo = useCallback(() => {
+    const snapshot = history.undo();
+    if (snapshot) {
+      isRestoringRef.current = true;
+      restoreSnapshot(snapshot);
+      isRestoringRef.current = false;
+      fileSessionRef.current.markDirty();
+    }
+    refreshFlags();
+  }, [history, refreshFlags]);
+
+  const redo = useCallback(() => {
+    const snapshot = history.redo();
+    if (snapshot) {
+      isRestoringRef.current = true;
+      restoreSnapshot(snapshot);
+      isRestoringRef.current = false;
+      fileSessionRef.current.markDirty();
+    }
+    refreshFlags();
+  }, [history, refreshFlags]);
+
+  /** Clears undo history and detaches the open file — for a full session Reset, so it can't silently overwrite a saved file with an empty project on the next autosave tick. */
+  const clearHistoryAndFile = useCallback(async () => {
+    history.clear();
+    history.reset(takeSnapshot());
+    refreshFlags();
+    await fileSessionRef.current.detach();
+  }, [history, refreshFlags]);
+
+  return { undo, redo, canUndo, canRedo, fileSession, clearHistoryAndFile };
+}

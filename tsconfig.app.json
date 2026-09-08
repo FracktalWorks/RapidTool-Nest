@@ -11,7 +11,8 @@
       "@/*": ["./src/*"],
       "@rapidtool/cad-ui": ["./packages/cad-ui/src"],
       "@rapidtool/cad-core": ["./packages/cad-core/src"],
-      "@rapidtool/nest-core": ["./packages/nest-core/src"]
+      "@rapidtool/nest-core": ["./packages/nest-core/src"],
+      "@rapidtool/storage": ["./packages/storage/src"]
     },
 
     "moduleResolution": "bundler",

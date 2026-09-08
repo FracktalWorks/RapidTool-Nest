@@ -3,7 +3,7 @@
  * role: global config every downstream step depends on.
  */
 import { create } from 'zustand';
-import { devtools } from 'zustand/middleware';
+import { devtools, subscribeWithSelector } from 'zustand/middleware';
 import { immer } from 'zustand/middleware/immer';
 
 export interface SheetState {
@@ -28,19 +28,21 @@ const DEFAULT_SHEET: SheetState = {
 
 export const useSheetStore = create<SheetState & SheetActions>()(
   devtools(
-    immer((set) => ({
-      ...DEFAULT_SHEET,
+    subscribeWithSelector(
+      immer((set) => ({
+        ...DEFAULT_SHEET,
 
-      updateSheet: (patch) =>
-        set((state) => {
-          Object.assign(state, patch);
-        }),
+        updateSheet: (patch) =>
+          set((state) => {
+            Object.assign(state, patch);
+          }),
 
-      resetSheet: () =>
-        set((state) => {
-          Object.assign(state, DEFAULT_SHEET);
-        }),
-    })),
+        resetSheet: () =>
+          set((state) => {
+            Object.assign(state, DEFAULT_SHEET);
+          }),
+      })),
+    ),
     { name: 'sheetStore' },
   ),
 );

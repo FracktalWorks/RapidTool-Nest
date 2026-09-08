@@ -8,40 +8,12 @@
  * that piece was a real Phase 0 gap, not an intentional 2D-app omission.
  */
 import { useEffect } from 'react';
-import { RotateCcw } from 'lucide-react';
-import { Button, DashboardLayout, useWorkflowStore } from '@rapidtool/cad-ui';
-import { RapidToolLogo } from '@/components/RapidToolLogo';
-import { ThemeToggle } from '@/components/ThemeToggle';
+import { DashboardLayout, useWorkflowStore } from '@rapidtool/cad-ui';
+import { AppHeader } from './AppHeader';
 import { ContextOptionsPanel } from '@/components/ContextOptionsPanel';
 import { Viewport2D } from '@/components/Viewport2D';
 import { WorkflowToolbar } from '@/components/WorkflowToolbar';
-import { useNestStore } from '@/stores/nestStore';
-import { useSheetStore } from '@/stores/sheetStore';
 import { NEST_WORKFLOW_STEPS } from '@/workflow';
-
-function AppHeader() {
-  const handleReset = () => {
-    if (!window.confirm('Reset the current session? This clears all imported parts, quantities, and sheet settings.')) {
-      return;
-    }
-    useNestStore.getState().reset();
-    useSheetStore.getState().resetSheet();
-    useWorkflowStore.getState().reset();
-  };
-
-  return (
-    <div className="flex items-center justify-between w-full px-4 h-full">
-      <div className="flex items-center gap-2">
-        <RapidToolLogo size="sm" />
-        <Button variant="ghost" size="sm" onClick={handleReset} className="gap-1.5 text-muted-foreground">
-          <RotateCcw className="w-3.5 h-3.5" />
-          Reset
-        </Button>
-      </div>
-      <ThemeToggle />
-    </div>
-  );
-}
 
 export function AppShell() {
   useEffect(() => {

@@ -13,9 +13,10 @@
 import { useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { rotate, translate } from '@rapidtool/nest-core';
+import { boundingBoxMin, rotate, translate } from '@rapidtool/nest-core';
 import type { Placement, Polygon } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
+import type { PartMeta } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
 import { geometryCache } from '@/stores/geometryCache';
 
@@ -26,15 +27,57 @@ function placementToPoints(outline: Polygon, placement: Placement): string {
   return placed.map((p) => `${p.x},${p.y}`).join(' ');
 }
 
+/**
+ * Before any nest run, the viewport showed nothing at all for imported
+ * parts — only the sidebar thumbnails and legend gave any visual feedback.
+ * This lays out one instance of each distinct part (not multiplied by
+ * quantity — that's what Nest is for) in a simple left-to-right wrapping
+ * grid, purely so an import is visually confirmable. It is explicitly NOT
+ * a nest attempt: no rotation, no collision-aware packing, and the header
+ * labels it "Preview" so it's never mistaken for a real NestResult.
+ */
+function buildPreviewPlacements(parts: PartMeta[], sheetWidth: number, spacing: number): Placement[] {
+  const gap = Math.max(spacing, 2);
+  let gridX = 0;
+  let gridY = 0;
+  let rowHeight = 0;
+  const placements: Placement[] = [];
+
+  for (const part of parts) {
+    const outline = geometryCache.get(part.id);
+    if (!outline || outline.length === 0) continue;
+
+    if (gridX > 0 && gridX + part.bbox.width > sheetWidth) {
+      gridX = 0;
+      gridY += rowHeight + gap;
+      rowHeight = 0;
+    }
+
+    const min = boundingBoxMin(outline);
+    placements.push({ partId: part.id, x: gridX - min.x, y: gridY - min.y, rotationDeg: 0 });
+    gridX += part.bbox.width + gap;
+    rowHeight = Math.max(rowHeight, part.bbox.height);
+  }
+
+  return placements;
+}
+
 export function Viewport2D() {
   const parts = useNestStore((s) => s.parts);
   const result = useNestStore((s) => s.result);
-  const sheet = useSheetStore(useShallow((s) => ({ width: s.width, height: s.height })));
+  const sheet = useSheetStore(useShallow((s) => ({ width: s.width, height: s.height, spacing: s.spacing })));
   const [requestedSheetIndex, setRequestedSheetIndex] = useState(0);
 
   const sheetsCount = result?.sheets.length ?? 0;
   const sheetIndex = Math.min(requestedSheetIndex, Math.max(0, sheetsCount - 1));
   const currentSheet = result?.sheets[sheetIndex] ?? null;
+
+  const previewPlacements = useMemo(
+    () => (result || parts.length === 0 ? null : buildPreviewPlacements(parts, sheet.width, sheet.spacing)),
+    [result, parts, sheet.width, sheet.spacing],
+  );
+  const displayPlacements = currentSheet?.placements ?? previewPlacements ?? [];
+  const isPreview = !result && previewPlacements !== null;
 
   // Stable color per part across renders/sheets, keyed by import order.
   // Cycles past 8 parts — a physical cut sheet can't fold a 9th part type
@@ -76,6 +119,9 @@ export function Viewport2D() {
         <div className="text-muted-foreground">
           {parts.length} part{parts.length === 1 ? '' : 's'} imported · sheet {sheet.width}×{sheet.height} mm
         </div>
+        {isPreview && (
+          <span className="text-muted-foreground italic">Preview — not yet nested</span>
+        )}
         {result && (
           <div className="flex items-center gap-3">
             <span className={result.failureReason ? 'text-destructive font-medium' : 'text-foreground font-medium'}>
@@ -134,7 +180,7 @@ export function Viewport2D() {
               strokeWidth={2}
               vectorEffect="non-scaling-stroke"
             />
-            {currentSheet?.placements.map((placement, i) => {
+            {displayPlacements.map((placement, i) => {
               const outline = geometryCache.get(placement.partId);
               if (!outline) return null;
               const colorSlot = chartColorByPartId.get(placement.partId) ?? 1;
@@ -143,8 +189,9 @@ export function Viewport2D() {
                   key={`${placement.partId}-${i}`}
                   points={placementToPoints(outline, placement)}
                   style={{ fill: `var(--chart-${colorSlot})`, stroke: `var(--chart-${colorSlot})` }}
-                  fillOpacity={0.55}
+                  fillOpacity={isPreview ? 0.25 : 0.55}
                   strokeWidth={1.5}
+                  strokeDasharray={isPreview ? '4 3' : undefined}
                   vectorEffect="non-scaling-stroke"
                 />
               );

@@ -1,5 +1,15 @@
 @import "tailwindcss";
 
+/* Thuast — the RapidTool wordmark display font, used only for the logo
+   (Fixture/ShadowBox: body text stays system-ui; Thuast is logo-only).
+   Sourced from the family's own live apps (same company's brand asset,
+   used identically across Fixture and ShadowBox) — see RapidToolLogo.tsx. */
+@font-face {
+  font-family: 'Thuast';
+  src: url('/fonts/Thuast.otf') format('opentype');
+  font-display: swap;
+}
+
 /* Tailwind v4 theme mapping — RapidTool's shared CSS-variable-theming
    convention (packages/cad-ui/CLAUDE.md): components read bg-background,
    text-foreground, border-border, bg-primary, text-muted-foreground,
@@ -7,6 +17,7 @@
 @theme {
   --font-sans: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'SF Mono', 'Monaco', 'Inconsolata', 'Roboto Mono', 'Consolas', monospace;
+  --font-thuast: 'Thuast', sans-serif;
 
   --color-border: hsl(var(--border));
   --color-background: hsl(var(--background));
@@ -29,27 +40,32 @@
   --color-popover-foreground: hsl(var(--popover-foreground));
 }
 
-/* Light theme (default) */
+/* Light theme (default) — exact values extracted from the live production
+   Fixture and ShadowBox apps (getComputedStyle on :root), confirmed
+   byte-for-byte identical between the two, i.e. this is the real shared
+   RapidTool family palette, not each product's own invention. Previously
+   this file had a bespoke teal/orange theme unique to Nest — replaced to
+   match the family exactly, per explicit request. */
 :root {
-  --background: 150 12% 97%;
-  --foreground: 160 15% 12%;
-  --border: 150 10% 86%;
-  --primary: 165 70% 32%;
-  --primary-foreground: 0 0% 100%;
-  --secondary: 150 10% 92%;
-  --secondary-foreground: 160 15% 12%;
-  --muted: 150 10% 92%;
-  --muted-foreground: 160 8% 42%;
-  --accent: 24 85% 50%;
-  --accent-foreground: 0 0% 100%;
+  --background: 0 0% 100%;
+  --foreground: 222.2 84% 4.9%;
+  --border: 214.3 31.8% 91.4%;
+  --primary: 198 89% 50%;
+  --primary-foreground: 210 40% 98%;
+  --secondary: 210 40% 96%;
+  --secondary-foreground: 222.2 84% 4.9%;
+  --muted: 210 40% 96%;
+  --muted-foreground: 215.4 16.3% 46.9%;
+  --accent: 27 96% 61%;
+  --accent-foreground: 210 40% 98%;
   --card: 0 0% 100%;
-  --card-foreground: 160 15% 12%;
-  --destructive: 0 72% 51%;
-  --destructive-foreground: 0 0% 100%;
-  --ring: 165 70% 32%;
-  --input: 150 10% 86%;
+  --card-foreground: 222.2 84% 4.9%;
+  --destructive: 0 84.2% 60.2%;
+  --destructive-foreground: 210 40% 98%;
+  --ring: 198 89% 50%;
+  --input: 214.3 31.8% 91.4%;
   --popover: 0 0% 100%;
-  --popover-foreground: 160 15% 12%;
+  --popover-foreground: 222.2 84% 4.9%;
 
   /* Categorical part-fill palette for Viewport2D (dataviz skill's validated
      default 8-hue order — CVD-safe adjacent pairs, fixed order, not brand
@@ -64,27 +80,32 @@
   --chart-8: #e34948;
 }
 
-/* Dark theme — toggled via [data-theme="dark"] on <html> (see ThemeToggle.tsx) */
+/* Dark theme — toggled via [data-theme="dark"] on <html> (see ThemeToggle.tsx).
+   Exact values extracted from ShadowBox's live production dark mode
+   (Fixture's own toggle wasn't reachable via automation in the same pass,
+   but ShadowBox's README states it "uses the RapidTool family design
+   system, shared across SoftJaws and other products" — same primary/accent
+   hues as the light-mode values already confirmed identical across both). */
 [data-theme='dark'] {
-  --background: 160 14% 8%;
-  --foreground: 150 10% 92%;
-  --border: 160 12% 18%;
-  --primary: 165 60% 45%;
-  --primary-foreground: 160 14% 8%;
-  --secondary: 160 12% 14%;
-  --secondary-foreground: 150 10% 92%;
-  --muted: 160 12% 14%;
-  --muted-foreground: 150 8% 62%;
-  --accent: 24 90% 58%;
-  --accent-foreground: 160 14% 8%;
-  --card: 160 13% 11%;
-  --card-foreground: 150 10% 92%;
-  --destructive: 0 70% 55%;
-  --destructive-foreground: 160 14% 8%;
-  --ring: 165 60% 45%;
-  --input: 160 12% 18%;
-  --popover: 160 13% 11%;
-  --popover-foreground: 150 10% 92%;
+  --background: 220 13% 8%;
+  --foreground: 210 40% 98%;
+  --border: 220 13% 18%;
+  --primary: 198 89% 50%;
+  --primary-foreground: 220 13% 8%;
+  --secondary: 220 13% 14%;
+  --secondary-foreground: 210 40% 98%;
+  --muted: 220 13% 16%;
+  --muted-foreground: 215 20.2% 65.1%;
+  --accent: 27 96% 61%;
+  --accent-foreground: 220 13% 8%;
+  --card: 220 13% 10%;
+  --card-foreground: 210 40% 98%;
+  --destructive: 0 62.8% 60%;
+  --destructive-foreground: 210 40% 98%;
+  --ring: 198 89% 50%;
+  --input: 220 13% 16%;
+  --popover: 220 13% 12%;
+  --popover-foreground: 210 40% 98%;
 
   --chart-1: #3987e5;
   --chart-2: #d95926;
