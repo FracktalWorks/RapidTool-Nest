@@ -18,6 +18,18 @@
  * has a single `outline` ring — there's no hole representation yet. For
  * now every closed loop becomes its own `Part`, which is wrong for holed
  * parts. Revisit if/when `Part` grows a `holes?: Polygon[]` field.
+ *
+ * Units: root CLAUDE.md's mm-everywhere convention means a DXF's raw
+ * coordinates need converting if the file wasn't authored in mm. The `dxf`
+ * package parses `$INSUNITS` (DXF group code 70 under that header var) but
+ * doesn't apply it — `Helper.toPolylines()` returns raw drawing units
+ * untouched. Read it ourselves and scale every point to mm. A real
+ * shop file hit this: `$INSUNITS = 1` (inches), producing "parts" reported
+ * as 0.5mm-7mm when they were actually meant to be 12-180mm — silently a
+ * factor of 25.4 too small, harmless-looking in a part list but expanding
+ * into an invisible-versus-the-sheet nesting preview. Unitless (`0`) or a
+ * missing header falls back to an implicit mm assumption (factor 1),
+ * matching this project's prior behavior for files that don't say.
  */
 import { Helper } from 'dxf';
 import type { Part, Point, Polygon } from '../types';
@@ -28,6 +40,29 @@ const JOIN_TOLERANCE_MM = 0.01;
 
 /** Degenerate loops smaller than this (mm^2) are dropped as parsing noise, not real parts. */
 const MIN_LOOP_AREA_MM2 = 1e-4;
+
+/** DXF `$INSUNITS` group-70 codes (per the DXF spec) mapped to their mm conversion factor. */
+const INSUNITS_TO_MM: Record<number, number> = {
+  0: 1, // unitless — assume mm, this project's existing default
+  1: 25.4, // inches
+  2: 304.8, // feet
+  3: 1609344, // miles
+  4: 1, // millimeters
+  5: 10, // centimeters
+  6: 1000, // meters
+  7: 1000000, // kilometers
+  8: 0.0000254, // microinches
+  9: 0.0254, // mils
+  10: 914.4, // yards
+  13: 0.001, // microns
+  14: 100, // decimeters
+  21: 304.800609601219, // US survey feet
+  22: 25.4000508001016, // US survey inches
+};
+
+function mmScaleFromInsUnits(insUnits: unknown): number {
+  return typeof insUnits === 'number' && insUnits in INSUNITS_TO_MM ? INSUNITS_TO_MM[insUnits] : 1;
+}
 
 let idCounter = 0;
 function generatePartId(): string {
@@ -87,8 +122,11 @@ function chainIntoClosedLoops(openSegments: Point[][], tolerance: number): Polyg
 
 export function parseDXF(fileContents: string, sourceFileName: string): Part[] {
   let polylines: { vertices: [number, number][] }[];
+  let scale: number;
   try {
-    polylines = new Helper(fileContents).toPolylines().polylines;
+    const helper = new Helper(fileContents);
+    polylines = helper.toPolylines().polylines;
+    scale = mmScaleFromInsUnits(helper.parsed.header?.insUnits);
   } catch (err) {
     throw new Error(
       `Failed to parse "${sourceFileName}": ${err instanceof Error ? err.message : String(err)}`,
@@ -100,7 +138,7 @@ export function parseDXF(fileContents: string, sourceFileName: string): Part[] {
 
   for (const { vertices } of polylines) {
     if (vertices.length < 2) continue;
-    const points = vertices.map(([x, y]): Point => ({ x, y }));
+    const points = vertices.map(([x, y]): Point => ({ x: x * scale, y: y * scale }));
     if (isClosed(points, JOIN_TOLERANCE_MM)) {
       closedLoops.push(points.slice(0, -1));
     } else {

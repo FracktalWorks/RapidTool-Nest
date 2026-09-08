@@ -7,8 +7,14 @@ declare module 'dxf' {
     vertices: [number, number][];
   }
 
+  export interface DxfHeader {
+    insUnits?: number;
+    measurement?: number;
+  }
+
   export class Helper {
     constructor(contents: string);
     toPolylines(): { polylines: DxfPolyline[] };
+    readonly parsed: { header?: DxfHeader };
   }
 }
