@@ -8,6 +8,7 @@ import { Button, Card } from '@rapidtool/cad-ui';
 import { parseDXF } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
 import { geometryCache } from '@/stores/geometryCache';
+import { holesCache } from '@/stores/holesCache';
 import { PartThumbnail } from '@/components/PartThumbnail';
 
 /** docs/PRD.md §10 — starting bar borrowed from nest2d, revisit once real usage data exists. */
@@ -53,6 +54,7 @@ export function ImportStepContent() {
                 rotationAllowed: part.rotationAllowed,
               },
               part.outline,
+              part.holes,
             );
           }
         } catch (err) {
@@ -99,7 +101,12 @@ export function ImportStepContent() {
         <div className="space-y-1.5">
           {parts.map((part) => (
             <Card key={part.id} className="flex items-center gap-2 text-xs px-2 py-1.5">
-              <PartThumbnail outline={geometryCache.get(part.id) ?? []} size={28} className="shrink-0" />
+              <PartThumbnail
+                outline={geometryCache.get(part.id) ?? []}
+                holes={holesCache.get(part.id)}
+                size={28}
+                className="shrink-0"
+              />
               <span className="truncate flex-1" title={part.sourceFileName}>
                 {part.sourceFileName}
               </span>

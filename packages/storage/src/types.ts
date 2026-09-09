@@ -27,6 +27,8 @@ export interface SerializedPart {
   id: string;
   sourceFileName: string;
   outline: SerializedPoint[];
+  /** Internal cutouts — see nest-core's `Part.holes`. Omitted for holeless parts, not an empty array. */
+  holes?: SerializedPoint[][];
   bbox: { width: number; height: number };
   quantity: number;
   rotationAllowed: number[] | 'free';

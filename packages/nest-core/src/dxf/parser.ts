@@ -13,11 +13,21 @@
  * closed profile when chained end-to-end. `chainIntoClosedLoops` does that
  * chaining by greedy endpoint matching within JOIN_TOLERANCE_MM.
  *
- * Known limitation (flagged, not solved here): a part with an internal
- * hole is two closed loops (outer boundary + inner hole), but `Part` only
- * has a single `outline` ring — there's no hole representation yet. For
- * now every closed loop becomes its own `Part`, which is wrong for holed
- * parts. Revisit if/when `Part` grows a `holes?: Polygon[]` field.
+ * Holes: a part with an internal cutout (bolt hole, pocket) is drawn as two
+ * or more nested closed loops, not one — `groupLoopsIntoParts` sorts that
+ * out via containment *depth* (how many other loops a given loop sits
+ * inside), the same even-odd convention CAD/SVG fill rules already use for
+ * nested profiles: an even-depth loop (0, 2, 4…) is a solid boundary and
+ * becomes its own `Part`; an odd-depth loop is a hole, attached to its
+ * *direct* (tightest-fitting) even-depth container via `Part.holes`. This
+ * also correctly handles the rarer case of a solid "island" sitting inside
+ * a hole (depth 2) — it becomes its own separate `Part`, which is the
+ * physically correct reading (a separate cuttable piece). Containment is
+ * decided by a single representative-point test per pair (one loop's first
+ * vertex against another's boundary) — correct for the overwhelming
+ * majority of real shop files, where holes cleanly nest without crossing
+ * their parent's boundary; a loop that self-intersects or straddles its
+ * "parent" isn't handled specially.
  *
  * Units: root CLAUDE.md's mm-everywhere convention means a DXF's raw
  * coordinates need converting if the file wasn't authored in mm. The `dxf`
@@ -33,13 +43,16 @@
  */
 import { Helper } from 'dxf';
 import type { Part, Point, Polygon } from '../types';
-import { area, boundingBox } from '../geometry/polygon';
+import { area, boundingBox, boundingBoxMin, pointInPolygon } from '../geometry/polygon';
 
 /** Endpoints within this distance (mm) are treated as the same point when chaining segments. */
 const JOIN_TOLERANCE_MM = 0.01;
 
 /** Degenerate loops smaller than this (mm^2) are dropped as parsing noise, not real parts. */
 const MIN_LOOP_AREA_MM2 = 1e-4;
+
+/** See `groupLoopsIntoParts`'s comment where this is used — a real mechanical part's hole count staying under this is the assumption that makes hole-vs-independent-part disambiguation safe. */
+const MAX_HOLES_PER_PART = 20;
 
 /** DXF `$INSUNITS` group-70 codes (per the DXF spec) mapped to their mm conversion factor. */
 const INSUNITS_TO_MM: Record<number, number> = {
@@ -120,6 +133,94 @@ function chainIntoClosedLoops(openSegments: Point[][], tolerance: number): Polyg
   return loops;
 }
 
+interface LoopBbox {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+function loopBbox(loop: Polygon): LoopBbox {
+  const min = boundingBoxMin(loop);
+  const { width, height } = boundingBox(loop);
+  return { minX: min.x, minY: min.y, maxX: min.x + width, maxY: min.y + height };
+}
+
+/** Necessary (not sufficient) pre-filter — a real container's bbox must enclose the candidate's. Cheap, avoids the O(vertices) `pointInPolygon` call for obviously-unrelated loop pairs. */
+function bboxContains(outer: LoopBbox, inner: LoopBbox): boolean {
+  return outer.minX <= inner.minX && outer.minY <= inner.minY && outer.maxX >= inner.maxX && outer.maxY >= inner.maxY;
+}
+
+/**
+ * True nesting means every vertex of `inner` lies inside `outer` — a hole
+ * doesn't cross its parent's boundary. Testing only one representative
+ * point (e.g. `inner`'s first vertex) is not safe: a real 85-part shop file
+ * (tightly-tessellated adjacent mosaic tiles, not nested) produced false
+ * positives from single-point testing — one tile's first vertex happening
+ * to land inside an unrelated *adjacent* tile purely by coincidence of
+ * shape and proximity, collapsing 85 real parts down to 1. Testing every
+ * vertex, with an early exit on the first miss, costs little in the common
+ * case (an unrelated adjacent shape typically fails on an early vertex) and
+ * is the actual, correct definition of containment for two simple polygons
+ * that don't cross.
+ */
+function loopFullyInside(inner: Polygon, outer: Polygon): boolean {
+  for (const v of inner) {
+    if (!pointInPolygon(v, outer)) return false;
+  }
+  return true;
+}
+
+/**
+ * Groups closed loops into `{ outline, holes }` pairs by containment depth
+ * (see this file's header comment for the even-odd rule and its
+ * assumptions).
+ */
+function groupLoopsIntoParts(loops: Polygon[]): { outline: Polygon; holes: Polygon[] }[] {
+  const areas = loops.map((loop) => Math.abs(area(loop)));
+  const bboxes = loops.map(loopBbox);
+  const n = loops.length;
+
+  // containers[j] = indices of loops that strictly contain loop j.
+  const containers: number[][] = Array.from({ length: n }, () => []);
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      if (i === j || areas[i] <= areas[j]) continue;
+      if (!bboxContains(bboxes[i], bboxes[j])) continue;
+      if (loopFullyInside(loops[j], loops[i])) containers[j].push(i);
+    }
+  }
+
+  const depth = containers.map((list) => list.length);
+  const directParent: (number | null)[] = containers.map((list) => {
+    if (list.length === 0) return null;
+    return list.reduce((tightest, i) => (areas[i] < areas[tightest] ? i : tightest), list[0]);
+  });
+
+  const result: { outline: Polygon; holes: Polygon[] }[] = [];
+  for (let i = 0; i < n; i++) {
+    if (depth[i] % 2 !== 0) continue; // odd depth = a hole, attached to its parent below instead
+    const holes = loops.filter((_, j) => depth[j] % 2 === 1 && directParent[j] === i);
+    if (holes.length > MAX_HOLES_PER_PART) {
+      // A real mechanical part (bolt holes, pockets) rarely has anywhere
+      // near this many. This count is a strong signal that `loops[i]` isn't
+      // actually a part boundary at all — a decorative/mosaic-pattern DXF
+      // with dozens of independent tiles can carry a literal outer
+      // artboard/frame rectangle that geometrically contains every tile,
+      // which is exactly what a real 85-part shop file hit (collapsed to
+      // 1 "part" with 84 "holes"). Back out of the merge entirely rather
+      // than silently destroying 84 real, independent parts: every loop
+      // involved becomes its own standalone part instead, matching this
+      // project's pre-hole-detection behavior for this specific case.
+      result.push({ outline: loops[i], holes: [] });
+      for (const hole of holes) result.push({ outline: hole, holes: [] });
+      continue;
+    }
+    result.push({ outline: loops[i], holes });
+  }
+  return result;
+}
+
 export function parseDXF(fileContents: string, sourceFileName: string): Part[] {
   let polylines: { vertices: [number, number][] }[];
   let scale: number;
@@ -148,16 +249,17 @@ export function parseDXF(fileContents: string, sourceFileName: string): Part[] {
 
   closedLoops.push(...chainIntoClosedLoops(openSegments, JOIN_TOLERANCE_MM));
 
-  const parts: Part[] = closedLoops
-    .filter((loop) => Math.abs(area(loop)) >= MIN_LOOP_AREA_MM2)
-    .map((outline) => ({
-      id: generatePartId(),
-      sourceFileName,
-      outline,
-      bbox: boundingBox(outline),
-      quantity: 1,
-      rotationAllowed: [0, 90, 180, 270],
-    }));
+  const significantLoops = closedLoops.filter((loop) => Math.abs(area(loop)) >= MIN_LOOP_AREA_MM2);
+
+  const parts: Part[] = groupLoopsIntoParts(significantLoops).map(({ outline, holes }) => ({
+    id: generatePartId(),
+    sourceFileName,
+    outline,
+    holes: holes.length > 0 ? holes : undefined,
+    bbox: boundingBox(outline),
+    quantity: 1,
+    rotationAllowed: [0, 90, 180, 270],
+  }));
 
   if (parts.length === 0) {
     throw new Error(`No closed part outlines found in "${sourceFileName}"`);

@@ -33,12 +33,15 @@ import type { PartMeta } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
 import type { SheetState } from '@/stores/sheetStore';
 import { geometryCache } from '@/stores/geometryCache';
+import { holesCache } from '@/stores/holesCache';
 
 const HISTORY_DEBOUNCE_MS = 500;
 
 interface Snapshot {
   parts: PartMeta[];
   outlines: Record<string, SerializedPoint[]>;
+  /** Only present for parts that actually have holes — mirrors holesCache's own sparse Map. */
+  holes: Record<string, SerializedPoint[][]>;
   sheet: SheetState;
 }
 
@@ -50,17 +53,23 @@ function currentSheetState(): SheetState {
 function takeSnapshot(): Snapshot {
   const parts = useNestStore.getState().parts;
   const outlines: Record<string, SerializedPoint[]> = {};
+  const holes: Record<string, SerializedPoint[][]> = {};
   for (const part of parts) {
     outlines[part.id] = geometryCache.get(part.id) ?? [];
+    const partHoles = holesCache.get(part.id);
+    if (partHoles && partHoles.length > 0) holes[part.id] = partHoles;
   }
-  return { parts, outlines, sheet: currentSheetState() };
+  return { parts, outlines, holes, sheet: currentSheetState() };
 }
 
-/** Applies a snapshot into nestStore/sheetStore/geometryCache — the one place both undo/redo and file-load restore through. */
+/** Applies a snapshot into nestStore/sheetStore/geometryCache/holesCache — the one place both undo/redo and file-load restore through. */
 function restoreSnapshot(snapshot: Snapshot): void {
   geometryCache.clear();
+  holesCache.clear();
   for (const part of snapshot.parts) {
     geometryCache.set(part.id, snapshot.outlines[part.id] ?? []);
+    const partHoles = snapshot.holes[part.id];
+    if (partHoles && partHoles.length > 0) holesCache.set(part.id, partHoles);
   }
   useNestStore.getState().restoreParts(snapshot.parts);
   useSheetStore.getState().updateSheet(snapshot.sheet);
@@ -76,6 +85,7 @@ function snapshotToFile(snapshot: Snapshot, projectName: string): RapidToolNestF
       id: part.id,
       sourceFileName: part.sourceFileName,
       outline: snapshot.outlines[part.id] ?? [],
+      holes: snapshot.holes[part.id],
       bbox: part.bbox,
       quantity: part.quantity,
       rotationAllowed: part.rotationAllowed,
@@ -86,6 +96,7 @@ function snapshotToFile(snapshot: Snapshot, projectName: string): RapidToolNestF
 function fileToSnapshot(file: RapidToolNestFile): Snapshot {
   const parts: PartMeta[] = [];
   const outlines: Record<string, SerializedPoint[]> = {};
+  const holes: Record<string, SerializedPoint[][]> = {};
   for (const part of file.parts) {
     parts.push({
       id: part.id,
@@ -95,8 +106,9 @@ function fileToSnapshot(file: RapidToolNestFile): Snapshot {
       rotationAllowed: part.rotationAllowed,
     });
     outlines[part.id] = part.outline;
+    if (part.holes && part.holes.length > 0) holes[part.id] = part.holes;
   }
-  return { parts, outlines, sheet: file.sheet };
+  return { parts, outlines, holes, sheet: file.sheet };
 }
 
 export function useProjectSession() {

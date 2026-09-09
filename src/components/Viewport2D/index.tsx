@@ -19,13 +19,22 @@ import { useNestStore } from '@/stores/nestStore';
 import type { PartMeta } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
 import { geometryCache } from '@/stores/geometryCache';
+import { holesCache } from '@/stores/holesCache';
 import { useSvgPanZoom } from './useSvgPanZoom';
 
 const CHART_COLOR_COUNT = 8;
 
-function placementToPoints(outline: Polygon, placement: Placement): string {
-  const placed = translate(rotate(outline, placement.rotationDeg), placement.x, placement.y);
-  return placed.map((p) => `${p.x},${p.y}`).join(' ');
+function ringToPathD(ring: Polygon): string {
+  if (ring.length === 0) return '';
+  const [first, ...rest] = ring;
+  return `M ${first.x},${first.y} ${rest.map((p) => `L ${p.x},${p.y}`).join(' ')} Z`;
+}
+
+/** Outline + any holes, both transformed identically, as one evenodd-fill path — real cutouts, not a solid shape. */
+function placementToPathD(outline: Polygon, holes: Polygon[], placement: Placement): string {
+  const placedOutline = translate(rotate(outline, placement.rotationDeg), placement.x, placement.y);
+  const placedHoles = holes.map((h) => translate(rotate(h, placement.rotationDeg), placement.x, placement.y));
+  return [ringToPathD(placedOutline), ...placedHoles.map(ringToPathD)].join(' ');
 }
 
 /**
@@ -213,11 +222,13 @@ export function Viewport2D() {
             {displayPlacements.map((placement, i) => {
               const outline = geometryCache.get(placement.partId);
               if (!outline) return null;
+              const holes = holesCache.get(placement.partId) ?? [];
               const colorSlot = chartColorByPartId.get(placement.partId) ?? 1;
               return (
-                <polygon
+                <path
                   key={`${placement.partId}-${i}`}
-                  points={placementToPoints(outline, placement)}
+                  d={placementToPathD(outline, holes, placement)}
+                  fillRule="evenodd"
                   style={{ fill: `var(--chart-${colorSlot})`, stroke: `var(--chart-${colorSlot})` }}
                   fillOpacity={isPreview ? 0.25 : 0.55}
                   strokeWidth={1.5}

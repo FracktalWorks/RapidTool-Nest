@@ -5,8 +5,9 @@
 import { create } from 'zustand';
 import { devtools, subscribeWithSelector } from 'zustand/middleware';
 import { immer } from 'zustand/middleware/immer';
-import type { NestResult } from '@rapidtool/nest-core';
+import type { NestResult, Polygon } from '@rapidtool/nest-core';
 import { geometryCache } from './geometryCache';
+import { holesCache } from './holesCache';
 
 export interface PartMeta {
   id: string;
@@ -22,7 +23,7 @@ interface NestState {
 }
 
 interface NestActions {
-  addPart: (meta: PartMeta, outline: import('@rapidtool/nest-core').Polygon) => void;
+  addPart: (meta: PartMeta, outline: Polygon, holes?: Polygon[]) => void;
   removePart: (id: string) => void;
   setQuantity: (id: string, quantity: number) => void;
   setRotationAllowed: (id: string, rotationAllowed: number[] | 'free') => void;
@@ -50,9 +51,10 @@ export const useNestStore = create<NestState & NestActions>()(
       immer((set) => ({
         ...initialState,
 
-        addPart: (meta, outline) =>
+        addPart: (meta, outline, holes) =>
           set((state) => {
             geometryCache.set(meta.id, outline);
+            if (holes && holes.length > 0) holesCache.set(meta.id, holes);
             state.parts.push(meta);
             state.result = null; // any part change invalidates the last nest result
           }),
@@ -60,6 +62,7 @@ export const useNestStore = create<NestState & NestActions>()(
         removePart: (id) =>
           set((state) => {
             geometryCache.delete(id);
+            holesCache.delete(id);
             state.parts = state.parts.filter((p) => p.id !== id);
             state.result = null;
           }),
@@ -92,6 +95,7 @@ export const useNestStore = create<NestState & NestActions>()(
         reset: () =>
           set((state) => {
             geometryCache.clear();
+            holesCache.clear();
             state.parts = [];
             state.result = null;
           }),

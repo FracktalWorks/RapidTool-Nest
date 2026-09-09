@@ -15,18 +15,28 @@ import { boundingBox, boundingBoxMin } from '@rapidtool/nest-core';
 
 export interface PartThumbnailProps {
   outline: Polygon;
+  /** Internal cutouts, if any — rendered as real holes via an evenodd-fill path (Part.holes, packages/nest-core/src/types.ts). */
+  holes?: Polygon[];
   size?: number;
   className?: string;
 }
 
-export function PartThumbnail({ outline, size = 32, className }: PartThumbnailProps) {
+function ringToPathD(ring: Polygon): string {
+  if (ring.length === 0) return '';
+  const [first, ...rest] = ring;
+  return `M ${first.x},${first.y} ${rest.map((p) => `L ${p.x},${p.y}`).join(' ')} Z`;
+}
+
+export function PartThumbnail({ outline, holes, size = 32, className }: PartThumbnailProps) {
   if (outline.length === 0) return null;
 
   const { x: minX, y: minY } = boundingBoxMin(outline);
   const { width, height } = boundingBox(outline);
   const pad = Math.max(width, height, 1) * 0.1;
   const viewBox = `${minX - pad} ${minY - pad} ${width + pad * 2} ${height + pad * 2}`;
-  const points = outline.map((p) => `${p.x},${p.y}`).join(' ');
+  // A single path with outline + holes as separate subpaths, evenodd-filled,
+  // punches real holes regardless of each ring's winding direction.
+  const pathD = [ringToPathD(outline), ...(holes ?? []).map(ringToPathD)].join(' ');
 
   return (
     <svg
@@ -38,7 +48,13 @@ export function PartThumbnail({ outline, size = 32, className }: PartThumbnailPr
     >
       {/* Flip Y about the bbox's own vertical center — domain is Y-up, SVG is Y-down. */}
       <g transform={`matrix(1,0,0,-1,0,${2 * minY + height})`}>
-        <polygon points={points} className="fill-primary/15 stroke-primary" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+        <path
+          d={pathD}
+          fillRule="evenodd"
+          className="fill-primary/15 stroke-primary"
+          strokeWidth={1.5}
+          vectorEffect="non-scaling-stroke"
+        />
       </g>
     </svg>
   );

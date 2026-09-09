@@ -9,6 +9,7 @@ import { writeDXF } from '@rapidtool/nest-core';
 import { downloadFile } from '@rapidtool/cad-core';
 import { useNestStore } from '@/stores/nestStore';
 import { geometryCache } from '@/stores/geometryCache';
+import { holesCache } from '@/stores/holesCache';
 
 type Status = 'idle' | 'exporting' | 'error';
 
@@ -33,6 +34,7 @@ export function useExport() {
       const fullParts = parts.map((meta) => ({
         ...meta,
         outline: geometryCache.get(meta.id) ?? [],
+        holes: holesCache.get(meta.id),
       }));
 
       if (result.sheets.length === 1) {

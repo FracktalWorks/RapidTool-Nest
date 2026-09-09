@@ -59,6 +59,14 @@ export function writeDXF(result: NestResult, parts: Part[], sheetIndex: number):
     if (!part) continue; // defensive — every placement should reference a known part
     const outline = translate(rotate(part.outline, placement.rotationDeg), placement.x, placement.y);
     writeLwPolyline(lines, outline);
+    // Holes ride along as their own closed LWPOLYLINE, transformed by the
+    // exact same rotate+translate as the outer outline — this is standard
+    // DXF practice for a part with internal cutouts (two-plus nested closed
+    // polylines in the same file), which downstream CAM/laser software
+    // already knows how to interpret.
+    for (const hole of part.holes ?? []) {
+      writeLwPolyline(lines, translate(rotate(hole, placement.rotationDeg), placement.x, placement.y));
+    }
   }
   lines.push('0', 'ENDSEC');
 

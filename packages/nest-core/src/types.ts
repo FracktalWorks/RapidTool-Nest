@@ -19,6 +19,19 @@ export interface Part {
   /** Source file name, for display and re-import diffing. */
   sourceFileName: string;
   outline: Polygon;
+  /**
+   * Internal cutouts (bolt holes, pockets, etc.) — closed loops nested
+   * inside `outline`, in the same untransformed coordinate space. Purely
+   * informational for nesting/collision (only `outline` is considered for
+   * placement — a hole doesn't let another part's material occupy that
+   * space, and nesting *into* a hole is a further optimization this project
+   * doesn't attempt), but required for correct rendering and DXF export: a
+   * consumer that draws/writes `outline` without also drawing/writing
+   * `holes` (each transformed identically — same `translate(rotate(hole,
+   * rotationDeg), x, y)`) produces a solid shape where the real part has a
+   * cutout.
+   */
+  holes?: Polygon[];
   /** Axis-aligned bounding box, derived from `outline`. */
   bbox: { width: number; height: number };
   quantity: number;

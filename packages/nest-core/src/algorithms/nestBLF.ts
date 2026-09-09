@@ -106,23 +106,34 @@ function rectsOverlap(a: PlacedRect, b: PlacedRect, spacing: number): boolean {
 }
 
 /**
- * Vertex candidates only come from the `VERTEX_CANDIDATE_WINDOW` most
- * recently placed instances, not every part on the sheet. Recently-placed
- * parts are the ones most likely to be spatially near the current
- * bottom-left frontier this heuristic is building outward from, so the
- * bound costs little in practice while keeping candidate count from growing
- * unboundedly as a sheet fills up. Bbox-corner candidates stay unbounded
- * (all placed parts) since they're cheap — one point per part, no
- * per-vertex growth.
+ * ALL candidate sources — bbox corners as well as hull vertices — only come
+ * from the `CANDIDATE_WINDOW` most recently placed instances, not every part
+ * on the sheet. This isn't just about keeping candidate-generation itself
+ * cheap (a bbox corner is O(1) to produce regardless): every candidate,
+ * however cheap to generate, still costs an O(placed-so-far) broad-phase
+ * bbox check inside `candidateCollides` — so an *unbounded* candidate count
+ * makes the whole per-instance placement cost grow with how much is already
+ * on the sheet, and summed over every instance that's cubic overall, not
+ * quadratic. A synthetic 1600-instance job (400 qty x 4 parts) surfaced
+ * this directly: bbox corners were left unbounded here originally (only
+ * hull vertices were windowed), and the job never finished in any
+ * reasonable time. Bounding both sources caps the real cost driver —
+ * candidates-per-instance — to a constant, collapsing the total to
+ * quadratic in instance count. Recently-placed parts are also the ones most
+ * likely to be spatially near the current bottom-left frontier this
+ * heuristic is building outward from, so the bound costs little in
+ * practice. The *collision check itself* still runs against every placed
+ * part, not just the window — that's a correctness requirement (skipping an
+ * older part there could let a real overlap slip through), not a
+ * performance knob.
  */
-const VERTEX_CANDIDATE_WINDOW = 25;
+const CANDIDATE_WINDOW = 25;
 
 /**
- * Candidates are bbox corners (cheap, always-useful fallback, from every
- * placed part) plus every hull vertex of the most-recently-placed parts
- * (bounded, see above) — the latter is what lets the search discover
- * positions tucked closer to a neighbor's real silhouette than its bbox
- * would allow. Each candidate `c` means "place the new instance's
+ * Candidates are bbox corners plus hull vertices of the most-recently-placed
+ * parts (both bounded, see above) — the latter is what lets the search
+ * discover positions tucked closer to a neighbor's real silhouette than its
+ * bbox would allow. Each candidate `c` means "place the new instance's
  * rotated-hull bbox-min corner at `c`", same convention
  * `findBestPosition`/the final placement math already use. Sorted
  * ascending by (y, then x) so `findBestPosition` can return on the first
@@ -130,12 +141,10 @@ const VERTEX_CANDIDATE_WINDOW = 25;
  */
 function generateCandidatePoints(placed: PlacedInstance[], spacing: number): Point[] {
   const points: Point[] = [{ x: 0, y: 0 }];
-  for (const p of placed) {
+  const recent = placed.length > CANDIDATE_WINDOW ? placed.slice(-CANDIDATE_WINDOW) : placed;
+  for (const p of recent) {
     points.push({ x: p.rect.x + p.rect.width + spacing, y: p.rect.y });
     points.push({ x: p.rect.x, y: p.rect.y + p.rect.height + spacing });
-  }
-  const recent = placed.length > VERTEX_CANDIDATE_WINDOW ? placed.slice(-VERTEX_CANDIDATE_WINDOW) : placed;
-  for (const p of recent) {
     for (const v of p.hull) points.push({ x: v.x, y: v.y });
   }
   points.sort((a, b) => a.y - b.y || a.x - b.x);

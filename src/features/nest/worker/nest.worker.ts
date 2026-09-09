@@ -1,0 +1,32 @@
+/**
+ * Nest step's Web Worker adapter — the thin, worker-global-using wrapper
+ * around nest-core's pure `nestBLF` (packages/nest-core/CLAUDE.md's
+ * isomorphism rule: no `self`/`postMessage` inside the algorithm itself,
+ * only in adapters like this one). Moves the actual computation off the
+ * main thread — `useNest` previously called `nestBLF` synchronously inline,
+ * which meant a large job froze the whole UI with no way to cancel it.
+ *
+ * `self` is typed via a narrow local interface rather than pulling in the
+ * `webworker` lib project-wide: this repo's shared tsconfig already
+ * includes `DOM` (for the rest of the app), and `DOM`+`webworker` declare
+ * incompatible global `self` types when combined in one TS project — not
+ * worth a second tsconfig just for this one file.
+ */
+import { nestBLF } from '@rapidtool/nest-core';
+import type { NestRequest, NestWorkerResponse } from './protocol';
+
+interface DedicatedWorkerScope {
+  onmessage: ((event: MessageEvent<NestRequest>) => void) | null;
+  postMessage: (message: NestWorkerResponse) => void;
+}
+
+const ctx = self as unknown as DedicatedWorkerScope;
+
+ctx.onmessage = (event) => {
+  try {
+    const result = nestBLF(event.data.parts, event.data.sheet);
+    ctx.postMessage({ type: 'success', result });
+  } catch (err) {
+    ctx.postMessage({ type: 'error', message: err instanceof Error ? err.message : String(err) });
+  }
+};

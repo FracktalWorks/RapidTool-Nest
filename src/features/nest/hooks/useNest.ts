@@ -1,20 +1,22 @@
 /**
  * useNest — the compute-hook for Step 4 (src/features/CLAUDE.md's
- * "Compute-hook pattern"). `nestBLF` is real now (Phase 1 algorithm spike);
- * the client-worker / backend-job path split (root CLAUDE.md "Compute
- * architecture") doesn't exist yet — this stays a synchronous call until
- * that split lands.
+ * "Compute-hook pattern"). Runs `nestBLF` inside a Web Worker
+ * (`../worker/runNestInWorker`) rather than synchronously on the main
+ * thread — root CLAUDE.md's "Compute architecture" default path, and the
+ * fix for a large job otherwise freezing the whole UI with no way out.
+ * `RapidTool-Backend`'s job-queue overflow path (same section) still
+ * doesn't exist — this is the client-worker half only.
  */
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { PartMeta } from '@/stores/nestStore';
-import { nestBLF } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
 import { geometryCache } from '@/stores/geometryCache';
 import { fitsSheetInSomeRotation, largestByMaxDimension } from '@/utils/sheetFit';
+import { runNestInWorker } from '../worker/runNestInWorker';
 
-type Status = 'idle' | 'running' | 'success' | 'error';
+type Status = 'idle' | 'running' | 'success' | 'error' | 'cancelled';
 
 function plateTooSmallMessage(largest: PartMeta, sheetWidth: number, sheetHeight: number): string {
   return `Plate too small, need at least ${largest.bbox.width}×${largest.bbox.height} mm, current is ${sheetWidth}×${sheetHeight} mm.`;
@@ -33,8 +35,11 @@ export function useNest() {
       sheetCount: s.sheetCount,
     })),
   );
+  // Assigned inside generate()'s async body, not during render — the
+  // cancel() a running worker needs to expose to a later, separate click.
+  const cancelRunRef = useRef<(() => void) | null>(null);
 
-  const generate = useCallback(() => {
+  const generate = useCallback(async () => {
     if (parts.length === 0) {
       setStatus('error');
       setError('No parts imported.');
@@ -64,7 +69,10 @@ export function useNest() {
         ...meta,
         outline: geometryCache.get(meta.id) ?? [],
       }));
-      const result = nestBLF(fullParts, sheet);
+      const run = runNestInWorker(fullParts, sheet);
+      cancelRunRef.current = run.cancel;
+      const result = await run.promise;
+      cancelRunRef.current = null;
       setResult(result);
 
       if (result.failureReason === 'plate_too_small') {
@@ -79,10 +87,18 @@ export function useNest() {
       }
       setStatus('success');
     } catch (err) {
+      cancelRunRef.current = null;
       setStatus('error');
       setError(err instanceof Error ? err.message : String(err));
     }
   }, [parts, sheet, setResult]);
 
-  return { status, error, generate };
+  const cancel = useCallback(() => {
+    cancelRunRef.current?.();
+    cancelRunRef.current = null;
+    setStatus('cancelled');
+    setError(null);
+  }, []);
+
+  return { status, error, generate, cancel };
 }
