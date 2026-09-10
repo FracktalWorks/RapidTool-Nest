@@ -63,13 +63,17 @@ RapidTool's opportunity: users who already fixture, soft-jaw, or organize their 
 
 ## 5. Personas & use cases
 
+**Primary persona, and the one every feature decision should be checked against: a CNC/laser/plasma cut job shop — the same persona nest2d and Nest&Cut both build for.** They have a batch of flat DXF parts, need to know how much material to buy and how many sheets it takes, and need a cut-ready file their machine can actually run. Earlier drafts of this PRD spread attention across five loosely-related personas as if they were equally weighted; they aren't — the other four below are variations *within* that same cut-shop persona (different file source, different moment in the sales cycle, different material-buying pattern), not independent audiences with their own competing feature demands. When a feature choice only serves one of the secondary personas at the expense of the primary one, the primary one wins.
+
 | Persona | Use case |
 |---|---|
-| **Sheet-metal / laser-cutting job shop owner** | Has 40 unique bracket DXFs from a customer order, quantities vary per part. Needs to know how many 4×8 ft sheets to buy and get cut-ready files for the laser. |
-| **Maker / hobbyist with a plasma or router** | Designed a batch of parts in Fusion360/OnShape, exported DXFs, wants to lay them out on the one sheet of plywood/aluminum they have without doing math by hand. |
-| **Existing RapidTool-Fixture / SoftJaws user** | Already exports flat baseplate or bracket profiles from a fixture design; wants to nest several fixture parts onto stock sheet without leaving the suite or creating a second account. |
-| **Shop estimator** | Wants a quick "will this order fit on N sheets of this size" answer before quoting a job — doesn't need to finalize the layout, just the sheet count. |
-| **Strip/coil stock user** (sheet metal specifically) | Buys material as a continuous strip of fixed width (or height, per nest2d's convention) rather than fixed sheets; needs 1D strip-packing, not 2D bin-packing. |
+| **Cut job shop owner (primary)** | Has 40 unique bracket DXFs from a customer order, quantities vary per part. Needs to know how many 4×8 ft sheets to buy and get cut-ready files for the laser/plasma/router. |
+| Maker / hobbyist with a plasma or router | Same primary persona, smaller scale: designed a batch of parts in Fusion360/OnShape, exported DXFs, wants to lay them out on the one sheet of plywood/aluminum they have without doing math by hand. |
+| Existing RapidTool-Fixture / SoftJaws user | Same primary persona, sourcing parts from inside the suite instead of an external CAD export — already exports flat baseplate or bracket profiles from a fixture design; wants to nest them without leaving RapidTool or creating a second account. |
+| Shop estimator | Same primary persona, earlier in the sales cycle: wants a quick "will this order fit on N sheets of this size" answer before quoting a job — doesn't need to finalize the layout, just the sheet count. |
+| Strip/coil stock user (sheet metal specifically) | Same primary persona, different material-buying pattern: buys material as a continuous strip of fixed width (or height, per nest2d's convention) rather than fixed sheets; needs 1D strip-packing, not 2D bin-packing. |
+
+**Explicitly not the persona, even though a competitor (Nest&Cut) also serves it**: a sheet-metal shop whose workflow centers on press-brake bending after cutting — bend-line/interior-profile/outer-profile classification, 3D STEP-to-flat-pattern unfolding, and structural-steel exchange formats (DSTV/NC1) all exist to serve *that* persona specifically, and don't obviously carry over to a cut-only job shop. Don't chase those features by default; revisit only if real usage data says a meaningful share of users also bend what they cut here.
 
 ---
 
