@@ -20,6 +20,7 @@ export function ImportStepContent() {
   const addPart = useNestStore((s) => s.addPart);
   const removePart = useNestStore((s) => s.removePart);
   const [errors, setErrors] = useState<string[]>([]);
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [isImporting, setIsImporting] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -30,11 +31,13 @@ export function ImportStepContent() {
 
       if (files.length > MAX_FILES) {
         setErrors([`Too many files selected (${files.length}) — max ${MAX_FILES} at once.`]);
+        setWarnings([]);
         return;
       }
 
       setIsImporting(true);
       const newErrors: string[] = [];
+      const newWarnings: string[] = [];
 
       for (const file of files) {
         if (file.size > MAX_FILE_SIZE_BYTES) {
@@ -43,7 +46,7 @@ export function ImportStepContent() {
         }
         try {
           const contents = await file.text();
-          const extractedParts = parseDXF(contents, file.name);
+          const { parts: extractedParts, warnings: fileWarnings } = parseDXF(contents, file.name);
           for (const part of extractedParts) {
             addPart(
               {
@@ -57,12 +60,21 @@ export function ImportStepContent() {
               part.holes,
             );
           }
+          if (extractedParts.length === 0 && fileWarnings.length > 0) {
+            // Nothing usable came out of this file — every warning here
+            // explains why, so surface them as the file's error instead of
+            // a generic "failed" message with no detail.
+            newErrors.push(...fileWarnings.map((w) => `${file.name}: ${w}`));
+          } else {
+            newWarnings.push(...fileWarnings.map((w) => `${file.name}: ${w}`));
+          }
         } catch (err) {
           newErrors.push(err instanceof Error ? err.message : String(err));
         }
       }
 
       setErrors(newErrors);
+      setWarnings(newWarnings);
       setIsImporting(false);
       if (inputRef.current) inputRef.current.value = '';
     },
@@ -89,6 +101,16 @@ export function ImportStepContent() {
         <ul className="space-y-1">
           {errors.map((message) => (
             <li key={message} className="text-xs text-destructive">
+              {message}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {warnings.length > 0 && (
+        <ul className="space-y-1 rounded-md border border-amber-500/30 bg-amber-500/5 p-2">
+          {warnings.map((message) => (
+            <li key={message} className="text-xs text-amber-700 dark:text-amber-400">
               {message}
             </li>
           ))}

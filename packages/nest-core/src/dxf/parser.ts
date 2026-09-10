@@ -91,14 +91,34 @@ function isClosed(points: Point[], tolerance: number): boolean {
   return points.length >= 3 && pointsClose(points[0], points[points.length - 1], tolerance);
 }
 
+/** One segment chain that never closed into a loop — reported, not silently dropped (see `chainIntoClosedLoops`). */
+export interface OpenContourGap {
+  /** The two loose ends of the unclosed chain — literally where the gap is. */
+  start: Point;
+  end: Point;
+  /** Straight-line distance between them, mm. */
+  gapDistanceMM: number;
+}
+
 /**
  * Greedily chains open point-sequences end-to-end (matching either endpoint,
- * reversing segments as needed) into closed loops. Sequences that never
- * close are dropped — an open contour isn't a valid part outline.
+ * reversing segments as needed) into closed loops. A chain that never closes
+ * isn't a valid part outline and is excluded from `loops` — but unlike
+ * before, its endpoints are reported in `gaps` rather than vanishing
+ * silently. This matters because it's not always obvious which case a real
+ * file falls into: sometimes it's genuine non-part geometry (a dimension
+ * line, a construction reference) that's fine to ignore, and sometimes it's
+ * a real part's outline with an honest gap from an imperfect CAD export —
+ * only the person who knows the file can tell the difference, so the parser
+ * reports it and lets the Import step surface it instead of guessing.
  */
-function chainIntoClosedLoops(openSegments: Point[][], tolerance: number): Polygon[] {
+function chainIntoClosedLoops(
+  openSegments: Point[][],
+  tolerance: number,
+): { loops: Polygon[]; gaps: OpenContourGap[] } {
   const remaining = openSegments.map((s) => s.slice());
   const loops: Polygon[] = [];
+  const gaps: OpenContourGap[] = [];
 
   while (remaining.length > 0) {
     let chain = remaining.shift()!;
@@ -127,10 +147,14 @@ function chainIntoClosedLoops(openSegments: Point[][], tolerance: number): Polyg
     }
     if (isClosed(chain, tolerance)) {
       loops.push(chain.slice(0, -1)); // drop the duplicated closing point
+    } else if (chain.length >= 2) {
+      const start = chain[0];
+      const end = chain[chain.length - 1];
+      gaps.push({ start, end, gapDistanceMM: Math.hypot(end.x - start.x, end.y - start.y) });
     }
   }
 
-  return loops;
+  return { loops, gaps };
 }
 
 interface LoopBbox {
@@ -221,7 +245,30 @@ function groupLoopsIntoParts(loops: Polygon[]): { outline: Polygon; holes: Polyg
   return result;
 }
 
-export function parseDXF(fileContents: string, sourceFileName: string): Part[] {
+/**
+ * `parseDXF`'s result. "No silent partial results" — the same discipline
+ * `NestResult` already holds nesting to (root CLAUDE.md, this package's own
+ * CLAUDE.md) — applies just as much to import: a file that parses to fewer
+ * parts than it visually contains should say why, not just report a lower
+ * count than expected with no explanation.
+ */
+export interface ParsedDXF {
+  parts: Part[];
+  /** Non-fatal — open contours (possibly real gaps, possibly intentional non-part geometry like a dimension line) and degenerate-loop counts. Empty when nothing was skipped. */
+  warnings: string[];
+}
+
+function formatGapWarning(gap: OpenContourGap): string {
+  const { start, end, gapDistanceMM } = gap;
+  return (
+    `Open contour between (${start.x.toFixed(2)}, ${start.y.toFixed(2)}) and (${end.x.toFixed(2)}, ${end.y.toFixed(2)}) ` +
+    `— a ${gapDistanceMM.toFixed(3)}mm gap kept this from forming a closed part, so it was skipped. If this was ` +
+    `meant to be a part, close the gap in your CAD software and re-import; if it's construction/reference ` +
+    `geometry, this can be ignored.`
+  );
+}
+
+export function parseDXF(fileContents: string, sourceFileName: string): ParsedDXF {
   let polylines: { vertices: [number, number][] }[];
   let scale: number;
   try {
@@ -247,9 +294,11 @@ export function parseDXF(fileContents: string, sourceFileName: string): Part[] {
     }
   }
 
-  closedLoops.push(...chainIntoClosedLoops(openSegments, JOIN_TOLERANCE_MM));
+  const { loops: chainedLoops, gaps } = chainIntoClosedLoops(openSegments, JOIN_TOLERANCE_MM);
+  closedLoops.push(...chainedLoops);
 
   const significantLoops = closedLoops.filter((loop) => Math.abs(area(loop)) >= MIN_LOOP_AREA_MM2);
+  const degenerateCount = closedLoops.length - significantLoops.length;
 
   const parts: Part[] = groupLoopsIntoParts(significantLoops).map(({ outline, holes }) => ({
     id: generatePartId(),
@@ -261,9 +310,20 @@ export function parseDXF(fileContents: string, sourceFileName: string): Part[] {
     rotationAllowed: [0, 90, 180, 270],
   }));
 
-  if (parts.length === 0) {
+  // Only throw for the truly silent case — nothing at all was found to
+  // explain. A gap or a too-small loop both already produce a specific
+  // warning below, which is strictly more useful than this generic message,
+  // so either one is enough to skip the throw even with zero real parts.
+  if (parts.length === 0 && gaps.length === 0 && degenerateCount === 0) {
     throw new Error(`No closed part outlines found in "${sourceFileName}"`);
   }
 
-  return parts;
+  const warnings = gaps.map(formatGapWarning);
+  if (degenerateCount > 0) {
+    warnings.push(
+      `${degenerateCount} degenerate loop(s) smaller than ${MIN_LOOP_AREA_MM2}mm² were ignored as parsing noise.`,
+    );
+  }
+
+  return { parts, warnings };
 }
