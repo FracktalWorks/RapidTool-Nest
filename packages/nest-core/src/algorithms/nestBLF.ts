@@ -1,6 +1,7 @@
 /**
  * Bottom-left-fill nesting — the v1 baseline algorithm (docs/PRD.md §9.2).
- * Polygon-accurate collision (see below), 0/90/180/270deg rotation.
+ * Shelf-based row packing, polygon-accurate collision, 0/90/180/270deg
+ * rotation.
  *
  * This is the function both the client-worker adapter and the
  * RapidTool-Backend NEST_LAYOUT job runner call — same isomorphism
@@ -13,14 +14,33 @@
  * "rotate about centroid, then translate" rule, and it's the contract the
  * DXF writer and Viewport2D must both follow once they exist.
  *
- * Algorithm: corner-point bottom-left-fill. Candidate points are the
- * sheet's own origin, the right/top edges of every already-placed part's
- * bbox, AND every actual vertex of every already-placed part's real outline
- * (see `generateCandidatePoints`) — instances are placed largest-area-first
- * (rotation-invariant, unlike bbox area) at the lowest-then-leftmost
- * candidate that fits without colliding. Sheets are filled first-fit (try
- * every already-open sheet before opening a new one), up to
- * `sheet.sheetCount`.
+ * Algorithm: shelf packing (best-fit-decreasing-height family), not a
+ * global bottom-left corner search. A prior corner-candidate version always
+ * preferred the globally lowest-y candidate, which — for a job with widely
+ * varying part heights, placed largest-first — meant every part after the
+ * first tall one kept extending a single row sideways instead of stacking
+ * above shorter neighbors: a real user screenshot showed a full-height
+ * sheet packed into one thin strip along the bottom, wasting almost all the
+ * vertical space. Shelves fix this by construction: the sheet is divided
+ * into horizontal rows, each row's height fixed by the tallest item ever
+ * placed in it, and a new row only opens once no existing row can fit the
+ * next instance — so multiple rows always stack once one row's height no
+ * longer suits what's left to place, instead of every item competing for
+ * the single lowest available y on the whole sheet.
+ *
+ * Instances are placed largest-area-first (rotation-invariant, unlike bbox
+ * area). For each instance: try every already-open shelf (most-recent
+ * `SHELF_WINDOW` only, see below) at every allowed rotation, and take the
+ * shelf+rotation with the least wasted height (best-fit) among those that
+ * actually fit width-wise; only if none do, open a new shelf directly above
+ * the highest existing one, picking whichever allowed rotation gives the
+ * new shelf the smallest height (leaves the most room for further shelves
+ * above it). Within one shelf, items sit side by side along a fixed floor
+ * y — the same hull-vertex-candidate search as before still finds the
+ * tightest x position against real neighbor silhouettes, not just bbox
+ * edges, so two irregular shapes sharing a shelf still nest close together.
+ * Sheets are filled first-fit (try every already-open sheet before opening
+ * a new one), up to `sheet.sheetCount`.
  *
  * Collision (upgraded from pure bbox, per a real shop file's feedback —
  * bbox-only collision left visible, avoidable gaps between irregular parts
@@ -34,25 +54,45 @@
  * against each part's **convex hull**, not its raw outline — a real shop
  * file exposed that a tessellated arc/circle can carry 100+ vertices, and
  * full-outline collision at that density was far too slow for the main
- * thread (no Web Worker yet). A hull always contains its source shape and
- * is always contained by that shape's bbox, so hull-vs-hull collision is
- * strictly tighter than the original bbox-vs-bbox test while staying cheap
- * regardless of tessellation density — this is what lets two irregular
- * shapes (say, a circle and a triangle) actually nest close together
- * instead of being rejected the moment their boxes touch.
+ * thread. A hull always contains its source shape and is always contained
+ * by that shape's bbox, so hull-vs-hull collision is strictly tighter than
+ * the original bbox-vs-bbox test while staying cheap regardless of
+ * tessellation density.
+ *
+ * Windowing, and why both the shelf search AND the per-shelf x-candidate
+ * search are bounded to the most recent `SHELF_WINDOW` (shelves, or items
+ * within one shelf) rather than searching everything placed so far: every
+ * candidate position, however cheap to generate, still costs an
+ * O(placed-so-far) broad-phase check inside `candidateCollides` — so
+ * letting the number of shelves *or* the number of items considered within
+ * one shelf grow unboundedly with how much is already on the sheet makes
+ * per-instance placement cost grow with total sheet occupancy, and summed
+ * over every instance that's cubic overall, not quadratic. This is exactly
+ * the class of bug a synthetic 1600-instance job surfaced once already (see
+ * this file's git history) when only one of several candidate sources was
+ * windowed — bounding every growable search dimension, not just one, is
+ * what actually fixes it. The *collision check itself* still runs against
+ * every placed part on the sheet, unwindowed — that's a correctness
+ * requirement (skipping an older part there could let a real overlap slip
+ * through), not a performance knob.
  *
  * Still short of true no-fit-polygon nesting (`nestNFP`, docs/PRD.md
- * §9.2's v1.1 upgrade) two ways: vertex-based candidates approximate the
- * touching positions NFP would compute exactly, and hull-based collision
- * can't discover a fit tucked into a *concave* part's own notch (a hull
- * ignores concavities by definition) — only NFP handles that correctly. A
- * part with `rotationAllowed: 'free'` is still approximated with the same
- * four right-angle rotations.
+ * §9.2's v1.1 upgrade) in the ways already documented before this shelf
+ * rewrite: vertex-based candidates approximate the touching positions NFP
+ * would compute exactly, hull-based collision can't discover a fit tucked
+ * into a *concave* part's own notch, and `rotationAllowed: 'free'` is still
+ * approximated with the same four right-angle rotations. Shelf packing adds
+ * one more: an item's bottom always sits flush on its shelf's floor, so it
+ * can't nestle vertically within its own row the way true NFP could —
+ * within-row tightness now comes only from the x-axis hull-vertex search.
  */
 import type { NestResult, NestSheet, Part, Placement, Point, Polygon, SheetConfig } from '../types';
 import { area, boundingBox, boundingBoxMin, convexHull, polygonsCollide, rotate, translate } from '../geometry/polygon';
 
 const DEFAULT_ROTATIONS = [0, 90, 180, 270];
+
+/** Two y-values within this (mm) count as "the same shelf floor" — guards against float round-off, not a real tolerance knob. */
+const Y_EPSILON = 1e-6;
 
 interface PlacedRect {
   x: number;
@@ -66,9 +106,18 @@ interface PlacedInstance {
   hull: Polygon;
 }
 
+interface Shelf {
+  yStart: number;
+  height: number;
+  /** This shelf's own occupants, in placement order — separate from `SheetState.placed` (which holds every instance on the sheet) purely so windowing "the most recently placed items in *this* shelf" doesn't require filtering the whole sheet's history first. */
+  items: PlacedInstance[];
+}
+
 interface SheetState {
+  /** Every instance placed on this sheet, across all shelves — what `candidateCollides` checks a new candidate against (unwindowed; see file header on why). */
   placed: PlacedInstance[];
   placements: Placement[];
+  shelves: Shelf[];
 }
 
 interface Instance {
@@ -96,60 +145,34 @@ function expandInstances(parts: Part[]): Instance[] {
   return instances.sort((a, b) => b.areaValue - a.areaValue);
 }
 
+/**
+ * This pre-filter's whole job is to let `candidateCollides` skip the exact
+ * polygon check when it's *confident* two bboxes are already `spacing`
+ * apart — but a shelf x-candidate is deliberately constructed as "neighbor's
+ * right edge + spacing", i.e. exactly on that boundary, and accumulated
+ * rotate/translate float error can land a hair under the true value. If
+ * this pre-filter is too optimistic there, it skips the exact check
+ * entirely and a real (if microscopic) violation slips through with no
+ * second chance to catch it. Requiring a bit more margin than the bare
+ * `spacing` before confidently calling something "clear" (matching
+ * `polygonsCollide`'s own `SPACING_EPSILON_MM`-relative tolerance) means a
+ * borderline case falls through to the exact check instead, which is where
+ * this bug actually surfaced on a real shop file.
+ */
+const RECT_EPSILON_MM = 1e-6;
+
 function rectsOverlap(a: PlacedRect, b: PlacedRect, spacing: number): boolean {
+  const margin = spacing - RECT_EPSILON_MM;
   return !(
-    a.x + a.width + spacing <= b.x ||
-    b.x + b.width + spacing <= a.x ||
-    a.y + a.height + spacing <= b.y ||
-    b.y + b.height + spacing <= a.y
+    a.x + a.width + margin <= b.x ||
+    b.x + b.width + margin <= a.x ||
+    a.y + a.height + margin <= b.y ||
+    b.y + b.height + margin <= a.y
   );
 }
 
-/**
- * ALL candidate sources — bbox corners as well as hull vertices — only come
- * from the `CANDIDATE_WINDOW` most recently placed instances, not every part
- * on the sheet. This isn't just about keeping candidate-generation itself
- * cheap (a bbox corner is O(1) to produce regardless): every candidate,
- * however cheap to generate, still costs an O(placed-so-far) broad-phase
- * bbox check inside `candidateCollides` — so an *unbounded* candidate count
- * makes the whole per-instance placement cost grow with how much is already
- * on the sheet, and summed over every instance that's cubic overall, not
- * quadratic. A synthetic 1600-instance job (400 qty x 4 parts) surfaced
- * this directly: bbox corners were left unbounded here originally (only
- * hull vertices were windowed), and the job never finished in any
- * reasonable time. Bounding both sources caps the real cost driver —
- * candidates-per-instance — to a constant, collapsing the total to
- * quadratic in instance count. Recently-placed parts are also the ones most
- * likely to be spatially near the current bottom-left frontier this
- * heuristic is building outward from, so the bound costs little in
- * practice. The *collision check itself* still runs against every placed
- * part, not just the window — that's a correctness requirement (skipping an
- * older part there could let a real overlap slip through), not a
- * performance knob.
- */
-const CANDIDATE_WINDOW = 25;
-
-/**
- * Candidates are bbox corners plus hull vertices of the most-recently-placed
- * parts (both bounded, see above) — the latter is what lets the search
- * discover positions tucked closer to a neighbor's real silhouette than its
- * bbox would allow. Each candidate `c` means "place the new instance's
- * rotated-hull bbox-min corner at `c`", same convention
- * `findBestPosition`/the final placement math already use. Sorted
- * ascending by (y, then x) so `findBestPosition` can return on the first
- * feasible one instead of scanning the whole list every time.
- */
-function generateCandidatePoints(placed: PlacedInstance[], spacing: number): Point[] {
-  const points: Point[] = [{ x: 0, y: 0 }];
-  const recent = placed.length > CANDIDATE_WINDOW ? placed.slice(-CANDIDATE_WINDOW) : placed;
-  for (const p of recent) {
-    points.push({ x: p.rect.x + p.rect.width + spacing, y: p.rect.y });
-    points.push({ x: p.rect.x, y: p.rect.y + p.rect.height + spacing });
-    for (const v of p.hull) points.push({ x: v.x, y: v.y });
-  }
-  points.sort((a, b) => a.y - b.y || a.x - b.x);
-  return points;
-}
+/** See this file's header comment — bounds both the shelf search and the per-shelf item search to keep total cost quadratic, not cubic, in placed-instance count. */
+const SHELF_WINDOW = 25;
 
 /**
  * True if placing a `width`x`height`-bboxed instance at `dx,dy` (already
@@ -179,52 +202,132 @@ function candidateCollides(
   return false;
 }
 
-/** Lowest-then-leftmost fitting candidate for a rotated hull, or null if none fit. */
-function findBestPosition(
-  candidates: Point[],
-  hull: Polygon,
+/**
+ * Candidate x-positions along one shelf's fixed floor: the shelf's own left
+ * edge, every occupant's right edge (abut it directly), and every occupant
+ * hull vertex that actually touches the floor (within `Y_EPSILON` of
+ * `shelfY`) — the latter is what lets a neighbor with a flat-ish bottom
+ * (most real parts) nestle against its real silhouette instead of just its
+ * bbox corner. Only the `SHELF_WINDOW` most-recently-placed occupants of
+ * this shelf are considered, for the same cost reason as the shelf search
+ * itself. Sorted ascending so the caller can take the first feasible one.
+ */
+function generateShelfXCandidates(items: PlacedInstance[], shelfY: number, spacing: number): number[] {
+  const recent = items.length > SHELF_WINDOW ? items.slice(-SHELF_WINDOW) : items;
+  const xs = new Set<number>([0]);
+  for (const p of recent) {
+    xs.add(p.rect.x + p.rect.width + spacing);
+    for (const v of p.hull) {
+      if (Math.abs(v.y - shelfY) < Y_EPSILON) xs.add(v.x);
+    }
+  }
+  return Array.from(xs).sort((a, b) => a - b);
+}
+
+/** Lowest-x fitting, collision-free position for a rotated hull sitting on shelf floor `shelfY`, or null if none fit. */
+function findXOnShelf(
+  xs: number[],
+  rotatedHull: Polygon,
   rotatedMin: Point,
   width: number,
   height: number,
+  shelfY: number,
   placed: PlacedInstance[],
   sheet: SheetConfig,
-): Point | null {
-  for (const c of candidates) {
-    if (c.x < 0 || c.y < 0) continue;
-    if (c.x + width > sheet.width || c.y + height > sheet.height) continue;
-    const candidateRect: PlacedRect = { x: c.x, y: c.y, width, height };
-    const dx = c.x - rotatedMin.x;
-    const dy = c.y - rotatedMin.y;
-    if (candidateCollides(hull, dx, dy, candidateRect, placed, sheet.spacing)) continue;
-    return c; // candidates are pre-sorted (y, then x) — first fit is the best fit.
+): number | null {
+  for (const x of xs) {
+    if (x < 0 || x + width > sheet.width) continue;
+    const candidateRect: PlacedRect = { x, y: shelfY, width, height };
+    const dx = x - rotatedMin.x;
+    const dy = shelfY - rotatedMin.y;
+    if (candidateCollides(rotatedHull, dx, dy, candidateRect, placed, sheet.spacing)) continue;
+    return x;
   }
   return null;
 }
 
-/** Tries every allowed rotation for `instance` on one sheet; commits the best fit, if any. */
-function tryPlaceOnSheet(state: SheetState, instance: Instance, sheet: SheetConfig): boolean {
-  const candidates = generateCandidatePoints(state.placed, sheet.spacing);
+interface Fit {
+  x: number;
+  y: number;
+  rotationDeg: number;
+  width: number;
+  height: number;
+  rotatedHull: Polygon;
+  rotatedMin: Point;
+}
 
-  let best: { point: Point; rotationDeg: number; width: number; height: number; rotatedHull: Polygon; rotatedMin: Point } | null = null;
+/**
+ * Tries every allowed rotation of `instance` against every already-open
+ * shelf (most-recent `SHELF_WINDOW` only) and commits the best fit —
+ * least wasted shelf height among those that fit — or, failing that, opens
+ * a new shelf above the highest existing one. Returns false only if the
+ * instance fits nowhere on this sheet at all (no existing shelf, and no
+ * feasible new one within the sheet's remaining height/width).
+ */
+function tryPlaceOnSheet(state: SheetState, instance: Instance, sheet: SheetConfig): boolean {
+  let best: Fit | null = null;
+  let bestWaste = Infinity;
+
+  // Rotation is the outer loop, shelf the inner one — the rotated hull only
+  // depends on rotationDeg, not on which shelf is being tried, so computing
+  // it once per rotation (not once per shelf-times-rotation pair) avoids
+  // redundant convexHull/rotate work that otherwise scales with shelf count
+  // for no benefit; this alone cut a 1600-instance stress case from ~13s
+  // back down near the pre-shelf-rewrite baseline.
+  const shelvesToTry = state.shelves.length > SHELF_WINDOW ? state.shelves.slice(-SHELF_WINDOW) : state.shelves;
+  const shelfXCandidates = shelvesToTry.map((shelf) => generateShelfXCandidates(shelf.items, shelf.yStart, sheet.spacing));
+
   for (const rotationDeg of instance.rotations) {
-    // Hull, not the raw outline, for both the fit-search and the eventual
-    // placed-instance bookkeeping — see this file's header comment on why.
     const rotatedHull = convexHull(rotate(instance.outline, rotationDeg));
     const { width, height } = boundingBox(rotatedHull);
     const rotatedMin = boundingBoxMin(rotatedHull);
-    const point = findBestPosition(candidates, rotatedHull, rotatedMin, width, height, state.placed, sheet);
-    if (point && (!best || point.y < best.point.y || (point.y === best.point.y && point.x < best.point.x))) {
-      best = { point, rotationDeg, width, height, rotatedHull, rotatedMin };
+
+    for (let i = 0; i < shelvesToTry.length; i++) {
+      const shelf = shelvesToTry[i];
+      if (height > shelf.height) continue; // wouldn't fit this shelf's already-fixed height
+      const waste = shelf.height - height;
+      if (waste >= bestWaste) continue; // can't possibly beat the current best from this shelf
+      const x = findXOnShelf(shelfXCandidates[i], rotatedHull, rotatedMin, width, height, shelf.yStart, state.placed, sheet);
+      if (x === null) continue;
+      bestWaste = waste;
+      best = { x, y: shelf.yStart, rotationDeg, width, height, rotatedHull, rotatedMin };
     }
   }
+
+  let openedShelf: Shelf | null = null;
+  if (!best) {
+    const last = state.shelves[state.shelves.length - 1];
+    const nextY = last ? last.yStart + last.height + sheet.spacing : 0;
+    let smallestHeight = Infinity;
+    for (const rotationDeg of instance.rotations) {
+      const rotatedHull = convexHull(rotate(instance.outline, rotationDeg));
+      const { width, height } = boundingBox(rotatedHull);
+      if (width > sheet.width || nextY + height > sheet.height) continue;
+      if (height < smallestHeight) {
+        smallestHeight = height;
+        best = { x: 0, y: nextY, rotationDeg, width, height, rotatedHull, rotatedMin: boundingBoxMin(rotatedHull) };
+      }
+    }
+    if (best) openedShelf = { yStart: best.y, height: best.height, items: [] };
+  }
+
   if (!best) return false;
 
-  const dx = best.point.x - best.rotatedMin.x;
-  const dy = best.point.y - best.rotatedMin.y;
-  state.placed.push({
-    rect: { x: best.point.x, y: best.point.y, width: best.width, height: best.height },
+  const dx = best.x - best.rotatedMin.x;
+  const dy = best.y - best.rotatedMin.y;
+  const placedInstance: PlacedInstance = {
+    rect: { x: best.x, y: best.y, width: best.width, height: best.height },
     hull: translate(best.rotatedHull, dx, dy),
-  });
+  };
+
+  if (openedShelf) {
+    openedShelf.items.push(placedInstance);
+    state.shelves.push(openedShelf);
+  } else {
+    const shelf = state.shelves.find((s) => Math.abs(s.yStart - best!.y) < Y_EPSILON)!;
+    shelf.items.push(placedInstance);
+  }
+  state.placed.push(placedInstance);
   state.placements.push({ partId: instance.partId, x: dx, y: dy, rotationDeg: best.rotationDeg });
   return true;
 }
@@ -251,7 +354,7 @@ export function nestBLF(parts: Part[], sheet: SheetConfig): NestResult {
     if (placedOnExisting) continue;
 
     if (sheetsState.length < maxSheets) {
-      const newSheet: SheetState = { placed: [], placements: [] };
+      const newSheet: SheetState = { placed: [], placements: [], shelves: [] };
       // Only count this sheet as "opened" if the instance actually fits on it —
       // an empty sheet from a too-big part shouldn't consume the sheet-count
       // budget or show up as a blank sheet in the result.

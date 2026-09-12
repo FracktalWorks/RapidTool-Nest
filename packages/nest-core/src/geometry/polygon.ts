@@ -210,9 +210,23 @@ export function polygonMinDistance(a: Polygon, b: Polygon): number {
   return min;
 }
 
+/**
+ * `spacing` minus this is the real threshold `polygonsCollide` checks
+ * against — real placements land on this boundary intentionally (a shelf
+ * candidate x is literally "neighbor's right edge + spacing"), and
+ * accumulated floating-point error through a few rotate/translate calls on
+ * real-world DXF coordinates can land a hair under the exact value (e.g.
+ * 2.999999999999 instead of 3.0). A strict `< spacing` comparison flagged
+ * that as a violation on a real shop file even though the true, intended
+ * distance was exactly `spacing` — 1e-6mm is far tighter than any real
+ * kerf/cutting tolerance, so this costs nothing physically while absorbing
+ * normal double-precision rounding noise.
+ */
+const SPACING_EPSILON_MM = 1e-6;
+
 /** True if `a` and `b` overlap, or are closer than `spacing` apart. */
 export function polygonsCollide(a: Polygon, b: Polygon, spacing: number): boolean {
   if (polygonsOverlap(a, b)) return true;
   if (spacing <= 0) return false;
-  return polygonMinDistance(a, b) < spacing;
+  return polygonMinDistance(a, b) < spacing - SPACING_EPSILON_MM;
 }
