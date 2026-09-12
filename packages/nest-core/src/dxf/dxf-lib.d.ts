@@ -3,8 +3,16 @@
  * types of its own. Only the surface parser.ts actually uses.
  */
 declare module 'dxf' {
+  export interface DxfLayer {
+    name?: string;
+    lineTypeName?: string;
+    colorNumber?: number;
+  }
+
   export interface DxfPolyline {
     vertices: [number, number][];
+    /** The resolved layer *table* entry (BYLAYER properties) — not present when the source entity's layer is missing from the file's own LAYER table. */
+    layer?: DxfLayer;
   }
 
   export interface DxfHeader {

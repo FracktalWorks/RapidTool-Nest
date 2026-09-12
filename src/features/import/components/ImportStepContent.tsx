@@ -9,6 +9,7 @@ import { parseDXF } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
 import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
+import { bendLinesCache } from '@/stores/bendLinesCache';
 import { PartThumbnail } from '@/components/PartThumbnail';
 
 /** docs/PRD.md §10 — starting bar borrowed from nest2d, revisit once real usage data exists. */
@@ -58,6 +59,7 @@ export function ImportStepContent() {
               },
               part.outline,
               part.holes,
+              part.bendLines,
             );
           }
           if (extractedParts.length === 0 && fileWarnings.length > 0) {
@@ -126,6 +128,7 @@ export function ImportStepContent() {
               <PartThumbnail
                 outline={geometryCache.get(part.id) ?? []}
                 holes={holesCache.get(part.id)}
+                bendLines={bendLinesCache.get(part.id)}
                 size={28}
                 className="shrink-0"
               />

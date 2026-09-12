@@ -10,6 +10,7 @@ import { downloadFile } from '@rapidtool/cad-core';
 import { useNestStore } from '@/stores/nestStore';
 import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
+import { bendLinesCache } from '@/stores/bendLinesCache';
 
 type Status = 'idle' | 'exporting' | 'error';
 
@@ -35,6 +36,7 @@ export function useExport() {
         ...meta,
         outline: geometryCache.get(meta.id) ?? [],
         holes: holesCache.get(meta.id),
+        bendLines: bendLinesCache.get(meta.id),
       }));
 
       if (result.sheets.length === 1) {

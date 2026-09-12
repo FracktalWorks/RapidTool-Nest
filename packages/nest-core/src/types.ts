@@ -32,6 +32,18 @@ export interface Part {
    * cutout.
    */
   holes?: Polygon[];
+  /**
+   * Fold lines for a sheet-metal part that gets bent on a press brake after
+   * cutting — each a straight segment in the same untransformed coordinate
+   * space as `outline`/`holes` (docs/PRD.md §5/§6: bend-aware nesting is a
+   * confirmed part of this project's primary persona, not every cut shop's
+   * concern, so this is legitimately empty/absent for a part with no bends).
+   * Like holes, purely geometric data — `nestBLF` is what actually reserves
+   * clearance around a bend during placement, this field just carries where
+   * the fold is so that clearance check, rendering, and DXF export all agree
+   * on the same line.
+   */
+  bendLines?: { start: Point; end: Point }[];
   /** Axis-aligned bounding box, derived from `outline`. */
   bbox: { width: number; height: number };
   quantity: number;

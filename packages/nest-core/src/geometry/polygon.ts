@@ -39,22 +39,41 @@ export function boundingBoxMin(polygon: Polygon): Point {
   return { x: minX, y: minY };
 }
 
-/** Rotate about the polygon's own centroid, counter-clockwise-positive (root CLAUDE.md convention). */
-export function rotate(polygon: Polygon, degrees: number): Polygon {
-  if (degrees === 0) return polygon;
+/** Vertex-average centroid of a polygon — the pivot `rotate()` uses internally, exposed so auxiliary geometry (like a part's bend lines) can share the exact same pivot instead of deriving its own from just its own points. */
+export function centroid(polygon: Polygon): Point {
+  const cx = polygon.reduce((sum, p) => sum + p.x, 0) / polygon.length;
+  const cy = polygon.reduce((sum, p) => sum + p.y, 0) / polygon.length;
+  return { x: cx, y: cy };
+}
+
+/**
+ * Rotate points about an explicit pivot. `rotate()` below is the common
+ * case (a polygon rotating about its own centroid); this is for geometry
+ * that must share *another* shape's rotation center instead — a part's
+ * bend line is just two points, and rotating `[start, end]` directly
+ * through `rotate()` would derive a pivot from those two points alone
+ * (their own midpoint), not the part outline's actual centroid, silently
+ * rotating the bend line to the wrong place relative to its part.
+ */
+export function rotateAbout(points: Polygon, degrees: number, pivot: Point): Polygon {
+  if (degrees === 0) return points;
   const rad = (degrees * Math.PI) / 180;
   const cos = Math.cos(rad);
   const sin = Math.sin(rad);
-  const cx = polygon.reduce((sum, p) => sum + p.x, 0) / polygon.length;
-  const cy = polygon.reduce((sum, p) => sum + p.y, 0) / polygon.length;
-  return polygon.map((p): Point => {
-    const dx = p.x - cx;
-    const dy = p.y - cy;
+  return points.map((p): Point => {
+    const dx = p.x - pivot.x;
+    const dy = p.y - pivot.y;
     return {
-      x: cx + dx * cos - dy * sin,
-      y: cy + dx * sin + dy * cos,
+      x: pivot.x + dx * cos - dy * sin,
+      y: pivot.y + dx * sin + dy * cos,
     };
   });
+}
+
+/** Rotate about the polygon's own centroid, counter-clockwise-positive (root CLAUDE.md convention). */
+export function rotate(polygon: Polygon, degrees: number): Polygon {
+  if (degrees === 0 || polygon.length === 0) return polygon;
+  return rotateAbout(polygon, degrees, centroid(polygon));
 }
 
 /** Translate — call AFTER rotate (root CLAUDE.md: rotate about centroid, then translate). */

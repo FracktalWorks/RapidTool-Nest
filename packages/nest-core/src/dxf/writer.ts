@@ -11,16 +11,37 @@
  * that contract gets replayed a third time; if it's ever wrong, the
  * viewport and the export would already have disagreed first.
  *
+ * Holes and bend lines both rotate about the *outline's* centroid, not
+ * their own — `rotate()` derives its pivot from whatever points it's given,
+ * so rotating either standalone would pivot it around its own (usually
+ * off-center) centroid instead of the part's actual rotation center,
+ * landing it far from where the part's own rotation actually puts it.
+ * `rotateAbout` with an explicit shared pivot is what keeps them in
+ * lockstep with the outline. This was a real, previously-shipped bug for
+ * holes specifically — caught while wiring up bend lines, which needed the
+ * same fix, and fixed for both rather than leaving the pre-existing one in
+ * place now that it was found.
+ *
  * Units: nest2d's own changelog (#12, "Fix output DXF units, now it is
  * mm") shipped exactly this bug in production — an exported file with no
  * `$INSUNITS` set, silently misinterpreted by downstream CAM/laser
  * software. Set explicitly here from day one rather than discovering it
  * the same way.
+ *
+ * Bend lines are written as their own LINE entity on a "BEND" layer with a
+ * DASHED linetype — the same two-signal convention (layer name + linetype)
+ * `dxf/parser.ts` reads back on import, so a round-tripped file still
+ * recognizes its own bend lines instead of misreading them as stray cut
+ * geometry. The HEADER/TABLES sections declare that layer once, up front,
+ * regardless of whether any placement on this specific sheet actually has
+ * a bend line — simpler than conditionally emitting it, and an unused
+ * layer table entry is harmless.
  */
-import type { NestResult, Part, Polygon } from '../types';
-import { rotate, translate } from '../geometry/polygon';
+import type { NestResult, Part, Point, Polygon } from '../types';
+import { centroid, rotateAbout, translate } from '../geometry/polygon';
 
 const INSUNITS_MILLIMETERS = 4;
+const BEND_LAYER_NAME = 'BEND';
 
 function formatCoord(n: number): string {
   return n.toFixed(6);
@@ -39,6 +60,15 @@ function writeLwPolyline(lines: string[], outline: Polygon): void {
   }
 }
 
+function writeBendLine(lines: string[], start: Point, end: Point): void {
+  lines.push('0', 'LINE');
+  lines.push('8', BEND_LAYER_NAME);
+  lines.push('10', formatCoord(start.x));
+  lines.push('20', formatCoord(start.y));
+  lines.push('11', formatCoord(end.x));
+  lines.push('21', formatCoord(end.y));
+}
+
 export function writeDXF(result: NestResult, parts: Part[], sheetIndex: number): string {
   const sheet = result.sheets[sheetIndex];
   if (!sheet) {
@@ -53,11 +83,18 @@ export function writeDXF(result: NestResult, parts: Part[], sheetIndex: number):
   lines.push('9', '$INSUNITS', '70', String(INSUNITS_MILLIMETERS));
   lines.push('0', 'ENDSEC');
 
+  lines.push('0', 'SECTION', '2', 'TABLES');
+  lines.push('0', 'TABLE', '2', 'LAYER', '70', '1');
+  lines.push('0', 'LAYER', '2', BEND_LAYER_NAME, '70', '0', '62', '1', '6', 'DASHED');
+  lines.push('0', 'ENDTAB');
+  lines.push('0', 'ENDSEC');
+
   lines.push('0', 'SECTION', '2', 'ENTITIES');
   for (const placement of sheet.placements) {
     const part = partsById.get(placement.partId);
     if (!part) continue; // defensive — every placement should reference a known part
-    const outline = translate(rotate(part.outline, placement.rotationDeg), placement.x, placement.y);
+    const pivot = centroid(part.outline);
+    const outline = translate(rotateAbout(part.outline, placement.rotationDeg, pivot), placement.x, placement.y);
     writeLwPolyline(lines, outline);
     // Holes ride along as their own closed LWPOLYLINE, transformed by the
     // exact same rotate+translate as the outer outline — this is standard
@@ -65,7 +102,12 @@ export function writeDXF(result: NestResult, parts: Part[], sheetIndex: number):
     // polylines in the same file), which downstream CAM/laser software
     // already knows how to interpret.
     for (const hole of part.holes ?? []) {
-      writeLwPolyline(lines, translate(rotate(hole, placement.rotationDeg), placement.x, placement.y));
+      writeLwPolyline(lines, translate(rotateAbout(hole, placement.rotationDeg, pivot), placement.x, placement.y));
+    }
+    for (const bendLine of part.bendLines ?? []) {
+      const [rotatedStart, rotatedEnd] = rotateAbout([bendLine.start, bendLine.end], placement.rotationDeg, pivot);
+      const [start, end] = translate([rotatedStart, rotatedEnd], placement.x, placement.y);
+      writeBendLine(lines, start, end);
     }
   }
   lines.push('0', 'ENDSEC');

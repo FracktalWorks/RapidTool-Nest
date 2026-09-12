@@ -59,6 +59,18 @@
  * the original bbox-vs-bbox test while staying cheap regardless of
  * tessellation density.
  *
+ * Bend clearance: a part with a bend line (`Part.bendLines`, docs/PRD.md
+ * §5/§6) needs more room from its neighbors than the plain kerf spacing —
+ * the press brake has to swing the flange without fouling whatever's next
+ * to it. `effectiveSpacing()` widens the *required* spacing for a given
+ * pair to `DEFAULT_BEND_CLEARANCE_MM` whenever either side has a bend line,
+ * applied everywhere `spacing` already gates a decision (the bbox
+ * pre-filter, the exact hull check, and shelf x-candidate generation) — so
+ * a bend-bearing part transparently gets a bigger gap without a separate
+ * code path. Deliberately isotropic (extra room on every side, not just
+ * perpendicular to the actual bend axis) and a single fixed default, not
+ * computed from real press-brake geometry — the confirmed v1 scope here.
+ *
  * Windowing, and why both the shelf search AND the per-shelf x-candidate
  * search are bounded to the most recent `SHELF_WINDOW` (shelves, or items
  * within one shelf) rather than searching everything placed so far: every
@@ -94,6 +106,21 @@ const DEFAULT_ROTATIONS = [0, 90, 180, 270];
 /** Two y-values within this (mm) count as "the same shelf floor" — guards against float round-off, not a real tolerance knob. */
 const Y_EPSILON = 1e-6;
 
+/**
+ * A part with a bend line needs more room from its neighbors than plain
+ * `sheet.spacing` (a kerf gap) provides — the press brake's tooling has to
+ * swing the flange up or down without fouling whatever's placed next to it.
+ * Deliberately isotropic (extra clearance on *every* side of a bent part,
+ * not just perpendicular to its actual bend axis) rather than computing a
+ * precise directional margin: this is the confirmed v1 scope — "a fixed
+ * default, adjustable later" — not an attempt at exact press-brake
+ * clearance geometry, which would also need to know which way each bend
+ * folds (up/down), information a bend line's coordinates alone don't carry.
+ * Revisit with real per-bend-direction geometry if the fixed default proves
+ * wrong in practice.
+ */
+const DEFAULT_BEND_CLEARANCE_MM = 20;
+
 interface PlacedRect {
   x: number;
   y: number;
@@ -104,6 +131,12 @@ interface PlacedRect {
 interface PlacedInstance {
   rect: PlacedRect;
   hull: Polygon;
+  hasBendLines: boolean;
+}
+
+/** The spacing two instances actually need apart — the base kerf gap, widened to bend clearance if either one has a bend line. */
+function effectiveSpacing(aHasBendLines: boolean, bHasBendLines: boolean, baseSpacing: number): number {
+  return aHasBendLines || bHasBendLines ? Math.max(baseSpacing, DEFAULT_BEND_CLEARANCE_MM) : baseSpacing;
 }
 
 interface Shelf {
@@ -125,6 +158,7 @@ interface Instance {
   outline: Polygon;
   areaValue: number;
   rotations: number[];
+  hasBendLines: boolean;
 }
 
 function candidateRotations(part: Part): number[] {
@@ -138,8 +172,9 @@ function expandInstances(parts: Part[]): Instance[] {
     if (part.quantity <= 0) continue;
     const areaValue = Math.abs(area(part.outline));
     const rotations = candidateRotations(part);
+    const hasBendLines = (part.bendLines?.length ?? 0) > 0;
     for (let i = 0; i < part.quantity; i++) {
-      instances.push({ partId: part.id, outline: part.outline, areaValue, rotations });
+      instances.push({ partId: part.id, outline: part.outline, areaValue, rotations, hasBendLines });
     }
   }
   return instances.sort((a, b) => b.areaValue - a.areaValue);
@@ -177,24 +212,30 @@ const SHELF_WINDOW = 25;
 /**
  * True if placing a `width`x`height`-bboxed instance at `dx,dy` (already
  * rotated, not yet translated) would collide with anything already on the
- * sheet. The bbox check runs first as a fast, *safe* reject: a shape's bbox
- * always contains it, so if the bboxes (inflated by `spacing`) are already
- * clear, the real hulls are guaranteed at least `spacing` apart too — no
- * need for the expensive exact check. Only candidates whose bbox is
- * close/overlapping fall through to `polygonsCollide` (and only then is the
- * translated hull actually materialized), which is where two irregular
- * shapes get to prove they don't overlap even though their boxes do.
+ * sheet, or come closer to it than either side's required spacing — the
+ * base kerf gap, widened to `DEFAULT_BEND_CLEARANCE_MM` per-pair whenever
+ * this instance or the placed neighbor being checked has a bend line (see
+ * `effectiveSpacing`). The bbox check runs first as a fast, *safe* reject:
+ * a shape's bbox always contains it, so if the bboxes (inflated by the
+ * pair's required spacing) are already clear, the real hulls are guaranteed
+ * at least that far apart too — no need for the expensive exact check. Only
+ * candidates whose bbox is close/overlapping fall through to
+ * `polygonsCollide` (and only then is the translated hull actually
+ * materialized), which is where two irregular shapes get to prove they
+ * don't overlap even though their boxes do.
  */
 function candidateCollides(
   rotatedHull: Polygon,
+  instanceHasBendLines: boolean,
   dx: number,
   dy: number,
   candidateRect: PlacedRect,
   placed: PlacedInstance[],
-  spacing: number,
+  baseSpacing: number,
 ): boolean {
   let translated: Polygon | null = null;
   for (const p of placed) {
+    const spacing = effectiveSpacing(instanceHasBendLines, p.hasBendLines, baseSpacing);
     if (!rectsOverlap(candidateRect, p.rect, spacing)) continue;
     if (!translated) translated = translate(rotatedHull, dx, dy);
     if (polygonsCollide(translated, p.hull, spacing)) return true;
@@ -204,18 +245,21 @@ function candidateCollides(
 
 /**
  * Candidate x-positions along one shelf's fixed floor: the shelf's own left
- * edge, every occupant's right edge (abut it directly), and every occupant
- * hull vertex that actually touches the floor (within `Y_EPSILON` of
- * `shelfY`) — the latter is what lets a neighbor with a flat-ish bottom
- * (most real parts) nestle against its real silhouette instead of just its
- * bbox corner. Only the `SHELF_WINDOW` most-recently-placed occupants of
- * this shelf are considered, for the same cost reason as the shelf search
- * itself. Sorted ascending so the caller can take the first feasible one.
+ * edge, every occupant's right edge (abut it at whatever spacing this pair
+ * actually requires — base kerf, or bend clearance if either side has a
+ * bend line), and every occupant hull vertex that actually touches the
+ * floor (within `Y_EPSILON` of `shelfY`) — the latter is what lets a
+ * neighbor with a flat-ish bottom (most real parts) nestle against its real
+ * silhouette instead of just its bbox corner. Only the `SHELF_WINDOW`
+ * most-recently-placed occupants of this shelf are considered, for the same
+ * cost reason as the shelf search itself. Sorted ascending so the caller
+ * can take the first feasible one.
  */
-function generateShelfXCandidates(items: PlacedInstance[], shelfY: number, spacing: number): number[] {
+function generateShelfXCandidates(items: PlacedInstance[], shelfY: number, instanceHasBendLines: boolean, baseSpacing: number): number[] {
   const recent = items.length > SHELF_WINDOW ? items.slice(-SHELF_WINDOW) : items;
   const xs = new Set<number>([0]);
   for (const p of recent) {
+    const spacing = effectiveSpacing(instanceHasBendLines, p.hasBendLines, baseSpacing);
     xs.add(p.rect.x + p.rect.width + spacing);
     for (const v of p.hull) {
       if (Math.abs(v.y - shelfY) < Y_EPSILON) xs.add(v.x);
@@ -228,6 +272,7 @@ function generateShelfXCandidates(items: PlacedInstance[], shelfY: number, spaci
 function findXOnShelf(
   xs: number[],
   rotatedHull: Polygon,
+  instanceHasBendLines: boolean,
   rotatedMin: Point,
   width: number,
   height: number,
@@ -240,7 +285,7 @@ function findXOnShelf(
     const candidateRect: PlacedRect = { x, y: shelfY, width, height };
     const dx = x - rotatedMin.x;
     const dy = shelfY - rotatedMin.y;
-    if (candidateCollides(rotatedHull, dx, dy, candidateRect, placed, sheet.spacing)) continue;
+    if (candidateCollides(rotatedHull, instanceHasBendLines, dx, dy, candidateRect, placed, sheet.spacing)) continue;
     return x;
   }
   return null;
@@ -275,7 +320,7 @@ function tryPlaceOnSheet(state: SheetState, instance: Instance, sheet: SheetConf
   // for no benefit; this alone cut a 1600-instance stress case from ~13s
   // back down near the pre-shelf-rewrite baseline.
   const shelvesToTry = state.shelves.length > SHELF_WINDOW ? state.shelves.slice(-SHELF_WINDOW) : state.shelves;
-  const shelfXCandidates = shelvesToTry.map((shelf) => generateShelfXCandidates(shelf.items, shelf.yStart, sheet.spacing));
+  const shelfXCandidates = shelvesToTry.map((shelf) => generateShelfXCandidates(shelf.items, shelf.yStart, instance.hasBendLines, sheet.spacing));
 
   for (const rotationDeg of instance.rotations) {
     const rotatedHull = convexHull(rotate(instance.outline, rotationDeg));
@@ -287,7 +332,7 @@ function tryPlaceOnSheet(state: SheetState, instance: Instance, sheet: SheetConf
       if (height > shelf.height) continue; // wouldn't fit this shelf's already-fixed height
       const waste = shelf.height - height;
       if (waste >= bestWaste) continue; // can't possibly beat the current best from this shelf
-      const x = findXOnShelf(shelfXCandidates[i], rotatedHull, rotatedMin, width, height, shelf.yStart, state.placed, sheet);
+      const x = findXOnShelf(shelfXCandidates[i], rotatedHull, instance.hasBendLines, rotatedMin, width, height, shelf.yStart, state.placed, sheet);
       if (x === null) continue;
       bestWaste = waste;
       best = { x, y: shelf.yStart, rotationDeg, width, height, rotatedHull, rotatedMin };
@@ -297,16 +342,31 @@ function tryPlaceOnSheet(state: SheetState, instance: Instance, sheet: SheetConf
   let openedShelf: Shelf | null = null;
   if (!best) {
     const last = state.shelves[state.shelves.length - 1];
-    const nextY = last ? last.yStart + last.height + sheet.spacing : 0;
+    // The gap above the last shelf needs to be bend-aware too, not just the
+    // base kerf — checked against whether *any* of that shelf's occupants
+    // have a bend line, since the new instance could end up placed right
+    // above one of them at x=0. This is only the starting point, not the
+    // sole guarantee of correctness: the real collision check below (not
+    // skipped, unlike an earlier version of this function that assumed a
+    // brand-new empty shelf can never collide with anything — true for the
+    // base kerf gap alone, but not once bend clearance can widen the
+    // required gap beyond it) is what actually proves this placement safe.
+    const lastShelfHasBendLines = last?.items.some((item) => item.hasBendLines) ?? false;
+    const gap = effectiveSpacing(instance.hasBendLines, lastShelfHasBendLines, sheet.spacing);
+    const nextY = last ? last.yStart + last.height + gap : 0;
     let smallestHeight = Infinity;
     for (const rotationDeg of instance.rotations) {
       const rotatedHull = convexHull(rotate(instance.outline, rotationDeg));
       const { width, height } = boundingBox(rotatedHull);
       if (width > sheet.width || nextY + height > sheet.height) continue;
-      if (height < smallestHeight) {
-        smallestHeight = height;
-        best = { x: 0, y: nextY, rotationDeg, width, height, rotatedHull, rotatedMin: boundingBoxMin(rotatedHull) };
-      }
+      if (height >= smallestHeight) continue;
+      const rotatedMin = boundingBoxMin(rotatedHull);
+      const dx = 0 - rotatedMin.x;
+      const dy = nextY - rotatedMin.y;
+      const candidateRect: PlacedRect = { x: 0, y: nextY, width, height };
+      if (candidateCollides(rotatedHull, instance.hasBendLines, dx, dy, candidateRect, state.placed, sheet.spacing)) continue;
+      smallestHeight = height;
+      best = { x: 0, y: nextY, rotationDeg, width, height, rotatedHull, rotatedMin };
     }
     if (best) openedShelf = { yStart: best.y, height: best.height, items: [] };
   }
@@ -318,6 +378,7 @@ function tryPlaceOnSheet(state: SheetState, instance: Instance, sheet: SheetConf
   const placedInstance: PlacedInstance = {
     rect: { x: best.x, y: best.y, width: best.width, height: best.height },
     hull: translate(best.rotatedHull, dx, dy),
+    hasBendLines: instance.hasBendLines,
   };
 
   if (openedShelf) {

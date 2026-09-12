@@ -10,13 +10,15 @@
  * whose bbox doesn't start at the origin (Viewport2D's sheet always does;
  * an arbitrary DXF part's own coordinates usually don't).
  */
-import type { Polygon } from '@rapidtool/nest-core';
+import type { Point, Polygon } from '@rapidtool/nest-core';
 import { boundingBox, boundingBoxMin } from '@rapidtool/nest-core';
 
 export interface PartThumbnailProps {
   outline: Polygon;
   /** Internal cutouts, if any — rendered as real holes via an evenodd-fill path (Part.holes, packages/nest-core/src/types.ts). */
   holes?: Polygon[];
+  /** Fold lines, if any — rendered as a dashed overlay distinct from cut geometry (Part.bendLines). */
+  bendLines?: { start: Point; end: Point }[];
   size?: number;
   className?: string;
 }
@@ -27,7 +29,7 @@ function ringToPathD(ring: Polygon): string {
   return `M ${first.x},${first.y} ${rest.map((p) => `L ${p.x},${p.y}`).join(' ')} Z`;
 }
 
-export function PartThumbnail({ outline, holes, size = 32, className }: PartThumbnailProps) {
+export function PartThumbnail({ outline, holes, bendLines, size = 32, className }: PartThumbnailProps) {
   if (outline.length === 0) return null;
 
   const { x: minX, y: minY } = boundingBoxMin(outline);
@@ -55,6 +57,20 @@ export function PartThumbnail({ outline, holes, size = 32, className }: PartThum
           strokeWidth={1.5}
           vectorEffect="non-scaling-stroke"
         />
+        {/* Dashed, distinct color — a bend line is never a cut, never rendered like one. */}
+        {(bendLines ?? []).map((line, i) => (
+          <line
+            key={i}
+            x1={line.start.x}
+            y1={line.start.y}
+            x2={line.end.x}
+            y2={line.end.y}
+            className="stroke-amber-500"
+            strokeWidth={1.5}
+            strokeDasharray="3 2"
+            vectorEffect="non-scaling-stroke"
+          />
+        ))}
       </g>
     </svg>
   );

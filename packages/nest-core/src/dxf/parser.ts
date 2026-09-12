@@ -29,6 +29,23 @@
  * their parent's boundary; a loop that self-intersects or straddles its
  * "parent" isn't handled specially.
  *
+ * Bend lines: a sheet-metal part's fold line is drawn as an *open* entity by
+ * design (a straight line along the fold axis, never meant to close into a
+ * loop) — recognized by the same two signals CAD/CAM tools actually use, per
+ * direct research rather than a guess: a **center/dashed linetype** (the
+ * standard mechanical-drafting convention for a fold axis, matching a
+ * regular centerline) and/or a **layer name containing "bend" or "fold"**
+ * (case-insensitive — exact names vary by tool/shop: SolidWorks exports
+ * "BEND-UP"/"BEND-DOWN", Fusion 360 uses "BEND_EXTENT", etc., so substring
+ * matching is the portable choice, not one exact string). Detected bend
+ * entities are pulled out *before* the open-contour chaining logic below
+ * ever sees them — a real bend line must never (a) get chained into a
+ * spurious closed loop, or (b) trigger an open-contour warning, since it was
+ * never meant to close in the first place. Each detected line is assigned
+ * to whichever part's outline contains its midpoint (`assignBendLinesToParts`)
+ * once parts are known, since bend lines are only meaningful in the context
+ * of the part they fold.
+ *
  * Units: root CLAUDE.md's mm-everywhere convention means a DXF's raw
  * coordinates need converting if the file wasn't authored in mm. The `dxf`
  * package parses `$INSUNITS` (DXF group code 70 under that header var) but
@@ -42,11 +59,25 @@
  * matching this project's prior behavior for files that don't say.
  */
 import { Helper } from 'dxf';
+import type { DxfLayer } from 'dxf';
 import type { Part, Point, Polygon } from '../types';
 import { area, boundingBox, boundingBoxMin, pointInPolygon } from '../geometry/polygon';
 
 /** Endpoints within this distance (mm) are treated as the same point when chaining segments. */
 const JOIN_TOLERANCE_MM = 0.01;
+
+/** Case-insensitive substrings of a layer *name* that mark a bend/fold line — see this file's header comment for why these two specific tools' conventions were used, not a guess. */
+const BEND_LAYER_KEYWORDS = ['bend', 'fold'];
+
+/** Case-insensitive substrings of a layer's *linetype* name that mark a bend/fold line — the center/dashed convention. */
+const BEND_LINETYPE_KEYWORDS = ['center', 'dash', 'phantom', 'hidden'];
+
+function isBendLineLayer(layer: DxfLayer | undefined): boolean {
+  if (!layer) return false;
+  const name = (layer.name ?? '').toLowerCase();
+  const lineType = (layer.lineTypeName ?? '').toLowerCase();
+  return BEND_LAYER_KEYWORDS.some((kw) => name.includes(kw)) || BEND_LINETYPE_KEYWORDS.some((kw) => lineType.includes(kw));
+}
 
 /** Degenerate loops smaller than this (mm^2) are dropped as parsing noise, not real parts. */
 const MIN_LOOP_AREA_MM2 = 1e-4;
@@ -245,6 +276,30 @@ function groupLoopsIntoParts(loops: Polygon[]): { outline: Polygon; holes: Polyg
   return result;
 }
 
+interface RawBendLine {
+  start: Point;
+  end: Point;
+}
+
+/**
+ * A bend line only means something in the context of the part it folds, but
+ * parts aren't known until after `groupLoopsIntoParts` runs — so bend
+ * detection happens first (while entities are still being scanned) and
+ * assignment happens after, matching each line to whichever part's outline
+ * contains its midpoint. A line whose midpoint lands in no part (e.g. a
+ * bend drawn fractionally outside a since-adjusted outline) is dropped
+ * rather than guessed at.
+ */
+function assignBendLinesToParts(bendLines: RawBendLine[], outlines: Polygon[]): RawBendLine[][] {
+  const assigned: RawBendLine[][] = outlines.map(() => []);
+  for (const line of bendLines) {
+    const midpoint = { x: (line.start.x + line.end.x) / 2, y: (line.start.y + line.end.y) / 2 };
+    const partIndex = outlines.findIndex((outline) => pointInPolygon(midpoint, outline));
+    if (partIndex !== -1) assigned[partIndex].push(line);
+  }
+  return assigned;
+}
+
 /**
  * `parseDXF`'s result. "No silent partial results" — the same discipline
  * `NestResult` already holds nesting to (root CLAUDE.md, this package's own
@@ -269,7 +324,7 @@ function formatGapWarning(gap: OpenContourGap): string {
 }
 
 export function parseDXF(fileContents: string, sourceFileName: string): ParsedDXF {
-  let polylines: { vertices: [number, number][] }[];
+  let polylines: { vertices: [number, number][]; layer?: DxfLayer }[];
   let scale: number;
   try {
     const helper = new Helper(fileContents);
@@ -283,11 +338,16 @@ export function parseDXF(fileContents: string, sourceFileName: string): ParsedDX
 
   const closedLoops: Polygon[] = [];
   const openSegments: Point[][] = [];
+  const rawBendLines: RawBendLine[] = [];
 
-  for (const { vertices } of polylines) {
+  for (const { vertices, layer } of polylines) {
     if (vertices.length < 2) continue;
     const points = vertices.map(([x, y]): Point => ({ x: x * scale, y: y * scale }));
-    if (isClosed(points, JOIN_TOLERANCE_MM)) {
+    if (isBendLineLayer(layer)) {
+      // A bend line is open by design — pulled out here, before it can be
+      // mistaken for a real open-contour gap below.
+      rawBendLines.push({ start: points[0], end: points[points.length - 1] });
+    } else if (isClosed(points, JOIN_TOLERANCE_MM)) {
       closedLoops.push(points.slice(0, -1));
     } else {
       openSegments.push(points);
@@ -300,11 +360,18 @@ export function parseDXF(fileContents: string, sourceFileName: string): ParsedDX
   const significantLoops = closedLoops.filter((loop) => Math.abs(area(loop)) >= MIN_LOOP_AREA_MM2);
   const degenerateCount = closedLoops.length - significantLoops.length;
 
-  const parts: Part[] = groupLoopsIntoParts(significantLoops).map(({ outline, holes }) => ({
+  const groupedParts = groupLoopsIntoParts(significantLoops);
+  const bendLinesByPart = assignBendLinesToParts(
+    rawBendLines,
+    groupedParts.map((p) => p.outline),
+  );
+
+  const parts: Part[] = groupedParts.map(({ outline, holes }, i) => ({
     id: generatePartId(),
     sourceFileName,
     outline,
     holes: holes.length > 0 ? holes : undefined,
+    bendLines: bendLinesByPart[i].length > 0 ? bendLinesByPart[i] : undefined,
     bbox: boundingBox(outline),
     quantity: 1,
     rotationAllowed: [0, 90, 180, 270],

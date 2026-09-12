@@ -5,9 +5,10 @@
 import { create } from 'zustand';
 import { devtools, subscribeWithSelector } from 'zustand/middleware';
 import { immer } from 'zustand/middleware/immer';
-import type { NestResult, Polygon } from '@rapidtool/nest-core';
+import type { NestResult, Point, Polygon } from '@rapidtool/nest-core';
 import { geometryCache } from './geometryCache';
 import { holesCache } from './holesCache';
+import { bendLinesCache } from './bendLinesCache';
 
 export interface PartMeta {
   id: string;
@@ -23,7 +24,7 @@ interface NestState {
 }
 
 interface NestActions {
-  addPart: (meta: PartMeta, outline: Polygon, holes?: Polygon[]) => void;
+  addPart: (meta: PartMeta, outline: Polygon, holes?: Polygon[], bendLines?: { start: Point; end: Point }[]) => void;
   removePart: (id: string) => void;
   setQuantity: (id: string, quantity: number) => void;
   setRotationAllowed: (id: string, rotationAllowed: number[] | 'free') => void;
@@ -51,10 +52,11 @@ export const useNestStore = create<NestState & NestActions>()(
       immer((set) => ({
         ...initialState,
 
-        addPart: (meta, outline, holes) =>
+        addPart: (meta, outline, holes, bendLines) =>
           set((state) => {
             geometryCache.set(meta.id, outline);
             if (holes && holes.length > 0) holesCache.set(meta.id, holes);
+            if (bendLines && bendLines.length > 0) bendLinesCache.set(meta.id, bendLines);
             state.parts.push(meta);
             state.result = null; // any part change invalidates the last nest result
           }),
@@ -63,6 +65,7 @@ export const useNestStore = create<NestState & NestActions>()(
           set((state) => {
             geometryCache.delete(id);
             holesCache.delete(id);
+            bendLinesCache.delete(id);
             state.parts = state.parts.filter((p) => p.id !== id);
             state.result = null;
           }),
@@ -96,6 +99,7 @@ export const useNestStore = create<NestState & NestActions>()(
           set((state) => {
             geometryCache.clear();
             holesCache.clear();
+            bendLinesCache.clear();
             state.parts = [];
             state.result = null;
           }),

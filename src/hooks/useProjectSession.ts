@@ -34,6 +34,7 @@ import { useSheetStore } from '@/stores/sheetStore';
 import type { SheetState } from '@/stores/sheetStore';
 import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
+import { bendLinesCache } from '@/stores/bendLinesCache';
 
 const HISTORY_DEBOUNCE_MS = 500;
 
@@ -42,6 +43,8 @@ interface Snapshot {
   outlines: Record<string, SerializedPoint[]>;
   /** Only present for parts that actually have holes — mirrors holesCache's own sparse Map. */
   holes: Record<string, SerializedPoint[][]>;
+  /** Only present for parts that actually have bend lines — mirrors bendLinesCache's own sparse Map. */
+  bendLines: Record<string, { start: SerializedPoint; end: SerializedPoint }[]>;
   sheet: SheetState;
 }
 
@@ -54,22 +57,28 @@ function takeSnapshot(): Snapshot {
   const parts = useNestStore.getState().parts;
   const outlines: Record<string, SerializedPoint[]> = {};
   const holes: Record<string, SerializedPoint[][]> = {};
+  const bendLines: Record<string, { start: SerializedPoint; end: SerializedPoint }[]> = {};
   for (const part of parts) {
     outlines[part.id] = geometryCache.get(part.id) ?? [];
     const partHoles = holesCache.get(part.id);
     if (partHoles && partHoles.length > 0) holes[part.id] = partHoles;
+    const partBendLines = bendLinesCache.get(part.id);
+    if (partBendLines && partBendLines.length > 0) bendLines[part.id] = partBendLines;
   }
-  return { parts, outlines, holes, sheet: currentSheetState() };
+  return { parts, outlines, holes, bendLines, sheet: currentSheetState() };
 }
 
-/** Applies a snapshot into nestStore/sheetStore/geometryCache/holesCache — the one place both undo/redo and file-load restore through. */
+/** Applies a snapshot into nestStore/sheetStore/geometryCache/holesCache/bendLinesCache — the one place both undo/redo and file-load restore through. */
 function restoreSnapshot(snapshot: Snapshot): void {
   geometryCache.clear();
   holesCache.clear();
+  bendLinesCache.clear();
   for (const part of snapshot.parts) {
     geometryCache.set(part.id, snapshot.outlines[part.id] ?? []);
     const partHoles = snapshot.holes[part.id];
     if (partHoles && partHoles.length > 0) holesCache.set(part.id, partHoles);
+    const partBendLines = snapshot.bendLines[part.id];
+    if (partBendLines && partBendLines.length > 0) bendLinesCache.set(part.id, partBendLines);
   }
   useNestStore.getState().restoreParts(snapshot.parts);
   useSheetStore.getState().updateSheet(snapshot.sheet);
@@ -86,6 +95,7 @@ function snapshotToFile(snapshot: Snapshot, projectName: string): RapidToolNestF
       sourceFileName: part.sourceFileName,
       outline: snapshot.outlines[part.id] ?? [],
       holes: snapshot.holes[part.id],
+      bendLines: snapshot.bendLines[part.id],
       bbox: part.bbox,
       quantity: part.quantity,
       rotationAllowed: part.rotationAllowed,
@@ -97,6 +107,7 @@ function fileToSnapshot(file: RapidToolNestFile): Snapshot {
   const parts: PartMeta[] = [];
   const outlines: Record<string, SerializedPoint[]> = {};
   const holes: Record<string, SerializedPoint[][]> = {};
+  const bendLines: Record<string, { start: SerializedPoint; end: SerializedPoint }[]> = {};
   for (const part of file.parts) {
     parts.push({
       id: part.id,
@@ -107,8 +118,9 @@ function fileToSnapshot(file: RapidToolNestFile): Snapshot {
     });
     outlines[part.id] = part.outline;
     if (part.holes && part.holes.length > 0) holes[part.id] = part.holes;
+    if (part.bendLines && part.bendLines.length > 0) bendLines[part.id] = part.bendLines;
   }
-  return { parts, outlines, holes, sheet: file.sheet };
+  return { parts, outlines, holes, bendLines, sheet: file.sheet };
 }
 
 export function useProjectSession() {
