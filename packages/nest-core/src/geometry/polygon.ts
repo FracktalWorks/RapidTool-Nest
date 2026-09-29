@@ -249,3 +249,130 @@ export function polygonsCollide(a: Polygon, b: Polygon, spacing: number): boolea
   if (spacing <= 0) return false;
   return polygonMinDistance(a, b) < spacing - SPACING_EPSILON_MM;
 }
+
+/**
+ * Micro-joints / holding tabs (docs/PRD.md Phase 2). A cut outline that goes
+ * all the way around leaves the part free the instant the laser/plasma torch
+ * closes the loop — it can drop through the cutting bed's slats or drift
+ * under assist-gas pressure before the operator retrieves it. Real shop
+ * practice leaves a few short, deliberately UNCUT bridges around the
+ * perimeter (a "tab") so the part stays tacked to the surrounding skeleton
+ * until snapped free by hand after the job finishes.
+ *
+ * This function turns one closed outline into `tabCount` open polyline
+ * segments — the cut paths — with a `tabWidthMM`-wide gap left at each tab
+ * position. Tabs are spaced evenly by ARC LENGTH around the perimeter (not
+ * by vertex index), so they land at genuinely even physical intervals
+ * regardless of how densely a given edge run was tessellated. The DXF
+ * writer draws each returned segment as its own open LWPOLYLINE instead of
+ * one closed one; the gaps between segments are exactly where no cut path
+ * exists, which is the tab.
+ *
+ * This only ever touches the OUTER outline, never holes — a hole's slug
+ * falling free mid-cut isn't the failure mode tabs exist to prevent, and
+ * tabbing every internal cutout as well would be considerably more tabs
+ * than any real job wants by default. Revisit if a real workflow needs it.
+ */
+export function perimeterLength(polygon: Polygon): number {
+  let total = 0;
+  for (let i = 0; i < polygon.length; i++) {
+    const a = polygon[i];
+    const b = polygon[(i + 1) % polygon.length];
+    total += Math.hypot(b.x - a.x, b.y - a.y);
+  }
+  return total;
+}
+
+interface PerimeterVertex {
+  point: Point;
+  /** Cumulative distance walked to reach this vertex, starting from polygon[0]. */
+  dist: number;
+}
+
+function perimeterVertices(polygon: Polygon): { vertices: PerimeterVertex[]; total: number } {
+  const vertices: PerimeterVertex[] = [];
+  let acc = 0;
+  for (let i = 0; i < polygon.length; i++) {
+    vertices.push({ point: polygon[i], dist: acc });
+    const a = polygon[i];
+    const b = polygon[(i + 1) % polygon.length];
+    acc += Math.hypot(b.x - a.x, b.y - a.y);
+  }
+  return { vertices, total: acc };
+}
+
+/** Interpolated point at cumulative perimeter distance `dist` (wraps mod `total`). */
+function pointAtPerimeterDistance(vertices: PerimeterVertex[], total: number, dist: number): Point {
+  const d = ((dist % total) + total) % total;
+  for (let i = 0; i < vertices.length; i++) {
+    const cur = vertices[i];
+    const isLast = i === vertices.length - 1;
+    const next = vertices[isLast ? 0 : i + 1];
+    const nextDist = isLast ? total : next.dist;
+    if (d >= cur.dist && d <= nextDist) {
+      const segLen = nextDist - cur.dist;
+      const t = segLen === 0 ? 0 : (d - cur.dist) / segLen;
+      return { x: cur.point.x + (next.point.x - cur.point.x) * t, y: cur.point.y + (next.point.y - cur.point.y) * t };
+    }
+  }
+  return vertices[0].point;
+}
+
+/**
+ * Extracts the boundary points walking forward (increasing perimeter
+ * distance) from `fromDist` to `toDist`, wrapping past `total` if needed.
+ * Includes interpolated endpoints plus any original vertices strictly in
+ * between. Vertices are visited in two passes — those past `fromDist` in
+ * their original (already perimeter-ascending) order, then those at or
+ * before it — rather than one raw pass, because a single pass in original
+ * index order stops being perimeter-ascending exactly at the point where
+ * `fromDist` falls mid-edge; splitting there is what keeps the wraparound
+ * case in true walking order instead of emitting vertices out of sequence.
+ */
+function extractArc(vertices: PerimeterVertex[], total: number, fromDist: number, toDist: number): Point[] {
+  const from = ((fromDist % total) + total) % total;
+  const to = ((toDist % total) + total) % total;
+  const span = to >= from ? to - from : total - from + to;
+  const epsilon = 1e-9;
+
+  const ordered = [...vertices.filter((v) => v.dist > from), ...vertices.filter((v) => v.dist <= from)];
+  const points: Point[] = [pointAtPerimeterDistance(vertices, total, from)];
+  for (const v of ordered) {
+    let rel = v.dist - from;
+    if (rel < 0) rel += total;
+    if (rel > epsilon && rel < span - epsilon) points.push(v.point);
+  }
+  points.push(pointAtPerimeterDistance(vertices, total, to));
+  return points;
+}
+
+/**
+ * Returns `tabCount` open polyline segments covering the outline's
+ * perimeter, with a `tabWidthMM`-wide untouched gap centered at each of
+ * `tabCount` evenly-spaced points. Returns `[polygon]` unchanged (the
+ * caller's cue to draw it as a single closed loop, no tabs) when tabs are
+ * disabled (`tabCount <= 0` or `tabWidthMM <= 0`) or would consume most of
+ * the perimeter — a degenerate config shouldn't silently produce zero-length
+ * or self-overlapping cut segments.
+ */
+export function applyTabs(polygon: Polygon, tabCount: number, tabWidthMM: number): Point[][] {
+  if (tabCount <= 0 || tabWidthMM <= 0 || polygon.length < 2) return [polygon];
+  const { vertices, total } = perimeterVertices(polygon);
+  if (total <= 0 || tabWidthMM * tabCount >= total * 0.9) return [polygon];
+
+  const spacing = total / tabCount;
+  const halfWidth = tabWidthMM / 2;
+  const gaps = Array.from({ length: tabCount }, (_, i) => {
+    const center = i * spacing;
+    return { start: center - halfWidth, end: center + halfWidth };
+  });
+
+  const segments: Point[][] = [];
+  for (let i = 0; i < tabCount; i++) {
+    const from = gaps[i].end;
+    const nextGap = gaps[(i + 1) % tabCount];
+    const to = i + 1 === tabCount ? nextGap.start + total : nextGap.start;
+    segments.push(extractArc(vertices, total, from, to));
+  }
+  return segments;
+}

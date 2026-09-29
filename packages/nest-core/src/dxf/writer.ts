@@ -38,26 +38,57 @@
  * layer table entry is harmless.
  */
 import type { NestResult, Part, Point, Polygon } from '../types';
-import { centroid, rotateAbout, translate } from '../geometry/polygon';
+import { applyTabs, centroid, rotateAbout, translate } from '../geometry/polygon';
 
 const INSUNITS_MILLIMETERS = 4;
 const BEND_LAYER_NAME = 'BEND';
+
+/** Defaults matching common shop practice for a small-to-medium light-gauge part; adjustable later, not yet exposed per-part. */
+export const DEFAULT_TAB_COUNT = 4;
+export const DEFAULT_TAB_WIDTH_MM = 3;
+
+export interface TabConfig {
+  enabled: boolean;
+  tabCount: number;
+  tabWidthMM: number;
+}
 
 function formatCoord(n: number): string {
   return n.toFixed(6);
 }
 
-function writeLwPolyline(lines: string[], outline: Polygon): void {
+function writeLwPolyline(lines: string[], outline: readonly Point[], closed: boolean): void {
   lines.push('0', 'LWPOLYLINE');
   lines.push('8', '0'); // layer 0 — no layer scheme defined yet (docs/PRD.md doesn't call for one)
   lines.push('100', 'AcDbEntity');
   lines.push('100', 'AcDbPolyline');
   lines.push('90', String(outline.length));
-  lines.push('70', '1'); // closed
+  lines.push('70', closed ? '1' : '0');
   for (const p of outline) {
     lines.push('10', formatCoord(p.x));
     lines.push('20', formatCoord(p.y));
   }
+}
+
+/**
+ * Writes an outline as one closed LWPOLYLINE, or — when `tabConfig.enabled`
+ * — as several open LWPOLYLINEs with a gap left at each tab position (the
+ * un-cut "tab" itself is simply never drawn; see `applyTabs`'s own comment
+ * in geometry/polygon.ts). Holes are never tabbed, only the outer outline —
+ * callers pass the hole polygon straight to `writeLwPolyline` instead.
+ */
+function writeOutlineWithTabs(lines: string[], outline: Polygon, tabConfig: TabConfig | undefined): void {
+  if (!tabConfig?.enabled) {
+    writeLwPolyline(lines, outline, true);
+    return;
+  }
+  const segments = applyTabs(outline, tabConfig.tabCount, tabConfig.tabWidthMM);
+  if (segments.length === 1 && segments[0] === outline) {
+    // applyTabs declined (degenerate config) — fall back to a normal closed cut.
+    writeLwPolyline(lines, outline, true);
+    return;
+  }
+  for (const segment of segments) writeLwPolyline(lines, segment, false);
 }
 
 function writeBendLine(lines: string[], start: Point, end: Point): void {
@@ -69,7 +100,7 @@ function writeBendLine(lines: string[], start: Point, end: Point): void {
   lines.push('21', formatCoord(end.y));
 }
 
-export function writeDXF(result: NestResult, parts: Part[], sheetIndex: number): string {
+export function writeDXF(result: NestResult, parts: Part[], sheetIndex: number, tabConfig?: TabConfig): string {
   const sheet = result.sheets[sheetIndex];
   if (!sheet) {
     throw new Error(`writeDXF: sheet index ${sheetIndex} out of range (result has ${result.sheets.length} sheet(s))`);
@@ -95,14 +126,14 @@ export function writeDXF(result: NestResult, parts: Part[], sheetIndex: number):
     if (!part) continue; // defensive — every placement should reference a known part
     const pivot = centroid(part.outline);
     const outline = translate(rotateAbout(part.outline, placement.rotationDeg, pivot), placement.x, placement.y);
-    writeLwPolyline(lines, outline);
+    writeOutlineWithTabs(lines, outline, tabConfig);
     // Holes ride along as their own closed LWPOLYLINE, transformed by the
     // exact same rotate+translate as the outer outline — this is standard
     // DXF practice for a part with internal cutouts (two-plus nested closed
     // polylines in the same file), which downstream CAM/laser software
-    // already knows how to interpret.
+    // already knows how to interpret. Never tabbed — see writeOutlineWithTabs.
     for (const hole of part.holes ?? []) {
-      writeLwPolyline(lines, translate(rotateAbout(hole, placement.rotationDeg, pivot), placement.x, placement.y));
+      writeLwPolyline(lines, translate(rotateAbout(hole, placement.rotationDeg, pivot), placement.x, placement.y), true);
     }
     for (const bendLine of part.bendLines ?? []) {
       const [rotatedStart, rotatedEnd] = rotateAbout([bendLine.start, bendLine.end], placement.rotationDeg, pivot);

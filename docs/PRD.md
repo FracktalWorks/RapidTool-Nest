@@ -212,7 +212,7 @@ Options considered and why Option A (client-first) won over a from-scratch backe
 - SVG export.
 - Material/sheet-size presets catalog.
 - Project persistence via `packages/storage` (autosave, reopen).
-- **Micro-joints / holding tabs** (new, from direct research into enterprise-tier tools, specifically Lantek Expert Cut) — small uncut bridges left in a cut path so a part doesn't fall through the cutting bed or shift from gas-jet pressure before the operator manually snaps it free. A real, practical gap for the confirmed cut-*and*-bend persona (docs/PRD.md §5) that a DXF preview alone would never surface — this is the kind of thing that only matters once a real file actually gets cut on a real machine. Prioritize ahead of the two items below: it's the most concrete, most scoped, and most directly tied to the confirmed persona's real workflow.
+- ~~Micro-joints / holding tabs~~ — **implemented (session 16).** Small uncut bridges left in the cut path so a part doesn't fall through the cutting bed or shift from gas-jet pressure before the operator manually snaps it free — a real, practical gap for the confirmed cut-*and*-bend persona (docs/PRD.md §5). Pure export-time transform (`packages/nest-core`'s `applyTabs` + `writeDXF`'s `TabConfig`), a toggle in the Export step, defaults of 4 tabs × 3mm adjustable per export. See `PROGRESS.md`'s session 16 entry.
 
 ### Phase 3 — Suite integration & polish
 - `RapidTool-Backend` overflow path: add `JobType.NEST_LAYOUT`, wire `nest-core` into its job runner, benchmark the real complexity threshold against Phase 1 data rather than the placeholder guess in §9.1/§10.
