@@ -84,7 +84,7 @@ Mapped to nest2d parity, minus what's genuinely out of scope for a v1:
 **In scope:**
 - DXF import, multi-file, multi-part-per-file extraction, per-part quantity.
 - Single sheet-size nesting mode (the "Project" mode — this is the 80% use case; strip mode deferred to v1.1, see §11 phasing).
-- Sheet width/height, part spacing (kerf/gap), sheet count (multi-sheet overflow) as adjustable parameters.
+- Sheet width/height, part gap (kerf between parts) and sheet border gap (margin reserved on all four sheet edges) as separate adjustable parameters, sheet count (multi-sheet overflow).
 - Rotation allowance per part. **Correction from a later re-read of nest2d's actual source** (originally this line claimed nest2d didn't expose this — wrong): nest2d's engine (`jagua-rs`/`lbf`) supports full 4-way rotation by default and accepts a custom per-item `allowed_orientations` array, exposed in its UI per-file via a modal (`components/FileModal.vue`/`FileParts.vue`). Parity here means matching that per-part granularity, not introducing a feature nest2d lacks — still worth doing well (0°/90°/180°/270° as a per-part setting), just not "exceeding" anything.
 - Run nest → progress/loading state → result view with placed/unplaced counts and the "plate too small" pre-flight check nest2d already does well.
 - Export: single-sheet DXF, multi-sheet ZIP of DXFs. SVG export as a stretch (useful for laser software that prefers SVG).
@@ -107,7 +107,7 @@ RapidTool's established pattern (SoftJaws' 7 steps, Fixture's 6, ShadowBox's `Ph
 |---|---|---|---|
 | 1 | **Import Parts** | Upload DXF file(s); parse and extract closed-loop parts; per-part thumbnail + dimensions (mirrors SoftJaws' `import/` step and nest2d's `FileParts.vue`/`ProjectFiles.vue`). | ≥1 part imported |
 | 2 | **Part Quantities & Rotation** | Set quantity per part; per-part or global rotation-allowance setting. | ≥1 part with quantity > 0 |
-| 3 | **Sheet Setup** | Sheet width/height, spacing/kerf, sheet count, material preset (optional — nice-to-have catalog of common sheet sizes/materials). | Sheet dimensions valid and ≥ largest part's bounding box (nest2d's exact pre-flight check) |
+| 3 | **Sheet Setup** | Sheet width/height, **part gap** (kerf between parts) and **sheet border gap** (margin reserved on all four sheet edges — a real geometric constraint, not just spacing's alias; added session 16 after a direct competitor-screenshot comparison showed these as two independent controls, not one) as separate settings, sheet count, material preset (optional — nice-to-have catalog of common sheet sizes/materials). | Sheet dimensions, minus the border gap, valid and ≥ largest part's bounding box (nest2d's exact pre-flight check, extended to account for the usable area) |
 | 4 | **Nest** | Run the algorithm — client Web Worker by default, or `RapidTool-Backend`'s job queue past a complexity threshold (§9.1); progress indicator; `status: idle/running/success/error`. | Nest completes with ≥1 part placed |
 | 5 | **Review Results** | 2D viewport (not 3D — this is a flat-nesting problem) showing the nested sheet(s); per-sheet pagination if multi-sheet; placed/unplaced count; re-nest affordance if settings changed since last run (nest2d's "Change settings or files to generate again" pattern, reused as an `isNewParams`-style gate). | — |
 | 6 | **Export** | Download DXF (single) / ZIP (multi-sheet); SVG stretch goal. | — |
@@ -174,7 +174,7 @@ Options considered and why Option A (client-first) won over a from-scratch backe
 ### 9.4 New stores
 
 - `nestStore` (Zustand): imported parts (geometry metadata + bbox + quantity + rotation setting), the current `NestResult` (§9.1, `packages/nest-core/CLAUDE.md`).
-- `sheetStore` (Zustand): width/height, spacing, sheet count, material preset — mirrors SoftJaws' `viseStore` role (global config that downstream steps depend on).
+- `sheetStore` (Zustand): width/height, part gap (spacing), sheet border gap, sheet count, material preset — mirrors SoftJaws' `viseStore` role (global config that downstream steps depend on).
 - The `NestResult` shape is the shared contract between the two compute paths — see root `CLAUDE.md`'s Invariant 1.
 
 ---
@@ -213,6 +213,8 @@ Options considered and why Option A (client-first) won over a from-scratch backe
 - Material/sheet-size presets catalog.
 - Project persistence via `packages/storage` (autosave, reopen).
 - ~~Micro-joints / holding tabs~~ — **implemented (session 16).** Small uncut bridges left in the cut path so a part doesn't fall through the cutting bed or shift from gas-jet pressure before the operator manually snaps it free — a real, practical gap for the confirmed cut-*and*-bend persona (docs/PRD.md §5). Pure export-time transform (`packages/nest-core`'s `applyTabs` + `writeDXF`'s `TabConfig`), a toggle in the Export step, defaults of 4 tabs × 3mm adjustable per export. See `PROGRESS.md`'s session 16 entry.
+- ~~Sheet border gap~~ — **implemented (session 16).** Direct competitor-screenshot comparison (Nest&Cut) showed part-gap and sheet-border-gap as two independent controls; this app previously had only one (`spacing`, part-to-part only). `nest-core`'s `SheetConfig.borderGap` is a real geometric constraint (no placement may ever enter the margin), not cosmetic — see `PROGRESS.md`'s session 16 entry.
+- **Nesting settings still deliberately NOT added this session, to avoid a repeat of a past false-capability claim already caught and fixed in this codebase** (`PROGRESS.md`'s "Nest step's help text claimed a backend-overflow path exists" entry): a time/quality budget slider (the competitor's screenshot shows one, "Fast/Balanced/Quality," 300s) — this only means something honest once there's a genuinely iterative/anytime algorithm to budget time against, which is exactly the still-open §9.2 algorithm-family decision, not something `nestBLF` (a one-shot heuristic) can honestly expose. Revisit together with §9.2, not before it. Also deferred, lower priority: a richer rotation-mode UI (current binary "allow 90° rotation or not" checkbox is honest for what `nestBLF` actually supports — `rotationAllowed: 'free'` is already silently approximated with the same four right angles, so a UI that *looks* like it offers true free rotation would overclaim), a "Machine" profile selector (decorative even in the competitor's own screenshot — no real per-machine export behavior differs yet on either side), and multiple independently-sized named sheets in one job (bigger data-model change — `sheetStore`/`SheetConfig`/export all currently assume one uniform sheet × count).
 
 ### Phase 3 — Suite integration & polish
 - `RapidTool-Backend` overflow path: add `JobType.NEST_LAYOUT`, wire `nest-core` into its job runner, benchmark the real complexity threshold against Phase 1 data rather than the placeholder guess in §9.1/§10.

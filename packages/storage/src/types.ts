@@ -40,6 +40,7 @@ export interface SerializedSheet {
   width: number;
   height: number;
   spacing: number;
+  borderGap: number;
   sheetCount: number;
 }
 

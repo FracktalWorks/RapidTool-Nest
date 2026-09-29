@@ -73,8 +73,9 @@ function placementToBendLines(
  * a nest attempt: no rotation, no collision-aware packing, and the header
  * labels it "Preview" so it's never mistaken for a real NestResult.
  */
-function buildPreviewPlacements(parts: PartMeta[], sheetWidth: number, spacing: number): Placement[] {
+function buildPreviewPlacements(parts: PartMeta[], sheetWidth: number, spacing: number, borderGap: number): Placement[] {
   const gap = Math.max(spacing, 2);
+  const usableWidth = Math.max(0, sheetWidth - 2 * borderGap);
   let gridX = 0;
   let gridY = 0;
   let rowHeight = 0;
@@ -84,14 +85,14 @@ function buildPreviewPlacements(parts: PartMeta[], sheetWidth: number, spacing: 
     const outline = geometryCache.get(part.id);
     if (!outline || outline.length === 0) continue;
 
-    if (gridX > 0 && gridX + part.bbox.width > sheetWidth) {
+    if (gridX > 0 && gridX + part.bbox.width > usableWidth) {
       gridX = 0;
       gridY += rowHeight + gap;
       rowHeight = 0;
     }
 
     const min = boundingBoxMin(outline);
-    placements.push({ partId: part.id, x: gridX - min.x, y: gridY - min.y, rotationDeg: 0 });
+    placements.push({ partId: part.id, x: borderGap + gridX - min.x, y: borderGap + gridY - min.y, rotationDeg: 0 });
     gridX += part.bbox.width + gap;
     rowHeight = Math.max(rowHeight, part.bbox.height);
   }
@@ -102,7 +103,7 @@ function buildPreviewPlacements(parts: PartMeta[], sheetWidth: number, spacing: 
 export function Viewport2D() {
   const parts = useNestStore((s) => s.parts);
   const result = useNestStore((s) => s.result);
-  const sheet = useSheetStore(useShallow((s) => ({ width: s.width, height: s.height, spacing: s.spacing })));
+  const sheet = useSheetStore(useShallow((s) => ({ width: s.width, height: s.height, spacing: s.spacing, borderGap: s.borderGap })));
   const [requestedSheetIndex, setRequestedSheetIndex] = useState(0);
   const svgRef = useRef<SVGSVGElement>(null);
   const { viewBox, isPanning, fit, zoomIn, zoomOut, handlers } = useSvgPanZoom(
@@ -116,8 +117,8 @@ export function Viewport2D() {
   const currentSheet = result?.sheets[sheetIndex] ?? null;
 
   const previewPlacements = useMemo(
-    () => (result || parts.length === 0 ? null : buildPreviewPlacements(parts, sheet.width, sheet.spacing)),
-    [result, parts, sheet.width, sheet.spacing],
+    () => (result || parts.length === 0 ? null : buildPreviewPlacements(parts, sheet.width, sheet.spacing, sheet.borderGap)),
+    [result, parts, sheet.width, sheet.spacing, sheet.borderGap],
   );
   const displayPlacements = currentSheet?.placements ?? previewPlacements ?? [];
   const isPreview = !result && previewPlacements !== null;
@@ -246,6 +247,20 @@ export function Viewport2D() {
               strokeWidth={2}
               vectorEffect="non-scaling-stroke"
             />
+            {sheet.borderGap > 0 && (
+              <rect
+                x={sheet.borderGap}
+                y={sheet.borderGap}
+                width={Math.max(0, sheet.width - 2 * sheet.borderGap)}
+                height={Math.max(0, sheet.height - 2 * sheet.borderGap)}
+                fill="none"
+                stroke="hsl(var(--muted-foreground))"
+                strokeWidth={1}
+                strokeDasharray="6 4"
+                vectorEffect="non-scaling-stroke"
+                pointerEvents="none"
+              />
+            )}
             {displayPlacements.map((placement, i) => {
               const outline = geometryCache.get(placement.partId);
               if (!outline) return null;

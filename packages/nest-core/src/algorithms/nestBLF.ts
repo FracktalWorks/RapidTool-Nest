@@ -59,6 +59,13 @@
  * the original bbox-vs-bbox test while staying cheap regardless of
  * tessellation density.
  *
+ * Border gap: `sheet.borderGap` reserves a margin on all four sides of the
+ * physical sheet (real stock is rarely cut flush to its outer edge). Applied
+ * as a pure coordinate-frame shift — see `usableSheetConfig`/the border-gap
+ * comment right before `nestBLF` below — rather than threaded through the
+ * shelf/collision code, which stays written purely in "usable rectangle"
+ * terms throughout this file.
+ *
  * Bend clearance: a part with a bend line (`Part.bendLines`, docs/PRD.md
  * §5/§6) needs more room from its neighbors than the plain kerf spacing —
  * the press brake has to swing the flange without fouling whatever's next
@@ -400,18 +407,40 @@ function partFitsSheetInSomeRotation(part: Part, sheet: SheetConfig): boolean {
   });
 }
 
+/**
+ * `borderGap` (real stock margin — clamping allowance, warped/scrap edge
+ * material) is applied by running the whole algorithm against an inset
+ * "usable" rectangle instead of threading an offset through every shelf/x-
+ * candidate/collision computation below — `usableSheet.width/height` shrink
+ * by `2*borderGap`, everything else (shelves, candidates, collision) stays
+ * in that frame unmodified, and the border offset is added back exactly
+ * once, to each final `Placement.{x,y}`, when translating out to sheet-
+ * absolute coordinates. This keeps `borderGap` a pure coordinate-frame
+ * shift rather than a pervasive parameter change.
+ */
+function usableSheetConfig(sheet: SheetConfig): SheetConfig {
+  const borderGap = Math.max(0, sheet.borderGap);
+  return {
+    ...sheet,
+    width: Math.max(0, sheet.width - 2 * borderGap),
+    height: Math.max(0, sheet.height - 2 * borderGap),
+  };
+}
+
 export function nestBLF(parts: Part[], sheet: SheetConfig): NestResult {
   const requested = parts.reduce((sum, p) => sum + Math.max(0, p.quantity), 0);
   if (requested === 0) {
     return { sheets: [], requested: 0, placed: 0, failureReason: 'no_solution' };
   }
 
+  const borderGap = Math.max(0, sheet.borderGap);
+  const usableSheet = usableSheetConfig(sheet);
   const maxSheets = Math.max(1, sheet.sheetCount);
   const instances = expandInstances(parts);
   const sheetsState: SheetState[] = [];
 
   for (const instance of instances) {
-    const placedOnExisting = sheetsState.some((state) => tryPlaceOnSheet(state, instance, sheet));
+    const placedOnExisting = sheetsState.some((state) => tryPlaceOnSheet(state, instance, usableSheet));
     if (placedOnExisting) continue;
 
     if (sheetsState.length < maxSheets) {
@@ -419,19 +448,21 @@ export function nestBLF(parts: Part[], sheet: SheetConfig): NestResult {
       // Only count this sheet as "opened" if the instance actually fits on it —
       // an empty sheet from a too-big part shouldn't consume the sheet-count
       // budget or show up as a blank sheet in the result.
-      if (tryPlaceOnSheet(newSheet, instance, sheet)) {
+      if (tryPlaceOnSheet(newSheet, instance, usableSheet)) {
         sheetsState.push(newSheet);
       }
     }
     // else: sheet budget exhausted — instance stays unplaced, reflected in requested vs. placed
   }
 
-  const sheets: NestSheet[] = sheetsState.map((state) => ({ placements: state.placements }));
+  const sheets: NestSheet[] = sheetsState.map((state) => ({
+    placements: state.placements.map((p) => ({ ...p, x: p.x + borderGap, y: p.y + borderGap })),
+  }));
   const placed = sheets.reduce((sum, s) => sum + s.placements.length, 0);
 
   let failureReason: NestResult['failureReason'] = null;
   if (placed === 0) {
-    const anyPartFits = parts.some((p) => p.quantity > 0 && partFitsSheetInSomeRotation(p, sheet));
+    const anyPartFits = parts.some((p) => p.quantity > 0 && partFitsSheetInSomeRotation(p, usableSheet));
     failureReason = anyPartFits ? 'no_solution' : 'plate_too_small';
   }
 

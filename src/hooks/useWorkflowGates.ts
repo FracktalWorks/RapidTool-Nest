@@ -16,7 +16,7 @@ import { fitsSheetInSomeRotation, largestByMaxDimension } from '@/utils/sheetFit
 export function useWorkflowGates() {
   const parts = useNestStore((s) => s.parts);
   const nestResultAvailable = useNestStore((s) => s.result !== null && !s.result.failureReason);
-  const sheet = useSheetStore(useShallow((s) => ({ width: s.width, height: s.height })));
+  const sheet = useSheetStore(useShallow((s) => ({ width: s.width, height: s.height, borderGap: s.borderGap })));
 
   const partCount = parts.length;
   const requestedParts = useMemo(() => parts.filter((p) => p.quantity > 0), [parts]);
@@ -24,11 +24,14 @@ export function useWorkflowGates() {
 
   // Real bbox check (src/utils/sheetFit.ts) — same logic useNest's
   // belt-and-suspenders re-check uses, so the gate and the algorithm never
-  // disagree about what "too small" means.
+  // disagree about what "too small" means. Checked against the usable area
+  // (inside the border gap), matching what nestBLF itself places into.
   const sheetFitsLargestPart = useMemo(() => {
     const largest = largestByMaxDimension(requestedParts);
-    return largest ? fitsSheetInSomeRotation(largest.bbox, sheet.width, sheet.height) : true;
-  }, [requestedParts, sheet.width, sheet.height]);
+    const usableWidth = Math.max(0, sheet.width - 2 * sheet.borderGap);
+    const usableHeight = Math.max(0, sheet.height - 2 * sheet.borderGap);
+    return largest ? fitsSheetInSomeRotation(largest.bbox, usableWidth, usableHeight) : true;
+  }, [requestedParts, sheet.width, sheet.height, sheet.borderGap]);
 
   const gateInputs = { partCount, anyQuantityPositive, sheetFitsLargestPart, nestResultAvailable };
 

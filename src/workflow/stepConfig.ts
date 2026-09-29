@@ -29,8 +29,8 @@ export const STEP_CONFIG: Record<NestWorkflowStep, StepMeta> = {
   'sheet-setup': {
     label: 'Sheet Setup',
     shortLabel: 'Sheet',
-    description: 'Material sheet size, spacing, and sheet count',
-    helpText: 'The sheet must be at least as large as your biggest part. Spacing is the gap (kerf) left between placed parts.',
+    description: 'Material sheet size, gaps, and sheet count',
+    helpText: 'The sheet must be at least as large as your biggest part. Part gap is the kerf left between placed parts; sheet border gap is the margin reserved along all four sheet edges (clamping allowance, scrap edge material) — parts are never placed inside it.',
     skippable: false,
   },
   nest: {

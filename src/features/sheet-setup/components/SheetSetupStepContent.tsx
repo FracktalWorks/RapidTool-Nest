@@ -8,11 +8,12 @@ import { useShallow } from 'zustand/react/shallow';
 import { useSheetStore } from '@/stores/sheetStore';
 
 export function SheetSetupStepContent() {
-  const { width, height, spacing, sheetCount, updateSheet } = useSheetStore(
+  const { width, height, spacing, borderGap, sheetCount, updateSheet } = useSheetStore(
     useShallow((s) => ({
       width: s.width,
       height: s.height,
       spacing: s.spacing,
+      borderGap: s.borderGap,
       sheetCount: s.sheetCount,
       updateSheet: s.updateSheet,
     })),
@@ -35,12 +36,21 @@ export function SheetSetupStepContent() {
             onChange={(v) => updateSheet({ height: v })}
           />
         </div>
-        <NumberInput
-          label="Spacing"
-          unit="mm"
-          value={spacing}
-          onChange={(v) => updateSheet({ spacing: v })}
-        />
+        <div className="grid grid-cols-2 gap-2">
+          <NumberInput
+            label="Part gap"
+            unit="mm"
+            value={spacing}
+            onChange={(v) => updateSheet({ spacing: v })}
+          />
+          <NumberInput
+            label="Sheet border gap"
+            unit="mm"
+            value={borderGap}
+            min={0}
+            onChange={(v) => updateSheet({ borderGap: Math.max(0, v) })}
+          />
+        </div>
         <NumberInput
           label="Sheet count"
           value={sheetCount}

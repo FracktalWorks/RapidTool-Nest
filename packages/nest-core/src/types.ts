@@ -54,8 +54,17 @@ export interface Part {
 export interface SheetConfig {
   width: number;
   height: number;
-  /** Spacing / kerf between placed parts, in millimetres. */
+  /** Spacing / kerf between placed parts, in millimetres ("part gap" in the UI). */
   spacing: number;
+  /**
+   * Margin reserved on all four sides of the sheet, in millimetres — real
+   * shop stock is rarely cut flush to its outer edge (clamping allowance,
+   * warped/scrap edge material). `nestBLF` treats the inset rectangle
+   * `(width - 2*borderGap) x (height - 2*borderGap)` as the actual usable
+   * placement area; this is a real geometric constraint, not cosmetic —
+   * distinct from `spacing`, which only governs part-to-part clearance.
+   */
+  borderGap: number;
   sheetCount: number;
 }
 

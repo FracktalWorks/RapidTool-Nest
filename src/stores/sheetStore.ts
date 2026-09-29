@@ -9,7 +9,10 @@ import { immer } from 'zustand/middleware/immer';
 export interface SheetState {
   width: number;
   height: number;
+  /** Gap between placed parts (kerf), in millimetres — "part gap" in the UI. */
   spacing: number;
+  /** Margin reserved on all four sides of the sheet, in millimetres. See nest-core's `SheetConfig.borderGap`. */
+  borderGap: number;
   sheetCount: number;
 }
 
@@ -23,6 +26,7 @@ const DEFAULT_SHEET: SheetState = {
   width: 1219, // mm — a common 4x8ft sheet's shorter edge
   height: 2438,
   spacing: 3,
+  borderGap: 5, // mm — matches the default shown in competitor tooling's own sheet-setting screens
   sheetCount: 1,
 };
 

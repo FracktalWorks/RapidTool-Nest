@@ -18,8 +18,8 @@ import { runNestInWorker } from '../worker/runNestInWorker';
 
 type Status = 'idle' | 'running' | 'success' | 'error' | 'cancelled';
 
-function plateTooSmallMessage(largest: PartMeta, sheetWidth: number, sheetHeight: number): string {
-  return `Plate too small, need at least ${largest.bbox.width}×${largest.bbox.height} mm, current is ${sheetWidth}×${sheetHeight} mm.`;
+function plateTooSmallMessage(largest: PartMeta, usableWidth: number, usableHeight: number): string {
+  return `Plate too small, need at least ${largest.bbox.width}×${largest.bbox.height} mm of usable area (inside the sheet border gap), current usable area is ${usableWidth}×${usableHeight} mm.`;
 }
 
 export function useNest() {
@@ -32,6 +32,7 @@ export function useNest() {
       width: s.width,
       height: s.height,
       spacing: s.spacing,
+      borderGap: s.borderGap,
       sheetCount: s.sheetCount,
     })),
   );
@@ -54,11 +55,15 @@ export function useNest() {
 
     // Belt-and-suspenders re-check of the step-3 gate (src/features/CLAUDE.md
     // compute-hook pattern, item 3), sharing the exact bbox check the gate
-    // itself uses (src/utils/sheetFit.ts) so the two can't disagree.
+    // itself uses (src/utils/sheetFit.ts) so the two can't disagree. Checked
+    // against the *usable* area (inside the border gap), matching what
+    // nestBLF itself actually places into.
     const largest = largestByMaxDimension(requestedParts)!;
-    if (!fitsSheetInSomeRotation(largest.bbox, sheet.width, sheet.height)) {
+    const usableWidth = Math.max(0, sheet.width - 2 * sheet.borderGap);
+    const usableHeight = Math.max(0, sheet.height - 2 * sheet.borderGap);
+    if (!fitsSheetInSomeRotation(largest.bbox, usableWidth, usableHeight)) {
       setStatus('error');
-      setError(plateTooSmallMessage(largest, sheet.width, sheet.height));
+      setError(plateTooSmallMessage(largest, usableWidth, usableHeight));
       return;
     }
 
@@ -77,7 +82,7 @@ export function useNest() {
 
       if (result.failureReason === 'plate_too_small') {
         setStatus('error');
-        setError(plateTooSmallMessage(largest, sheet.width, sheet.height));
+        setError(plateTooSmallMessage(largest, usableWidth, usableHeight));
         return;
       }
       if (result.failureReason === 'no_solution') {
