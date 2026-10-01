@@ -13,6 +13,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Maximize } from 'lucide-react';
+import { useWorkflowStore, selectActiveStep } from '@rapidtool/cad-ui';
 import { boundingBoxMin, centroid, rotateAbout, translate } from '@rapidtool/nest-core';
 import type { Placement, Point, Polygon } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
@@ -101,6 +102,7 @@ function buildPreviewPlacements(parts: PartMeta[], sheetWidth: number, spacing: 
 }
 
 export function Viewport2D() {
+  const activeStep = useWorkflowStore(selectActiveStep);
   const parts = useNestStore((s) => s.parts);
   const result = useNestStore((s) => s.result);
   const sheet = useSheetStore(useShallow((s) => ({ width: s.width, height: s.height, spacing: s.spacing, borderGap: s.borderGap })));
@@ -156,6 +158,30 @@ export function Viewport2D() {
         : [],
     [result, parts, placedCountByPartId],
   );
+
+  // Import and Quantities have no sheet-relevant decision made yet (no
+  // dimensions chosen, nothing nested) — showing a sheet-shaped canvas here
+  // is premature context the user hasn't engaged with, and this app already
+  // has a correct file/part preview surface for these steps (the imported-
+  // parts list in the context panel). A second, sheet-canvas-shaped preview
+  // alongside it is redundant at best and misleading at worst (it implies
+  // sheet/nest context before Sheet Setup has even run). The sheet canvas
+  // starts being genuinely relevant from Sheet Setup onward.
+  const showSheetCanvas = activeStep !== 'import' && activeStep !== 'quantities';
+  if (!showSheetCanvas) {
+    return (
+      <div className="w-full h-full flex flex-col bg-secondary/30">
+        <div className="px-4 py-2 border-b border-border bg-card/60 text-xs text-muted-foreground">
+          {parts.length} part{parts.length === 1 ? '' : 's'} imported
+        </div>
+        <div className="flex-1 min-h-0 flex items-center justify-center p-6">
+          <p className="text-sm text-muted-foreground text-center max-w-xs">
+            Sheet preview appears from Sheet Setup onward — see the imported parts list on the left.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="w-full h-full flex flex-col bg-secondary/30">
