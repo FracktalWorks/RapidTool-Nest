@@ -28,6 +28,8 @@ interface NestActions {
   removePart: (id: string) => void;
   setQuantity: (id: string, quantity: number) => void;
   setRotationAllowed: (id: string, rotationAllowed: number[] | 'free') => void;
+  setAllQuantities: (quantity: number) => void;
+  setAllRotationAllowed: (rotationAllowed: number[] | 'free') => void;
   setResult: (result: NestResult | null) => void;
   /**
    * Bulk-replace all part metadata — for undo/redo and project-file load
@@ -81,6 +83,23 @@ export const useNestStore = create<NestState & NestActions>()(
           set((state) => {
             const part = state.parts.find((p) => p.id === id);
             if (part) part.rotationAllowed = rotationAllowed;
+            state.result = null;
+          }),
+
+        setAllQuantities: (quantity) =>
+          set((state) => {
+            const q = Math.max(0, Math.round(quantity));
+            for (const part of state.parts) {
+              part.quantity = q;
+            }
+            state.result = null;
+          }),
+
+        setAllRotationAllowed: (rotationAllowed) =>
+          set((state) => {
+            for (const part of state.parts) {
+              part.rotationAllowed = rotationAllowed;
+            }
             state.result = null;
           }),
 

@@ -1,0 +1,343 @@
+/**
+ * CutTicketModal — printable Shop Floor Cut Ticket / Job Traveller (Phase B.5).
+ * Formats a clean, high-density production document for CNC laser / plasma / waterjet
+ * operators with sheet layout diagram, part manifest table, yield metrics, and QC signoff.
+ */
+import { useMemo, useState } from 'react';
+import { Printer, X, FileText, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { Button } from '@rapidtool/cad-ui';
+import { centroid, rotateAbout, translate } from '@rapidtool/nest-core';
+import type { Placement, Polygon } from '@rapidtool/nest-core';
+import { useNestStore } from '@/stores/nestStore';
+import { useSheetStore } from '@/stores/sheetStore';
+import { geometryCache } from '@/stores/geometryCache';
+import { holesCache } from '@/stores/holesCache';
+import { bendLinesCache } from '@/stores/bendLinesCache';
+import { calculateSheetMetrics } from '@/utils/nestMetrics';
+
+interface CutTicketModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+}
+
+function ringToPathD(ring: Polygon): string {
+  if (ring.length === 0) return '';
+  const [first, ...rest] = ring;
+  return `M ${first.x},${first.y} ${rest.map((p) => `L ${p.x},${p.y}`).join(' ')} Z`;
+}
+
+function placementToPathD(outline: Polygon, holes: Polygon[], placement: Placement): string {
+  const pivot = centroid(outline);
+  const placedOutline = translate(rotateAbout(outline, placement.rotationDeg, pivot), placement.x, placement.y);
+  const placedHoles = holes.map((h) => translate(rotateAbout(h, placement.rotationDeg, pivot), placement.x, placement.y));
+  return [ringToPathD(placedOutline), ...placedHoles.map(ringToPathD)].join(' ');
+}
+
+export function CutTicketModal({ isOpen, onClose }: CutTicketModalProps) {
+  const result = useNestStore((s) => s.result);
+  const parts = useNestStore((s) => s.parts);
+  const sheetWidth = useSheetStore((s) => s.width);
+  const sheetHeight = useSheetStore((s) => s.height);
+  const sheetSpacing = useSheetStore((s) => s.spacing);
+  const sheetBorderGap = useSheetStore((s) => s.borderGap);
+  const sheetCount = useSheetStore((s) => s.sheetCount);
+  const [activeSheetIndex, setActiveSheetIndex] = useState(0);
+
+  const fullParts = useMemo(() => {
+    return parts.map((p) => ({
+      ...p,
+      outline: geometryCache.get(p.id) ?? [],
+      holes: holesCache.get(p.id) ?? [],
+      bendLines: bendLinesCache.get(p.id) ?? [],
+    }));
+  }, [parts]);
+
+  const currentSheet = result?.sheets[activeSheetIndex];
+  const sheetMetrics = useMemo(() => {
+    if (!currentSheet) return null;
+    return calculateSheetMetrics(currentSheet, activeSheetIndex, {
+      width: sheetWidth,
+      height: sheetHeight,
+      spacing: sheetSpacing,
+      borderGap: sheetBorderGap,
+      sheetCount,
+    });
+  }, [currentSheet, activeSheetIndex, sheetWidth, sheetHeight, sheetSpacing, sheetBorderGap, sheetCount]);
+
+  // Placed count per part on current sheet & across all sheets
+  const partStats = useMemo(() => {
+    if (!result) return new Map<string, { placedCurrent: number; placedTotal: number }>();
+    const stats = new Map<string, { placedCurrent: number; placedTotal: number }>();
+
+    for (const p of parts) {
+      stats.set(p.id, { placedCurrent: 0, placedTotal: 0 });
+    }
+
+    result.sheets.forEach((sh, sIdx) => {
+      for (const pl of sh.placements) {
+        const item = stats.get(pl.partId);
+        if (item) {
+          item.placedTotal += 1;
+          if (sIdx === activeSheetIndex) {
+            item.placedCurrent += 1;
+          }
+        }
+      }
+    });
+
+    return stats;
+  }, [result, parts, activeSheetIndex]);
+
+  if (!isOpen || !result) return null;
+
+  const handlePrint = () => {
+    window.print();
+  };
+
+  const currentDate = new Date().toLocaleDateString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm print:p-0 print:bg-white print:static">
+      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col rounded-lg border border-border bg-card shadow-2xl print:max-h-none print:w-full print:border-none print:shadow-none">
+        {/* Modal Controls Bar (Hidden in Print) */}
+        <div className="flex items-center justify-between border-b border-border px-4 py-3 bg-secondary/30 print:hidden">
+          <div className="flex items-center gap-2">
+            <FileText className="h-4 w-4 text-primary" />
+            <span className="font-semibold text-sm">Shop Cut Ticket & Traveller</span>
+            {result.sheets.length > 1 && (
+              <div className="flex items-center gap-1 ml-4 bg-background border border-border rounded px-1.5 py-0.5 text-xs">
+                <span className="text-muted-foreground mr-1">Sheet:</span>
+                {result.sheets.map((_, i) => (
+                  <button
+                    key={i}
+                    type="button"
+                    onClick={() => setActiveSheetIndex(i)}
+                    className={`px-1.5 py-0.5 rounded text-xs font-mono font-medium ${
+                      activeSheetIndex === i ? 'bg-primary text-primary-foreground' : 'hover:bg-secondary'
+                    }`}
+                  >
+                    #{i + 1}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <Button size="sm" onClick={handlePrint} className="flex items-center gap-1.5 h-8 text-xs">
+              <Printer className="h-3.5 w-3.5" />
+              <span>Print / Save PDF</span>
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={onClose}
+              className="h-8 w-8 text-muted-foreground hover:text-foreground"
+            >
+              <X className="h-4 w-4" />
+            </Button>
+          </div>
+        </div>
+
+        {/* Printable Ticket Content */}
+        <div id="cut-ticket-print-area" className="overflow-y-auto p-6 space-y-6 bg-card print:p-8 print:bg-white print:text-black">
+          {/* Header */}
+          <div className="flex items-start justify-between border-b border-border/80 pb-4">
+            <div>
+              <div className="flex items-center gap-2">
+                <h1 className="text-xl font-bold tracking-tight text-foreground print:text-black">
+                  RAPIDTOOL NEST
+                </h1>
+                <span className="rounded bg-primary/10 border border-primary/20 px-2 py-0.5 text-[11px] font-semibold text-primary print:border-black print:text-black">
+                  JOB TRAVELLER
+                </span>
+              </div>
+              <p className="text-xs text-muted-foreground print:text-gray-600 mt-1">
+                CNC Cutting & Fabrication Run Ticket · Generated {currentDate}
+              </p>
+            </div>
+            <div className="text-right text-xs font-mono space-y-0.5 text-muted-foreground print:text-gray-700">
+              <div>Job Sheet: <strong className="text-foreground print:text-black">{activeSheetIndex + 1} of {result.sheets.length}</strong></div>
+              <div>Placed: <strong className="text-foreground print:text-black">{result.placed} / {result.requested} parts</strong></div>
+            </div>
+          </div>
+
+          {/* Job Specifications Grid */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs bg-secondary/20 p-3 rounded-md border border-border/60 print:bg-gray-50 print:border-gray-300">
+            <div>
+              <span className="text-muted-foreground print:text-gray-500 block text-[10px] uppercase font-mono">Stock Dimensions</span>
+              <span className="font-semibold font-mono text-sm">{sheetWidth} × {sheetHeight} mm</span>
+            </div>
+            <div>
+              <span className="text-muted-foreground print:text-gray-500 block text-[10px] uppercase font-mono">Border Clearance</span>
+              <span className="font-semibold font-mono text-sm">{sheetBorderGap} mm margin</span>
+            </div>
+            <div>
+              <span className="text-muted-foreground print:text-gray-500 block text-[10px] uppercase font-mono">Part Kerf / Gap</span>
+              <span className="font-semibold font-mono text-sm">{sheetSpacing} mm</span>
+            </div>
+            <div>
+              <span className="text-muted-foreground print:text-gray-500 block text-[10px] uppercase font-mono">Yield (Material)</span>
+              <span className="font-bold text-primary print:text-black font-mono text-sm">
+                {sheetMetrics ? `${sheetMetrics.grossYieldPct.toFixed(1)}%` : '—'}
+              </span>
+            </div>
+          </div>
+
+          {/* Vector Sheet Layout Drawing */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold uppercase font-mono tracking-wider text-muted-foreground print:text-gray-600 text-[11px]">
+                Sheet Layout Preview (Sheet #{activeSheetIndex + 1})
+              </span>
+              <span className="text-muted-foreground print:text-gray-500 font-mono text-[11px]">
+                {currentSheet?.placements.length ?? 0} placements
+              </span>
+            </div>
+            <div className="w-full rounded border border-border/80 bg-background/50 p-2 flex items-center justify-center print:border-gray-400 print:bg-white">
+              <svg
+                viewBox={`0 0 ${sheetWidth} ${sheetHeight}`}
+                className="w-full max-h-64 h-auto aspect-video object-contain"
+                style={{ aspectRatio: `${sheetWidth} / ${sheetHeight}` }}
+              >
+                {/* Sheet Boundary */}
+                <rect
+                  x={0}
+                  y={0}
+                  width={sheetWidth}
+                  height={sheetHeight}
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="0.5"
+                  className="text-muted-foreground/40 print:text-gray-300"
+                />
+                {/* Border Margin */}
+                {sheetBorderGap > 0 && (
+                  <rect
+                    x={sheetBorderGap}
+                    y={sheetBorderGap}
+                    width={sheetWidth - 2 * sheetBorderGap}
+                    height={sheetHeight - 2 * sheetBorderGap}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="0.3"
+                    strokeDasharray="4 4"
+                    className="text-muted-foreground/30 print:text-gray-200"
+                  />
+                )}
+                {/* Placements */}
+                {currentSheet?.placements.map((placement, i) => {
+                  const part = fullParts.find((p) => p.id === placement.partId);
+                  if (!part) return null;
+                  return (
+                    <g key={i}>
+                      <path
+                        d={placementToPathD(part.outline, part.holes, placement)}
+                        fill="currentColor"
+                        stroke="currentColor"
+                        strokeWidth="0.5"
+                        fillRule="evenodd"
+                        className="text-primary/20 hover:text-primary/40 stroke-primary print:text-gray-100 print:stroke-black"
+                      />
+                    </g>
+                  );
+                })}
+              </svg>
+            </div>
+          </div>
+
+          {/* Part Manifest Table */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold uppercase font-mono tracking-wider text-muted-foreground print:text-gray-600 text-[11px]">
+                Part Production Manifest
+              </span>
+              <span className="text-muted-foreground print:text-gray-500 font-mono text-[11px]">
+                {parts.length} unique items
+              </span>
+            </div>
+            <div className="overflow-x-auto rounded border border-border print:border-gray-300">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-border bg-secondary/30 text-[10px] uppercase font-mono text-muted-foreground print:bg-gray-100 print:text-gray-700">
+                    <th className="py-2 px-3">Item #</th>
+                    <th className="py-2 px-3">Part Name</th>
+                    <th className="py-2 px-3">Dimensions</th>
+                    <th className="py-2 px-3 text-center">Req Qty</th>
+                    <th className="py-2 px-3 text-center">This Sheet</th>
+                    <th className="py-2 px-3 text-center">Total Placed</th>
+                    <th className="py-2 px-3 text-center">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/60 font-mono text-[11px] print:divide-gray-200">
+                  {fullParts.map((part, idx) => {
+                    const st = partStats.get(part.id) ?? { placedCurrent: 0, placedTotal: 0 };
+                    const isFullyPlaced = st.placedTotal >= part.quantity;
+
+                    return (
+                      <tr key={part.id} className="hover:bg-secondary/10">
+                        <td className="py-1.5 px-3 font-semibold text-muted-foreground">P-{idx + 1}</td>
+                        <td className="py-1.5 px-3 truncate max-w-[200px]" title={part.sourceFileName}>
+                          {part.sourceFileName}
+                        </td>
+                        <td className="py-1.5 px-3 text-muted-foreground">
+                          {part.bbox.width.toFixed(1)} × {part.bbox.height.toFixed(1)} mm
+                        </td>
+                        <td className="py-1.5 px-3 text-center font-bold">{part.quantity}</td>
+                        <td className="py-1.5 px-3 text-center font-bold text-primary print:text-black">
+                          {st.placedCurrent}
+                        </td>
+                        <td className="py-1.5 px-3 text-center font-bold">{st.placedTotal}</td>
+                        <td className="py-1.5 px-3 text-center">
+                          {isFullyPlaced ? (
+                            <span className="inline-flex items-center gap-1 text-[10px] text-emerald-600 print:text-black">
+                              <CheckCircle2 className="w-3 h-3" /> Complete
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-[10px] text-amber-600 print:text-gray-700">
+                              <AlertTriangle className="w-3 h-3" /> Short ({part.quantity - st.placedTotal})
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Machine Operator Sign-Off Section */}
+          <div className="grid grid-cols-3 gap-4 pt-4 border-t border-border/80 text-xs">
+            <div className="border border-border/70 rounded p-2.5 print:border-gray-300">
+              <span className="text-[10px] uppercase font-mono text-muted-foreground print:text-gray-500 block mb-3">
+                Operator Sign-off
+              </span>
+              <div className="border-b border-border/60 h-6 print:border-gray-400"></div>
+              <span className="text-[10px] text-muted-foreground mt-1 block">Name & Badge #</span>
+            </div>
+            <div className="border border-border/70 rounded p-2.5 print:border-gray-300">
+              <span className="text-[10px] uppercase font-mono text-muted-foreground print:text-gray-500 block mb-3">
+                Machine / Controller ID
+              </span>
+              <div className="border-b border-border/60 h-6 print:border-gray-400"></div>
+              <span className="text-[10px] text-muted-foreground mt-1 block">Assigned Cutter ID</span>
+            </div>
+            <div className="border border-border/70 rounded p-2.5 print:border-gray-300">
+              <span className="text-[10px] uppercase font-mono text-muted-foreground print:text-gray-500 block mb-3">
+                QC Verification
+              </span>
+              <div className="border-b border-border/60 h-6 print:border-gray-400"></div>
+              <span className="text-[10px] text-muted-foreground mt-1 block">Inspector Stamp / Date</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

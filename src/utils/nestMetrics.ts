@@ -1,0 +1,132 @@
+/**
+ * Yield & Nesting Performance Metrics Calculation
+ *
+ * Computes exact sheet material utilization (gross yield %, usable yield %,
+ * scrap area), total parts area, and linear cut length (meters) for individual
+ * sheets and the complete nesting job.
+ */
+import { area, perimeterLength } from '@rapidtool/nest-core';
+import type { NestResult, NestSheet, Polygon, SheetConfig } from '@rapidtool/nest-core';
+import type { PartMeta } from '@/stores/nestStore';
+import { geometryCache } from '@/stores/geometryCache';
+import { holesCache } from '@/stores/holesCache';
+
+export interface SheetYieldMetrics {
+  sheetIndex: number;
+  totalPlacements: number;
+  netPlacedAreaMM2: number;
+  grossSheetAreaMM2: number;
+  usableSheetAreaMM2: number;
+  grossYieldPct: number;
+  usableYieldPct: number;
+  scrapAreaMM2: number;
+  totalCutLengthM: number;
+}
+
+export interface JobYieldMetrics {
+  sheets: SheetYieldMetrics[];
+  totalSheets: number;
+  totalPlacedInstances: number;
+  totalRequestedInstances: number;
+  allPlaced: boolean;
+  totalNetPlacedAreaMM2: number;
+  totalGrossAreaMM2: number;
+  totalUsableAreaMM2: number;
+  overallGrossYieldPct: number;
+  overallUsableYieldPct: number;
+  totalCutLengthM: number;
+}
+
+/** Computes true net cutting area (outline area minus any interior cutouts) and total perimeter. */
+export function calculatePartMetrics(outline: Polygon, holes?: Polygon[]): { netAreaMM2: number; perimeterMM: number } {
+  if (!outline || outline.length === 0) return { netAreaMM2: 0, perimeterMM: 0 };
+
+  const outlineArea = Math.abs(area(outline));
+  const holesArea = (holes ?? []).reduce((sum, h) => sum + Math.abs(area(h)), 0);
+  const netAreaMM2 = Math.max(0, outlineArea - holesArea);
+
+  const outlinePerimeter = perimeterLength(outline);
+  const holesPerimeter = (holes ?? []).reduce((sum, h) => sum + perimeterLength(h), 0);
+  const perimeterMM = outlinePerimeter + holesPerimeter;
+
+  return { netAreaMM2, perimeterMM };
+}
+
+/** Calculates yield metrics for one specific sheet layout. */
+export function calculateSheetMetrics(
+  sheet: NestSheet,
+  sheetIndex: number,
+  sheetConfig: SheetConfig,
+): SheetYieldMetrics {
+  const grossSheetAreaMM2 = sheetConfig.width * sheetConfig.height;
+  const usableWidth = Math.max(0, sheetConfig.width - 2 * sheetConfig.borderGap);
+  const usableHeight = Math.max(0, sheetConfig.height - 2 * sheetConfig.borderGap);
+  const usableSheetAreaMM2 = usableWidth * usableHeight;
+
+  let netPlacedAreaMM2 = 0;
+  let totalPerimeterMM = 0;
+
+  for (const placement of sheet.placements) {
+    const outline = geometryCache.get(placement.partId);
+    if (!outline) continue;
+    const holes = holesCache.get(placement.partId);
+    const { netAreaMM2, perimeterMM } = calculatePartMetrics(outline, holes);
+    netPlacedAreaMM2 += netAreaMM2;
+    totalPerimeterMM += perimeterMM;
+  }
+
+  const grossYieldPct = grossSheetAreaMM2 > 0 ? (netPlacedAreaMM2 / grossSheetAreaMM2) * 100 : 0;
+  const usableYieldPct = usableSheetAreaMM2 > 0 ? (netPlacedAreaMM2 / usableSheetAreaMM2) * 100 : 0;
+  const scrapAreaMM2 = Math.max(0, grossSheetAreaMM2 - netPlacedAreaMM2);
+
+  return {
+    sheetIndex,
+    totalPlacements: sheet.placements.length,
+    netPlacedAreaMM2,
+    grossSheetAreaMM2,
+    usableSheetAreaMM2,
+    grossYieldPct,
+    usableYieldPct,
+    scrapAreaMM2,
+    totalCutLengthM: totalPerimeterMM / 1000,
+  };
+}
+
+/** Computes overall job yield and efficiency metrics across all sheets. */
+export function calculateJobMetrics(
+  result: NestResult | null,
+  sheetConfig: SheetConfig,
+  _parts?: PartMeta[],
+): JobYieldMetrics | null {
+  if (!result || result.sheets.length === 0) return null;
+
+  const sheetMetrics = result.sheets.map((sheet, index) =>
+    calculateSheetMetrics(sheet, index, sheetConfig),
+  );
+
+  const totalPlacedInstances = result.placed;
+  const totalRequestedInstances = result.requested;
+  const allPlaced = totalPlacedInstances === totalRequestedInstances;
+
+  const totalNetPlacedAreaMM2 = sheetMetrics.reduce((sum, s) => sum + s.netPlacedAreaMM2, 0);
+  const totalGrossAreaMM2 = sheetMetrics.reduce((sum, s) => sum + s.grossSheetAreaMM2, 0);
+  const totalUsableAreaMM2 = sheetMetrics.reduce((sum, s) => sum + s.usableSheetAreaMM2, 0);
+  const totalCutLengthM = sheetMetrics.reduce((sum, s) => sum + s.totalCutLengthM, 0);
+
+  const overallGrossYieldPct = totalGrossAreaMM2 > 0 ? (totalNetPlacedAreaMM2 / totalGrossAreaMM2) * 100 : 0;
+  const overallUsableYieldPct = totalUsableAreaMM2 > 0 ? (totalNetPlacedAreaMM2 / totalUsableAreaMM2) * 100 : 0;
+
+  return {
+    sheets: sheetMetrics,
+    totalSheets: result.sheets.length,
+    totalPlacedInstances,
+    totalRequestedInstances,
+    allPlaced,
+    totalNetPlacedAreaMM2,
+    totalGrossAreaMM2,
+    totalUsableAreaMM2,
+    overallGrossYieldPct,
+    overallUsableYieldPct,
+    totalCutLengthM,
+  };
+}

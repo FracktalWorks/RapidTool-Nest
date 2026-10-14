@@ -2,7 +2,7 @@
 
 Browser-based sheet-nesting app: import flat DXF parts → set quantities → configure a material sheet → auto-nest → export cut-ready DXF/ZIP for laser, plasma, router, or plotter. Same problem [nest2d](https://github.com/VovaStelmashchuk/nest2d) solves, built from scratch in RapidTool's own design system.
 
-**Status: Phase 0 done, Phase 1 not started.** The app scaffolds, builds, and runs — 6-step shell, stores, gates all wired — but every actual feature (DXF parsing, the nesting algorithm, DXF export) is a stub that throws "not implemented yet." See [PROGRESS.md](PROGRESS.md) before assuming any given step actually works.
+**Status: Phase 1 complete, Phase 2 in active progress.** All six workflow steps are fully functional end-to-end (DXF import, quantities & rotation, sheet setup with presets, Web Worker BLF nesting, interactive 2D viewport with yield metrics & part inspection, cut-ready DXF & SVG export, and printable Shop Cut Tickets). See [PROGRESS.md](PROGRESS.md) for full status.
 
 Three-layer monorepo, same shape as Fixture/SoftJaws/ShadowBox, plus one new package specific to this product:
 

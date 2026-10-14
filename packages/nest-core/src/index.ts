@@ -8,4 +8,5 @@ export * from './types';
 export * from './geometry/polygon';
 export * from './dxf/parser';
 export * from './dxf/writer';
+export * from './export/svgWriter';
 export * from './algorithms/nestBLF';

@@ -1,25 +1,60 @@
 /**
  * Step 1 — Import Parts. DXF upload -> @rapidtool/nest-core's parseDXF ->
  * geometryCache + nestStore (Invariant 2, root CLAUDE.md).
+ * Phase B.4: Supports DXF layer inspection, per-layer role overrides, and live re-parse.
  */
 import { useCallback, useRef, useState } from 'react';
-import { Upload, X } from 'lucide-react';
+import { Upload, X, Trash2 } from 'lucide-react';
 import { Button, Card } from '@rapidtool/cad-ui';
-import { parseDXF } from '@rapidtool/nest-core';
+import { parseDXF, inspectDXFLayers } from '@rapidtool/nest-core';
+import type { DxfLayerInfo, LayerRoleOverride } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
 import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
 import { bendLinesCache } from '@/stores/bendLinesCache';
+import { dxfFileCache, useLayerOverridesStore } from '@/stores/dxfFileCache';
 import { PartThumbnail } from '@/components/PartThumbnail';
+import { LayerMappingCard } from './LayerMappingCard';
 
 /** docs/PRD.md §10 — starting bar borrowed from nest2d, revisit once real usage data exists. */
 const MAX_FILES = 20;
 const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024;
 
+function extractUniqueLayers(filesMap: Map<string, string>): DxfLayerInfo[] {
+  const mergedMap = new Map<string, { count: number; detectedRole: LayerRoleOverride }>();
+  for (const contents of filesMap.values()) {
+    const layers = inspectDXFLayers(contents);
+    for (const l of layers) {
+      const existing = mergedMap.get(l.name);
+      if (existing) {
+        existing.count += l.entityCount;
+        if (existing.detectedRole === 'auto' && l.detectedRole !== 'auto') {
+          existing.detectedRole = l.detectedRole;
+        }
+      } else {
+        mergedMap.set(l.name, { count: l.entityCount, detectedRole: l.detectedRole });
+      }
+    }
+  }
+  return Array.from(mergedMap.entries())
+    .map(([name, data]) => ({
+      name,
+      entityCount: data.count,
+      detectedRole: data.detectedRole,
+    }))
+    .sort((a, b) => b.entityCount - a.entityCount);
+}
+
 export function ImportStepContent() {
   const parts = useNestStore((s) => s.parts);
   const addPart = useNestStore((s) => s.addPart);
   const removePart = useNestStore((s) => s.removePart);
+  const resetStore = useNestStore((s) => s.reset);
+
+  const overrides = useLayerOverridesStore((s) => s.overrides);
+  const setDetectedLayers = useLayerOverridesStore((s) => s.setDetectedLayers);
+  const resetOverrides = useLayerOverridesStore((s) => s.resetOverrides);
+
   const [errors, setErrors] = useState<string[]>([]);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [isImporting, setIsImporting] = useState(false);
@@ -47,7 +82,9 @@ export function ImportStepContent() {
         }
         try {
           const contents = await file.text();
-          const { parts: extractedParts, warnings: fileWarnings } = parseDXF(contents, file.name);
+          dxfFileCache.set(file.name, contents);
+
+          const { parts: extractedParts, warnings: fileWarnings } = parseDXF(contents, file.name, overrides);
           for (const part of extractedParts) {
             addPart(
               {
@@ -63,9 +100,6 @@ export function ImportStepContent() {
             );
           }
           if (extractedParts.length === 0 && fileWarnings.length > 0) {
-            // Nothing usable came out of this file — every warning here
-            // explains why, so surface them as the file's error instead of
-            // a generic "failed" message with no detail.
             newErrors.push(...fileWarnings.map((w) => `${file.name}: ${w}`));
           } else {
             newWarnings.push(...fileWarnings.map((w) => `${file.name}: ${w}`));
@@ -75,19 +109,90 @@ export function ImportStepContent() {
         }
       }
 
+      setDetectedLayers(extractUniqueLayers(dxfFileCache));
       setErrors(newErrors);
       setWarnings(newWarnings);
       setIsImporting(false);
       if (inputRef.current) inputRef.current.value = '';
     },
-    [addPart],
+    [addPart, overrides, setDetectedLayers],
   );
+
+  const reparseAllFiles = useCallback(() => {
+    if (dxfFileCache.size === 0) return;
+    setIsImporting(true);
+    const newErrors: string[] = [];
+    const newWarnings: string[] = [];
+
+    // Snapshot existing quantities/rotations by sourceFileName
+    const currentSettings = new Map<string, { quantity: number; rotationAllowed: number[] | 'free' }>();
+    for (const p of parts) {
+      currentSettings.set(p.sourceFileName, { quantity: p.quantity, rotationAllowed: p.rotationAllowed });
+    }
+
+    resetStore();
+
+    for (const [fileName, contents] of dxfFileCache.entries()) {
+      try {
+        const { parts: extractedParts, warnings: fileWarnings } = parseDXF(contents, fileName, overrides);
+        const savedConfig = currentSettings.get(fileName);
+
+        for (const part of extractedParts) {
+          addPart(
+            {
+              id: part.id,
+              sourceFileName: part.sourceFileName,
+              bbox: part.bbox,
+              quantity: savedConfig?.quantity ?? part.quantity,
+              rotationAllowed: savedConfig?.rotationAllowed ?? part.rotationAllowed,
+            },
+            part.outline,
+            part.holes,
+            part.bendLines,
+          );
+        }
+
+        if (extractedParts.length === 0 && fileWarnings.length > 0) {
+          newErrors.push(...fileWarnings.map((w) => `${fileName}: ${w}`));
+        } else {
+          newWarnings.push(...fileWarnings.map((w) => `${fileName}: ${w}`));
+        }
+      } catch (err) {
+        newErrors.push(err instanceof Error ? err.message : String(err));
+      }
+    }
+
+    setDetectedLayers(extractUniqueLayers(dxfFileCache));
+    setErrors(newErrors);
+    setWarnings(newWarnings);
+    setIsImporting(false);
+  }, [parts, resetStore, addPart, overrides, setDetectedLayers]);
+
+  const handleRemovePart = (id: string, fileName: string) => {
+    removePart(id);
+    const remainingPartsForFile = parts.filter((p) => p.id !== id && p.sourceFileName === fileName);
+    if (remainingPartsForFile.length === 0) {
+      dxfFileCache.delete(fileName);
+      setDetectedLayers(extractUniqueLayers(dxfFileCache));
+    }
+  };
+
+  const handleClearAll = () => {
+    resetStore();
+    dxfFileCache.clear();
+    resetOverrides();
+    setErrors([]);
+    setWarnings([]);
+  };
 
   return (
     <div className="p-4 space-y-3">
-      <label className="flex flex-col items-center gap-2 border-2 border-dashed border-border rounded-lg p-8 text-center text-sm text-muted-foreground cursor-pointer hover:border-primary/40 hover:bg-primary/5 transition-colors">
+      <label className="flex flex-col items-center gap-2 border-2 border-dashed border-border rounded-lg p-6 text-center text-sm text-muted-foreground cursor-pointer hover:border-primary/40 hover:bg-primary/5 transition-colors">
         <Upload className="w-6 h-6 text-muted-foreground" />
-        {isImporting ? 'Importing…' : 'Click to upload DXF file(s)'}
+        <span className="font-medium text-foreground text-xs">
+          {isImporting ? 'Importing…' : 'Click or drop DXF file(s)'}
+        </span>
+        <span className="text-[11px] text-muted-foreground">Auto-extracts profiles, holes, and bend lines</span>
         <input
           ref={inputRef}
           type="file"
@@ -98,6 +203,9 @@ export function ImportStepContent() {
           onChange={(e) => handleFiles(e.target.files)}
         />
       </label>
+
+      {/* Layer Classification Card */}
+      <LayerMappingCard onReparse={reparseAllFiles} isReparsing={isImporting} />
 
       {errors.length > 0 && (
         <ul className="space-y-1">
@@ -119,10 +227,24 @@ export function ImportStepContent() {
         </ul>
       )}
 
-      <p className="text-xs text-muted-foreground">{parts.length} part(s) imported.</p>
+      <div className="flex items-center justify-between text-xs text-muted-foreground pt-1">
+        <span>{parts.length} part(s) imported</span>
+        {parts.length > 0 && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={handleClearAll}
+            className="h-6 px-1.5 text-[11px] text-destructive hover:bg-destructive/10"
+          >
+            <Trash2 className="w-3 h-3 mr-1" />
+            Clear all
+          </Button>
+        )}
+      </div>
 
       {parts.length > 0 && (
-        <div className="space-y-1.5">
+        <div className="space-y-1.5 max-h-64 overflow-y-auto pr-0.5">
           {parts.map((part) => (
             <Card key={part.id} className="flex items-center gap-2 text-xs px-2 py-1.5">
               <PartThumbnail
@@ -132,10 +254,10 @@ export function ImportStepContent() {
                 size={28}
                 className="shrink-0"
               />
-              <span className="truncate flex-1" title={part.sourceFileName}>
+              <span className="truncate flex-1 font-mono text-[11px]" title={part.sourceFileName}>
                 {part.sourceFileName}
               </span>
-              <span className="text-muted-foreground shrink-0 tabular-nums">
+              <span className="text-muted-foreground shrink-0 tabular-nums text-[10px]">
                 {part.bbox.width.toFixed(1)} × {part.bbox.height.toFixed(1)} mm
               </span>
               <Button
@@ -144,7 +266,7 @@ export function ImportStepContent() {
                 size="icon"
                 aria-label={`Remove ${part.sourceFileName}`}
                 className="shrink-0 h-6 w-6 text-muted-foreground hover:text-destructive"
-                onClick={() => removePart(part.id)}
+                onClick={() => handleRemovePart(part.id, part.sourceFileName)}
               >
                 <X className="w-3.5 h-3.5" />
               </Button>

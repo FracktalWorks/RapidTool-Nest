@@ -95,7 +95,16 @@ function isBendLineLayer(layer: DxfLayer | undefined): boolean {
   return BEND_LAYER_KEYWORDS.some((kw) => name.includes(kw)) || BEND_LINETYPE_KEYWORDS.some((kw) => lineType.includes(kw));
 }
 
-type LayerRole = 'outer' | 'interior' | 'unknown';
+export type LayerRole = 'outer' | 'interior' | 'unknown';
+
+export type LayerRoleOverride = 'auto' | 'outer' | 'interior' | 'bend' | 'mark' | 'ignore';
+export type LayerOverrides = Record<string, LayerRoleOverride>;
+
+export interface DxfLayerInfo {
+  name: string;
+  entityCount: number;
+  detectedRole: LayerRoleOverride;
+}
 
 /**
  * Case-insensitive substrings of a layer name marking an authoritative
@@ -138,6 +147,42 @@ const MIN_LOOP_AREA_MM2 = 1e-4;
  * makes hole-vs-independent-part disambiguation safe from geometry alone.
  */
 const MAX_HOLES_PER_PART = 20;
+
+/** Inspects all unique layers and entity counts from a DXF string before or during import. */
+export function inspectDXFLayers(fileContents: string): DxfLayerInfo[] {
+  try {
+    const helper = new Helper(fileContents);
+    const polylines = helper.toPolylines().polylines;
+    const countMap = new Map<string, number>();
+    const layerMap = new Map<string, DxfLayer | undefined>();
+
+    for (const { layer } of polylines) {
+      const name = layer?.name || '0';
+      countMap.set(name, (countMap.get(name) ?? 0) + 1);
+      if (!layerMap.has(name)) {
+        layerMap.set(name, layer);
+      }
+    }
+
+    const result: DxfLayerInfo[] = [];
+    for (const [name, count] of countMap.entries()) {
+      const layer = layerMap.get(name);
+      let detectedRole: LayerRoleOverride = 'auto';
+      if (isBendLineLayer(layer)) {
+        detectedRole = 'bend';
+      } else {
+        const role = classifyLayerRole(layer);
+        if (role === 'outer') detectedRole = 'outer';
+        else if (role === 'interior') detectedRole = 'interior';
+      }
+      result.push({ name, entityCount: count, detectedRole });
+    }
+
+    return result.sort((a, b) => b.entityCount - a.entityCount);
+  } catch {
+    return [];
+  }
+}
 
 /** DXF `$INSUNITS` group-70 codes (per the DXF spec) mapped to their mm conversion factor. */
 const INSUNITS_TO_MM: Record<number, number> = {
@@ -457,7 +502,11 @@ function formatGapWarning(gap: OpenContourGap): string {
   );
 }
 
-export function parseDXF(fileContents: string, sourceFileName: string): ParsedDXF {
+export function parseDXF(
+  fileContents: string,
+  sourceFileName: string,
+  layerOverrides?: LayerOverrides,
+): ParsedDXF {
   let polylines: { vertices: [number, number][]; layer?: DxfLayer }[];
   let scale: number;
   try {
@@ -476,15 +525,38 @@ export function parseDXF(fileContents: string, sourceFileName: string): ParsedDX
 
   for (const { vertices, layer } of polylines) {
     if (vertices.length < 2) continue;
+
+    const rawLayerName = layer?.name ?? '0';
+    const rawOverride = layerOverrides
+      ? (layerOverrides[rawLayerName.toLowerCase()] ?? layerOverrides[rawLayerName])
+      : undefined;
+    const override = rawOverride === 'auto' ? undefined : rawOverride;
+
+    // User chose to exclude annotations, title blocks, or mark lines from cut generation
+    if (override === 'ignore' || override === 'mark') continue;
+
     const points = vertices.map(([x, y]): Point => ({ x: x * scale, y: y * scale }));
-    if (isBendLineLayer(layer)) {
+    const isBend = override === 'bend' || (!override && isBendLineLayer(layer));
+
+    if (isBend) {
       // A bend line is open by design — pulled out here, before it can be
       // mistaken for a real open-contour gap below.
       rawBendLines.push({ start: points[0], end: points[points.length - 1] });
-    } else if (isClosed(points, JOIN_TOLERANCE_MM)) {
-      closedLoops.push({ polygon: points.slice(0, -1), role: classifyLayerRole(layer) });
     } else {
-      openSegments.push({ points, role: classifyLayerRole(layer) });
+      let role: LayerRole = 'unknown';
+      if (override === 'outer') {
+        role = 'outer';
+      } else if (override === 'interior') {
+        role = 'interior';
+      } else {
+        role = classifyLayerRole(layer);
+      }
+
+      if (isClosed(points, JOIN_TOLERANCE_MM)) {
+        closedLoops.push({ polygon: points.slice(0, -1), role });
+      } else {
+        openSegments.push({ points, role });
+      }
     }
   }
 

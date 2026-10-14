@@ -12,16 +12,20 @@
  */
 import { useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Maximize } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Maximize, Gauge } from 'lucide-react';
 import { useWorkflowStore, selectActiveStep } from '@rapidtool/cad-ui';
 import { boundingBoxMin, centroid, rotateAbout, translate } from '@rapidtool/nest-core';
 import type { Placement, Point, Polygon } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
 import type { PartMeta } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
+import { useInspectStore } from '@/stores/inspectStore';
 import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
 import { bendLinesCache } from '@/stores/bendLinesCache';
+import { ImportThumbnailGrid } from '@/features/import/components/ImportThumbnailGrid';
+import { QuantitiesWorkspace } from '@/features/quantities/components/QuantitiesWorkspace';
+import { calculateSheetMetrics } from '@/utils/nestMetrics';
 import { useSvgPanZoom } from './useSvgPanZoom';
 
 const CHART_COLOR_COUNT = 8;
@@ -105,7 +109,15 @@ export function Viewport2D() {
   const activeStep = useWorkflowStore(selectActiveStep);
   const parts = useNestStore((s) => s.parts);
   const result = useNestStore((s) => s.result);
-  const sheet = useSheetStore(useShallow((s) => ({ width: s.width, height: s.height, spacing: s.spacing, borderGap: s.borderGap })));
+  const sheet = useSheetStore(
+    useShallow((s) => ({
+      width: s.width,
+      height: s.height,
+      spacing: s.spacing,
+      borderGap: s.borderGap,
+      sheetCount: s.sheetCount,
+    })),
+  );
   const [requestedSheetIndex, setRequestedSheetIndex] = useState(0);
   const svgRef = useRef<SVGSVGElement>(null);
   const { viewBox, isPanning, fit, zoomIn, zoomOut, handlers } = useSvgPanZoom(
@@ -114,9 +126,23 @@ export function Viewport2D() {
     Math.max(sheet.height, 1),
   );
 
+  const { hoveredPartId, selectedPartId, setHoveredPartId, setSelectedPartId } =
+    useInspectStore();
+
   const sheetsCount = result?.sheets.length ?? 0;
   const sheetIndex = Math.min(requestedSheetIndex, Math.max(0, sheetsCount - 1));
   const currentSheet = result?.sheets[sheetIndex] ?? null;
+
+  const currentSheetMetrics = useMemo(() => {
+    if (!currentSheet) return null;
+    return calculateSheetMetrics(currentSheet, sheetIndex, {
+      width: sheet.width,
+      height: sheet.height,
+      spacing: sheet.spacing,
+      borderGap: sheet.borderGap,
+      sheetCount: sheet.sheetCount ?? 1,
+    });
+  }, [currentSheet, sheetIndex, sheet]);
 
   const previewPlacements = useMemo(
     () => (result || parts.length === 0 ? null : buildPreviewPlacements(parts, sheet.width, sheet.spacing, sheet.borderGap)),
@@ -126,9 +152,6 @@ export function Viewport2D() {
   const isPreview = !result && previewPlacements !== null;
 
   // Stable color per part across renders/sheets, keyed by import order.
-  // Cycles past 8 parts — a physical cut sheet can't fold a 9th part type
-  // into "Other" the way a chart legend can, so some hue reuse is accepted
-  // past the palette's validated 8-slot categorical set (dataviz skill).
   const chartColorByPartId = useMemo(() => {
     const map = new Map<string, number>();
     parts.forEach((p, i) => map.set(p.id, (i % CHART_COLOR_COUNT) + 1));
@@ -147,8 +170,6 @@ export function Viewport2D() {
     return counts;
   }, [result]);
 
-  // Only meaningful once a nest attempt has actually been made — before
-  // that, "0 placed" isn't a shortfall, there's just nothing to compare yet.
   const unplacedParts = useMemo(
     () =>
       result
@@ -159,41 +180,57 @@ export function Viewport2D() {
     [result, parts, placedCountByPartId],
   );
 
-  // Import and Quantities have no sheet-relevant decision made yet (no
-  // dimensions chosen, nothing nested) — showing a sheet-shaped canvas here
-  // is premature context the user hasn't engaged with, and this app already
-  // has a correct file/part preview surface for these steps (the imported-
-  // parts list in the context panel). A second, sheet-canvas-shaped preview
-  // alongside it is redundant at best and misleading at worst (it implies
-  // sheet/nest context before Sheet Setup has even run). The sheet canvas
-  // starts being genuinely relevant from Sheet Setup onward.
-  const showSheetCanvas = activeStep !== 'import' && activeStep !== 'quantities';
-  if (!showSheetCanvas) {
-    return (
-      <div className="w-full h-full flex flex-col bg-secondary/30">
-        <div className="px-4 py-2 border-b border-border bg-card/60 text-xs text-muted-foreground">
-          {parts.length} part{parts.length === 1 ? '' : 's'} imported
-        </div>
-        <div className="flex-1 min-h-0 flex items-center justify-center p-6">
-          <p className="text-sm text-muted-foreground text-center max-w-xs">
-            Sheet preview appears from Sheet Setup onward — see the imported parts list on the left.
-          </p>
-        </div>
-      </div>
-    );
+  const activeInspectedPart = useMemo(() => {
+    const targetId = hoveredPartId ?? selectedPartId;
+    if (!targetId) return null;
+    return parts.find((p) => p.id === targetId) ?? null;
+  }, [hoveredPartId, selectedPartId, parts]);
+
+  if (activeStep === 'import') {
+    return <ImportThumbnailGrid />;
+  }
+
+  if (activeStep === 'quantities') {
+    return <QuantitiesWorkspace />;
   }
 
   return (
-    <div className="w-full h-full flex flex-col bg-secondary/30">
+    <div
+      className="w-full h-full flex flex-col bg-secondary/30"
+      onClick={() => setSelectedPartId(null)}
+    >
+      {/* Top Header Bar */}
       <div className="flex items-center justify-between gap-3 px-4 py-2 border-b border-border bg-card/60 text-xs">
-        <div className="text-muted-foreground">
-          {parts.length} part{parts.length === 1 ? '' : 's'} imported · sheet {sheet.width}×{sheet.height} mm
+        <div className="flex items-center gap-2 text-muted-foreground">
+          <span>
+            {parts.length} part{parts.length === 1 ? '' : 's'} imported · sheet {sheet.width}×{sheet.height} mm
+          </span>
+          {sheet.borderGap > 0 && (
+            <span className="text-[11px] text-muted-foreground/80">
+              ({sheet.borderGap}mm border margin)
+            </span>
+          )}
         </div>
+
         {isPreview && (
           <span className="text-muted-foreground italic">Preview — not yet nested</span>
         )}
+
         {result && (
           <div className="flex items-center gap-3">
+            {/* Sheet Yield Badge */}
+            {currentSheetMetrics && (
+              <div className="flex items-center gap-1.5 rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5">
+                <Gauge className="h-3 w-3 text-primary" />
+                <span className="font-semibold text-primary">
+                  Yield: {currentSheetMetrics.grossYieldPct.toFixed(1)}%
+                </span>
+                <span className="text-[10px] text-muted-foreground tabular-nums">
+                  ({currentSheetMetrics.totalCutLengthM.toFixed(1)}m cut)
+                </span>
+              </div>
+            )}
+
             <span className={result.failureReason ? 'text-destructive font-medium' : 'text-foreground font-medium'}>
               {result.failureReason === 'plate_too_small'
                 ? 'Plate too small'
@@ -203,26 +240,33 @@ export function Viewport2D() {
                     ? 'All parts placed'
                     : `${result.placed} of ${result.requested} placed`}
             </span>
+
             {sheetsCount > 1 && (
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1 border-l border-border pl-2">
                 <button
                   type="button"
                   aria-label="Previous sheet"
                   disabled={sheetIndex === 0}
-                  onClick={() => setRequestedSheetIndex((i) => Math.max(0, i - 1))}
-                  className="p-0.5 rounded disabled:opacity-30 hover:bg-secondary"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setRequestedSheetIndex((i) => Math.max(0, i - 1));
+                  }}
+                  className="p-0.5 rounded disabled:opacity-30 hover:bg-secondary cursor-pointer"
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
-                <span className="text-muted-foreground tabular-nums">
+                <span className="text-muted-foreground tabular-nums font-mono text-[11px]">
                   Sheet {sheetIndex + 1} / {sheetsCount}
                 </span>
                 <button
                   type="button"
                   aria-label="Next sheet"
                   disabled={sheetIndex === sheetsCount - 1}
-                  onClick={() => setRequestedSheetIndex((i) => Math.min(sheetsCount - 1, i + 1))}
-                  className="p-0.5 rounded disabled:opacity-30 hover:bg-secondary"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setRequestedSheetIndex((i) => Math.min(sheetsCount - 1, i + 1));
+                  }}
+                  className="p-0.5 rounded disabled:opacity-30 hover:bg-secondary cursor-pointer"
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>
@@ -232,28 +276,62 @@ export function Viewport2D() {
         )}
       </div>
 
+      {/* Main SVG Viewport */}
       <div className="flex-1 min-h-0 p-6 relative">
+        {/* On-screen Zoom & Fit Controls */}
         <div className="absolute top-3 right-3 z-10 flex flex-col rounded-md border border-border bg-card/90 shadow-sm overflow-hidden">
           <button
             type="button"
             aria-label="Zoom in"
-            onClick={zoomIn}
-            className="p-1.5 hover:bg-secondary border-b border-border"
+            onClick={(e) => {
+              e.stopPropagation();
+              zoomIn();
+            }}
+            className="p-1.5 hover:bg-secondary border-b border-border cursor-pointer"
           >
             <ZoomIn className="w-4 h-4" />
           </button>
           <button
             type="button"
             aria-label="Zoom out"
-            onClick={zoomOut}
-            className="p-1.5 hover:bg-secondary border-b border-border"
+            onClick={(e) => {
+              e.stopPropagation();
+              zoomOut();
+            }}
+            className="p-1.5 hover:bg-secondary border-b border-border cursor-pointer"
           >
             <ZoomOut className="w-4 h-4" />
           </button>
-          <button type="button" aria-label="Fit to sheet" onClick={fit} className="p-1.5 hover:bg-secondary">
+          <button
+            type="button"
+            aria-label="Fit to sheet"
+            onClick={(e) => {
+              e.stopPropagation();
+              fit();
+            }}
+            className="p-1.5 hover:bg-secondary cursor-pointer"
+          >
             <Maximize className="w-4 h-4" />
           </button>
         </div>
+
+        {/* Hover / Click Part Inspector Floating Badge */}
+        {activeInspectedPart && (
+          <div className="absolute bottom-3 left-3 z-10 rounded-md border border-border bg-card/95 px-3 py-2 text-xs shadow-md backdrop-blur-sm pointer-events-none">
+            <p className="font-semibold text-foreground truncate max-w-[220px]">
+              {activeInspectedPart.sourceFileName}
+            </p>
+            <p className="text-muted-foreground font-mono mt-0.5">
+              {activeInspectedPart.bbox.width.toFixed(1)} × {activeInspectedPart.bbox.height.toFixed(1)} mm
+            </p>
+            {result && (
+              <p className="text-primary font-medium mt-0.5">
+                {placedCountByPartId.get(activeInspectedPart.id) ?? 0} of {activeInspectedPart.quantity} placed
+              </p>
+            )}
+          </div>
+        )}
+
         <svg
           ref={svgRef}
           viewBox={`${viewBox.x} ${viewBox.y} ${viewBox.w} ${viewBox.h}`}
@@ -263,6 +341,7 @@ export function Viewport2D() {
         >
           {/* Flip Y: domain is bottom-left-origin/Y-up (root CLAUDE.md), SVG is top-left/Y-down. */}
           <g transform={`matrix(1,0,0,-1,0,${sheet.height})`}>
+            {/* Sheet Background & Outer Border */}
             <rect
               x={0}
               y={0}
@@ -273,6 +352,7 @@ export function Viewport2D() {
               strokeWidth={2}
               vectorEffect="non-scaling-stroke"
             />
+            {/* Border Gap (Margin) Inset Guide */}
             {sheet.borderGap > 0 && (
               <rect
                 x={sheet.borderGap}
@@ -287,36 +367,60 @@ export function Viewport2D() {
                 pointerEvents="none"
               />
             )}
+            {/* Placed Parts */}
             {displayPlacements.map((placement, i) => {
               const outline = geometryCache.get(placement.partId);
               if (!outline) return null;
               const holes = holesCache.get(placement.partId) ?? [];
               const bendLines = bendLinesCache.get(placement.partId);
               const colorSlot = chartColorByPartId.get(placement.partId) ?? 1;
+
+              const isTargeted =
+                hoveredPartId === placement.partId || selectedPartId === placement.partId;
+              const hasActiveTarget = hoveredPartId !== null || selectedPartId !== null;
+              const opacity = isTargeted
+                ? 0.9
+                : hasActiveTarget
+                  ? 0.2
+                  : isPreview
+                    ? 0.25
+                    : 0.6;
+              const strokeWidth = isTargeted ? 2.5 : 1.5;
+
               return (
-                <g key={`${placement.partId}-${i}`}>
+                <g
+                  key={`${placement.partId}-${i}`}
+                  className="cursor-pointer transition-opacity"
+                  onPointerEnter={() => setHoveredPartId(placement.partId)}
+                  onPointerLeave={() => setHoveredPartId(null)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSelectedPartId(placement.partId);
+                  }}
+                >
                   <path
                     d={placementToPathD(outline, holes, placement)}
                     fillRule="evenodd"
                     style={{ fill: `var(--chart-${colorSlot})`, stroke: `var(--chart-${colorSlot})` }}
-                    fillOpacity={isPreview ? 0.25 : 0.55}
-                    strokeWidth={1.5}
+                    fillOpacity={opacity}
+                    strokeWidth={strokeWidth}
                     strokeDasharray={isPreview ? '4 3' : undefined}
                     vectorEffect="non-scaling-stroke"
                   />
-                  {bendLines && placementToBendLines(bendLines, outline, placement).map((line, li) => (
-                    <line
-                      key={li}
-                      x1={line.start.x}
-                      y1={line.start.y}
-                      x2={line.end.x}
-                      y2={line.end.y}
-                      className="stroke-amber-500"
-                      strokeWidth={1.5}
-                      strokeDasharray="3 2"
-                      vectorEffect="non-scaling-stroke"
-                    />
-                  ))}
+                  {bendLines &&
+                    placementToBendLines(bendLines, outline, placement).map((line, li) => (
+                      <line
+                        key={li}
+                        x1={line.start.x}
+                        y1={line.start.y}
+                        x2={line.end.x}
+                        y2={line.end.y}
+                        className="stroke-amber-500"
+                        strokeWidth={isTargeted ? 2 : 1.5}
+                        strokeDasharray="3 2"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    ))}
                 </g>
               );
             })}
@@ -324,30 +428,52 @@ export function Viewport2D() {
         </svg>
       </div>
 
+      {/* Bottom Interactive Legend */}
       {parts.length > 0 && (
-        <div className="border-t border-border bg-card/60 px-4 py-2 flex items-center gap-3 overflow-x-auto">
+        <div className="border-t border-border bg-card/60 px-4 py-2 flex items-center gap-2 overflow-x-auto">
           {parts.map((part) => {
             const colorSlot = chartColorByPartId.get(part.id) ?? 1;
             const placedCount = placedCountByPartId.get(part.id) ?? 0;
+            const isTargeted =
+              hoveredPartId === part.id || selectedPartId === part.id;
+
             return (
-              <div key={part.id} className="flex items-center gap-1.5 shrink-0 text-xs">
+              <button
+                type="button"
+                key={part.id}
+                onPointerEnter={() => setHoveredPartId(part.id)}
+                onPointerLeave={() => setHoveredPartId(null)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setSelectedPartId(part.id);
+                }}
+                className={`flex items-center gap-1.5 shrink-0 text-xs px-2 py-1 rounded transition-colors cursor-pointer select-none ${
+                  isTargeted
+                    ? 'bg-primary/20 ring-1 ring-primary'
+                    : 'hover:bg-secondary/80'
+                }`}
+              >
                 <span
                   className="w-2.5 h-2.5 rounded-sm shrink-0"
                   style={{ backgroundColor: `var(--chart-${colorSlot})` }}
                 />
-                <span className="text-muted-foreground whitespace-nowrap">
+                <span className="text-foreground font-medium truncate max-w-[120px]" title={part.sourceFileName}>
+                  {part.sourceFileName}
+                </span>
+                <span className="text-muted-foreground whitespace-nowrap font-mono tabular-nums text-[11px]">
                   {part.bbox.width.toFixed(0)}×{part.bbox.height.toFixed(0)}mm
                   {result ? ` (${placedCount}/${part.quantity})` : ` ×${part.quantity}`}
                 </span>
-              </div>
+              </button>
             );
           })}
         </div>
       )}
 
+      {/* Unplaced Parts Warning Banner */}
       {unplacedParts.length > 0 && (
-        <div className="border-t border-border px-4 py-2 text-xs text-destructive">
-          Unplaced: {unplacedParts.map(({ part, unplaced }) => `${unplaced}× ${part.bbox.width.toFixed(0)}×${part.bbox.height.toFixed(0)}mm`).join(', ')}
+        <div className="border-t border-border bg-destructive/10 px-4 py-2 text-xs text-destructive font-medium">
+          Unplaced parts: {unplacedParts.map(({ part, unplaced }) => `${unplaced}× ${part.sourceFileName} (${part.bbox.width.toFixed(0)}×${part.bbox.height.toFixed(0)}mm)`).join(', ')}
         </div>
       )}
     </div>
