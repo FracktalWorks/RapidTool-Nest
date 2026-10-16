@@ -1,20 +1,18 @@
-/**
- * useExport — Step 6's compute-hook. Supports both DXF (CAM/CNC standard)
- * and SVG (laser cutter / web / vector) formats. Single sheet downloads directly;
- * multiple sheets get zipped. Also manages the Shop Floor Cut Ticket modal state.
- */
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import JSZip from 'jszip';
 import {
   writeDXF,
   writeSVG,
+  writeRemnantDXF,
+  calculateSheetRemnant,
   DEFAULT_TAB_COUNT,
   DEFAULT_TAB_WIDTH_MM,
 } from '@rapidtool/nest-core';
-import type { TabConfig } from '@rapidtool/nest-core';
+import type { TabConfig, SheetConfig } from '@rapidtool/nest-core';
 import { downloadFile } from '@rapidtool/cad-core';
 import { useNestStore } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
+import { useRemnantStore } from '@/stores/remnantStore';
 import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
 import { bendLinesCache } from '@/stores/bendLinesCache';
@@ -38,8 +36,39 @@ export function useExport() {
   const sheetWidth = useSheetStore((s) => s.width);
   const sheetHeight = useSheetStore((s) => s.height);
   const sheetBorderGap = useSheetStore((s) => s.borderGap);
+  const sheetSpacing = useSheetStore((s) => s.spacing);
+  const saveRemnantItem = useRemnantStore((s) => s.saveRemnantItem);
 
   const canExport = result !== null && result.placed > 0;
+
+  const currentSheetConfig = useMemo<SheetConfig>(
+    () => ({
+      width: sheetWidth,
+      height: sheetHeight,
+      borderGap: sheetBorderGap,
+      spacing: sheetSpacing,
+      sheetCount: result?.sheets.length ?? 1,
+    }),
+    [sheetWidth, sheetHeight, sheetBorderGap, sheetSpacing, result?.sheets.length],
+  );
+
+  const getRemnantsForSheets = useCallback(() => {
+    if (!result) return [];
+    return result.sheets
+      .map((sheet, i) => {
+        const rem = calculateSheetRemnant(
+          sheet,
+          i,
+          currentSheetConfig,
+          (id) => geometryCache.get(id),
+          0,
+        );
+        return { sheetIndex: i, remnant: rem };
+      })
+      .filter((entry) => entry.remnant?.isUsable && entry.remnant.primaryRemnant);
+  }, [result, currentSheetConfig]);
+
+  const hasRemnants = getRemnantsForSheets().length > 0;
 
   const exportFiles = useCallback(async () => {
     if (!result || result.placed === 0) {
@@ -58,6 +87,7 @@ export function useExport() {
         bendLines: bendLinesCache.get(meta.id),
       }));
       const tabConfig: TabConfig = { enabled: tabsEnabled, tabCount, tabWidthMM };
+      const remnants = getRemnantsForSheets();
 
       if (exportFormat === 'dxf') {
         if (result.sheets.length === 1) {
@@ -67,6 +97,14 @@ export function useExport() {
           const zip = new JSZip();
           result.sheets.forEach((_, i) => {
             zip.file(`nest-sheet-${i + 1}.dxf`, writeDXF(result, fullParts, i, tabConfig));
+          });
+          // Also bundle reusable remnants into zip if present
+          remnants.forEach(({ sheetIndex, remnant }) => {
+            if (remnant?.primaryRemnant) {
+              const remDxf = writeRemnantDXF(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
+              zip.file(`remnants/sheet-${sheetIndex + 1}-remnant-${Math.round(remnant.primaryRemnant.width)}x${Math.round(remnant.primaryRemnant.height)}mm.dxf`, remDxf);
+              saveRemnantItem(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
+            }
           });
           const archive = await zip.generateAsync({ type: 'arraybuffer' });
           downloadFile(archive, 'nest-sheets-dxf.zip', 'application/zip');
@@ -88,6 +126,14 @@ export function useExport() {
           result.sheets.forEach((_, i) => {
             zip.file(`nest-sheet-${i + 1}.svg`, writeSVG(result, fullParts, i, svgOptions));
           });
+          // Also bundle remnants as DXF in remnants folder
+          remnants.forEach(({ sheetIndex, remnant }) => {
+            if (remnant?.primaryRemnant) {
+              const remDxf = writeRemnantDXF(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
+              zip.file(`remnants/sheet-${sheetIndex + 1}-remnant.dxf`, remDxf);
+              saveRemnantItem(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
+            }
+          });
           const archive = await zip.generateAsync({ type: 'arraybuffer' });
           downloadFile(archive, 'nest-sheets-svg.zip', 'application/zip');
         }
@@ -98,13 +144,44 @@ export function useExport() {
       setStatus('error');
       setError(err instanceof Error ? err.message : String(err));
     }
-  }, [result, parts, sheetWidth, sheetHeight, sheetBorderGap, exportFormat, tabsEnabled, tabCount, tabWidthMM]);
+  }, [result, parts, sheetWidth, sheetHeight, sheetBorderGap, exportFormat, tabsEnabled, tabCount, tabWidthMM, getRemnantsForSheets, currentSheetConfig, saveRemnantItem]);
+
+  const exportRemnantsOnly = useCallback(async () => {
+    const remnants = getRemnantsForSheets();
+    if (remnants.length === 0) return;
+
+    if (remnants.length === 1) {
+      const { sheetIndex, remnant } = remnants[0];
+      if (remnant?.primaryRemnant) {
+        const dxf = writeRemnantDXF(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
+        downloadFile(
+          dxf,
+          `sheet-${sheetIndex + 1}-remnant-${Math.round(remnant.primaryRemnant.width)}x${Math.round(remnant.primaryRemnant.height)}mm.dxf`,
+          'application/dxf',
+        );
+        saveRemnantItem(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
+      }
+    } else {
+      const zip = new JSZip();
+      remnants.forEach(({ sheetIndex, remnant }) => {
+        if (remnant?.primaryRemnant) {
+          const dxf = writeRemnantDXF(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
+          zip.file(`sheet-${sheetIndex + 1}-remnant-${Math.round(remnant.primaryRemnant.width)}x${Math.round(remnant.primaryRemnant.height)}mm.dxf`, dxf);
+          saveRemnantItem(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
+        }
+      });
+      const archive = await zip.generateAsync({ type: 'arraybuffer' });
+      downloadFile(archive, 'salvaged-remnants.zip', 'application/zip');
+    }
+  }, [getRemnantsForSheets, currentSheetConfig, saveRemnantItem]);
 
   return {
     status,
     error,
     canExport,
+    hasRemnants,
     exportFiles,
+    exportRemnantsOnly,
     exportFormat,
     setExportFormat,
     tabsEnabled,

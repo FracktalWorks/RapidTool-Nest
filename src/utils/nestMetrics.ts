@@ -5,8 +5,8 @@
  * scrap area), total parts area, and linear cut length (meters) for individual
  * sheets and the complete nesting job.
  */
-import { area, perimeterLength } from '@rapidtool/nest-core';
-import type { NestResult, NestSheet, Polygon, SheetConfig } from '@rapidtool/nest-core';
+import { area, perimeterLength, calculateSheetRemnant } from '@rapidtool/nest-core';
+import type { NestResult, NestSheet, Polygon, SheetConfig, SheetRemnant } from '@rapidtool/nest-core';
 import type { PartMeta } from '@/stores/nestStore';
 import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
@@ -21,6 +21,7 @@ export interface SheetYieldMetrics {
   usableYieldPct: number;
   scrapAreaMM2: number;
   totalCutLengthM: number;
+  remnant: SheetRemnant | null;
 }
 
 export interface JobYieldMetrics {
@@ -35,6 +36,9 @@ export interface JobYieldMetrics {
   overallGrossYieldPct: number;
   overallUsableYieldPct: number;
   totalCutLengthM: number;
+  totalRemnantAreaMM2: number;
+  overallRemnantPct: number;
+  overallNetScrapPct: number;
 }
 
 /** Computes true net cutting area (outline area minus any interior cutouts) and total perimeter. */
@@ -79,6 +83,14 @@ export function calculateSheetMetrics(
   const usableYieldPct = usableSheetAreaMM2 > 0 ? (netPlacedAreaMM2 / usableSheetAreaMM2) * 100 : 0;
   const scrapAreaMM2 = Math.max(0, grossSheetAreaMM2 - netPlacedAreaMM2);
 
+  const remnant = calculateSheetRemnant(
+    sheet,
+    sheetIndex,
+    sheetConfig,
+    (id) => geometryCache.get(id),
+    netPlacedAreaMM2,
+  );
+
   return {
     sheetIndex,
     totalPlacements: sheet.placements.length,
@@ -89,6 +101,7 @@ export function calculateSheetMetrics(
     usableYieldPct,
     scrapAreaMM2,
     totalCutLengthM: totalPerimeterMM / 1000,
+    remnant,
   };
 }
 
@@ -112,9 +125,12 @@ export function calculateJobMetrics(
   const totalGrossAreaMM2 = sheetMetrics.reduce((sum, s) => sum + s.grossSheetAreaMM2, 0);
   const totalUsableAreaMM2 = sheetMetrics.reduce((sum, s) => sum + s.usableSheetAreaMM2, 0);
   const totalCutLengthM = sheetMetrics.reduce((sum, s) => sum + s.totalCutLengthM, 0);
+  const totalRemnantAreaMM2 = sheetMetrics.reduce((sum, s) => sum + (s.remnant?.totalRemnantAreaMM2 ?? 0), 0);
 
   const overallGrossYieldPct = totalGrossAreaMM2 > 0 ? (totalNetPlacedAreaMM2 / totalGrossAreaMM2) * 100 : 0;
   const overallUsableYieldPct = totalUsableAreaMM2 > 0 ? (totalNetPlacedAreaMM2 / totalUsableAreaMM2) * 100 : 0;
+  const overallRemnantPct = totalGrossAreaMM2 > 0 ? (totalRemnantAreaMM2 / totalGrossAreaMM2) * 100 : 0;
+  const overallNetScrapPct = Math.max(0, 100 - overallGrossYieldPct - overallRemnantPct);
 
   return {
     sheets: sheetMetrics,
@@ -128,5 +144,8 @@ export function calculateJobMetrics(
     overallGrossYieldPct,
     overallUsableYieldPct,
     totalCutLengthM,
+    totalRemnantAreaMM2,
+    overallRemnantPct,
+    overallNetScrapPct,
   };
 }

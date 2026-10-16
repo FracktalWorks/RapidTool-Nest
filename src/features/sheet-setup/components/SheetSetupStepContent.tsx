@@ -3,10 +3,11 @@
  * part gap (spacing), sheet border gap, and available sheet count.
  */
 import { useMemo, useState } from 'react';
-import { ArrowLeftRight, Sparkles, Box } from 'lucide-react';
+import { ArrowLeftRight, Sparkles, Box, Scissors } from 'lucide-react';
 import { Card, NumberInput, Button, Badge } from '@rapidtool/cad-ui';
 import { useShallow } from 'zustand/react/shallow';
 import { useSheetStore } from '@/stores/sheetStore';
+import { useRemnantStore } from '@/stores/remnantStore';
 import {
   SHEET_SIZE_PRESETS,
   MATERIAL_PRESETS,
@@ -27,6 +28,16 @@ export function SheetSetupStepContent() {
     );
 
   const [selectedMaterialId, setSelectedMaterialId] = useState<string>('mild-steel');
+
+  const savedRemnants = useRemnantStore((s) => s.savedRemnants);
+
+  const matchedRemnant = useMemo(() => {
+    return savedRemnants.find(
+      (r) =>
+        (r.width === width && r.height === height) ||
+        (r.width === height && r.height === width),
+    );
+  }, [savedRemnants, width, height]);
 
   // Find if current width/height matches an existing preset
   const matchedPreset = useMemo(() => {
@@ -85,14 +96,30 @@ export function SheetSetupStepContent() {
 
         {/* Preset Select Dropdown */}
         <select
-          value={matchedPreset?.id ?? 'custom'}
+          value={matchedRemnant ? `remnant-${matchedRemnant.id}` : (matchedPreset?.id ?? 'custom')}
           onChange={(e) => {
-            const p = SHEET_SIZE_PRESETS.find((item) => item.id === e.target.value);
+            const val = e.target.value;
+            if (val.startsWith('remnant-')) {
+              const remId = val.replace('remnant-', '');
+              const rem = savedRemnants.find((r) => r.id === remId);
+              if (rem) updateSheet({ width: rem.width, height: rem.height });
+              return;
+            }
+            const p = SHEET_SIZE_PRESETS.find((item) => item.id === val);
             if (p) handleApplyPreset(p);
           }}
           className="h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
         >
           <option value="custom">Custom Dimensions ({width} × {height} mm)</option>
+          {savedRemnants.length > 0 && (
+            <optgroup label="Saved Offcut Remnants">
+              {savedRemnants.map((r) => (
+                <option key={r.id} value={`remnant-${r.id}`}>
+                  {r.name} — {r.sourceSheet}
+                </option>
+              ))}
+            </optgroup>
+          )}
           <optgroup label="Imperial Standards">
             {SHEET_SIZE_PRESETS.filter((p) => p.standard === 'imperial').map((p) => (
               <option key={p.id} value={p.id}>
@@ -109,10 +136,29 @@ export function SheetSetupStepContent() {
           </optgroup>
         </select>
 
-        {/* Quick Chips for Top 4 Common Presets */}
+        {/* Quick Chips for Common Presets and Remnants */}
         <div className="flex flex-wrap gap-1.5 pt-1">
+          {savedRemnants.slice(0, 1).map((r) => {
+            const isSelected = matchedRemnant?.id === r.id;
+            return (
+              <button
+                key={r.id}
+                type="button"
+                onClick={() => updateSheet({ width: r.width, height: r.height })}
+                className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors flex items-center gap-1 ${
+                  isSelected
+                    ? 'border-amber-500 bg-amber-500/15 text-amber-600 dark:text-amber-400 font-semibold'
+                    : 'border-amber-500/30 bg-amber-500/5 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10'
+                }`}
+                title={`Use saved remnant: ${r.name}`}
+              >
+                <Scissors className="h-3 w-3" />
+                <span>Remnant {r.width}×{r.height}</span>
+              </button>
+            );
+          })}
           {SHEET_SIZE_PRESETS.slice(0, 4).map((p) => {
-            const isSelected = matchedPreset?.id === p.id;
+            const isSelected = !matchedRemnant && matchedPreset?.id === p.id;
             return (
               <button
                 key={p.id}

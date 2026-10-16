@@ -4,11 +4,15 @@
  * total cut length, sheets used, and an interactive per-part placement manifest.
  */
 import { useMemo } from 'react';
-import { Layers, Scissors, CheckCircle2, AlertTriangle, XCircle, Gauge } from 'lucide-react';
-import { Badge, Card } from '@rapidtool/cad-ui';
+import { Layers, Scissors, CheckCircle2, AlertTriangle, XCircle, Gauge, Download } from 'lucide-react';
+import { Badge, Card, Button } from '@rapidtool/cad-ui';
+import { writeRemnantDXF } from '@rapidtool/nest-core';
+import type { RemnantRect } from '@rapidtool/nest-core';
+import { downloadFile } from '@rapidtool/cad-core';
 import { useNestStore } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
 import { useInspectStore } from '@/stores/inspectStore';
+import { useRemnantStore } from '@/stores/remnantStore';
 import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
 import { bendLinesCache } from '@/stores/bendLinesCache';
@@ -22,6 +26,8 @@ export function ReviewStepContent() {
 
   const { hoveredPartId, selectedPartId, setHoveredPartId, setSelectedPartId } =
     useInspectStore();
+
+  const saveRemnantItem = useRemnantStore((s) => s.saveRemnantItem);
 
   const metrics = useMemo(
     () => calculateJobMetrics(result, sheet, parts),
@@ -39,6 +45,27 @@ export function ReviewStepContent() {
     }
     return counts;
   }, [result]);
+
+  const usableRemnants = useMemo(() => {
+    if (!metrics) return [];
+    return metrics.sheets
+      .filter((s) => s.remnant?.isUsable && s.remnant.primaryRemnant)
+      .map((s) => ({
+        sheetIndex: s.sheetIndex,
+        remnant: s.remnant!,
+        primary: s.remnant!.primaryRemnant!,
+      }));
+  }, [metrics]);
+
+  const handleDownloadRemnant = (remnant: RemnantRect, sheetIdx: number) => {
+    const dxf = writeRemnantDXF(remnant, sheet, sheetIdx);
+    downloadFile(
+      dxf,
+      `sheet-${sheetIdx + 1}-remnant-${Math.round(remnant.width)}x${Math.round(remnant.height)}.dxf`,
+      'application/dxf',
+    );
+    saveRemnantItem(remnant, sheet, sheetIdx);
+  };
 
   if (!result) {
     return (
@@ -153,6 +180,55 @@ export function ReviewStepContent() {
           </div>
         </div>
       </Card>
+
+      {/* Salvaged Sheet Remnants Card */}
+      {usableRemnants.length > 0 && (
+        <Card className="p-3 text-xs space-y-2.5 bg-amber-500/5 border-amber-500/30">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold text-foreground flex items-center gap-1.5">
+              <Scissors className="h-3.5 w-3.5 text-amber-500" />
+              Salvaged Offcut Remnants
+            </span>
+            <Badge variant="outline" className="border-amber-500/40 text-amber-600 dark:text-amber-400 text-[10px]">
+              +{metrics?.overallRemnantPct.toFixed(0)}% Salvaged Stock
+            </Badge>
+          </div>
+
+          <p className="text-[11px] text-muted-foreground leading-tight">
+            Reusable offcut plates salvaged via guillotine shear cuts. True scrap is reduced to only {metrics?.overallNetScrapPct.toFixed(1)}%.
+          </p>
+
+          <div className="space-y-2 pt-0.5">
+            {usableRemnants.map(({ sheetIndex, primary }) => (
+              <div
+                key={sheetIndex}
+                className="flex items-center justify-between p-2 rounded-md bg-background/80 border border-border"
+              >
+                <div>
+                  <div className="font-medium text-foreground text-[11px]">
+                    Sheet {sheetIndex + 1}: {Math.round(primary.width)} × {Math.round(primary.height)} mm
+                  </div>
+                  <div className="text-[10px] text-muted-foreground font-mono">
+                    {(primary.areaMM2 / 1_000_000).toFixed(2)} m² usable stock
+                  </div>
+                </div>
+
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-[11px] gap-1 px-2 border-amber-500/40 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 cursor-pointer"
+                  onClick={() => handleDownloadRemnant(primary, sheetIndex)}
+                  title="Export remnant sheet boundary as DXF"
+                >
+                  <Download className="h-3 w-3" />
+                  <span>DXF</span>
+                </Button>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
 
       {/* Per-Part Placement Manifest */}
       <div className="space-y-1.5">

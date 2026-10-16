@@ -12,7 +12,7 @@
  */
 import { useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Maximize, Gauge } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Maximize, Gauge, Scissors } from 'lucide-react';
 import { useWorkflowStore, selectActiveStep } from '@rapidtool/cad-ui';
 import { boundingBoxMin, centroid, rotateAbout, translate } from '@rapidtool/nest-core';
 import type { Placement, Point, Polygon } from '@rapidtool/nest-core';
@@ -20,6 +20,7 @@ import { useNestStore } from '@/stores/nestStore';
 import type { PartMeta } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
 import { useInspectStore } from '@/stores/inspectStore';
+import { useRemnantStore } from '@/stores/remnantStore';
 import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
 import { bendLinesCache } from '@/stores/bendLinesCache';
@@ -144,6 +145,8 @@ export function Viewport2D() {
     });
   }, [currentSheet, sheetIndex, sheet]);
 
+  const { showRemnantOverlay, setShowRemnantOverlay } = useRemnantStore();
+
   const previewPlacements = useMemo(
     () => (result || parts.length === 0 ? null : buildPreviewPlacements(parts, sheet.width, sheet.spacing, sheet.borderGap)),
     [result, parts, sheet.width, sheet.spacing, sheet.borderGap],
@@ -194,6 +197,8 @@ export function Viewport2D() {
     return <QuantitiesWorkspace />;
   }
 
+  const sheetRemnant = currentSheetMetrics?.remnant;
+
   return (
     <div
       className="w-full h-full flex flex-col bg-secondary/30"
@@ -217,7 +222,7 @@ export function Viewport2D() {
         )}
 
         {result && (
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
             {/* Sheet Yield Badge */}
             {currentSheetMetrics && (
               <div className="flex items-center gap-1.5 rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5">
@@ -229,6 +234,28 @@ export function Viewport2D() {
                   ({currentSheetMetrics.totalCutLengthM.toFixed(1)}m cut)
                 </span>
               </div>
+            )}
+
+            {/* Remnant Offcut Toggle Button */}
+            {sheetRemnant?.isUsable && sheetRemnant.primaryRemnant && (
+              <button
+                type="button"
+                onClick={() => setShowRemnantOverlay(!showRemnantOverlay)}
+                className={`flex items-center gap-1 px-2 py-0.5 rounded-md border text-xs cursor-pointer transition-colors ${
+                  showRemnantOverlay
+                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-600 dark:text-amber-400 font-semibold'
+                    : 'border-border bg-card/60 text-muted-foreground hover:bg-secondary'
+                }`}
+                title="Toggle display of salvageable offcut / remnant stock"
+              >
+                <Scissors className="h-3 w-3 text-amber-500" />
+                <span>
+                  Remnant: {Math.round(sheetRemnant.primaryRemnant.width)}×{Math.round(sheetRemnant.primaryRemnant.height)}mm
+                </span>
+                <span className="text-[10px] opacity-80 tabular-nums">
+                  (+{sheetRemnant.remnantPercentage.toFixed(0)}% stock)
+                </span>
+              </button>
             )}
 
             <span className={result.failureReason ? 'text-destructive font-medium' : 'text-foreground font-medium'}>
@@ -366,6 +393,52 @@ export function Viewport2D() {
                 vectorEffect="non-scaling-stroke"
                 pointerEvents="none"
               />
+            )}
+            {/* Reusable Remnant / Offcut Overlay */}
+            {result && showRemnantOverlay && sheetRemnant?.isUsable && (
+              <g pointerEvents="none">
+                {/* Primary Remnant Rectangle */}
+                {sheetRemnant.primaryRemnant && (
+                  <g>
+                    <rect
+                      x={sheetRemnant.primaryRemnant.x}
+                      y={sheetRemnant.primaryRemnant.y}
+                      width={sheetRemnant.primaryRemnant.width}
+                      height={sheetRemnant.primaryRemnant.height}
+                      fill="rgba(245, 158, 11, 0.12)"
+                      stroke="rgba(245, 158, 11, 0.7)"
+                      strokeWidth={1.5}
+                      strokeDasharray="8 4"
+                      vectorEffect="non-scaling-stroke"
+                    />
+                    {/* Guillotine Shear Cutoff Line */}
+                    <line
+                      x1={0}
+                      y1={sheetRemnant.horizontalCutY}
+                      x2={sheet.width}
+                      y2={sheetRemnant.horizontalCutY}
+                      stroke="rgba(239, 68, 68, 0.85)"
+                      strokeWidth={2}
+                      strokeDasharray="5 3"
+                      vectorEffect="non-scaling-stroke"
+                    />
+                  </g>
+                )}
+                {/* Secondary Right Remnant Rectangle */}
+                {sheetRemnant.secondaryRemnant && (
+                  <rect
+                    x={sheetRemnant.secondaryRemnant.x}
+                    y={sheetRemnant.secondaryRemnant.y}
+                    width={sheetRemnant.secondaryRemnant.width}
+                    height={sheetRemnant.secondaryRemnant.height}
+                    fill="rgba(245, 158, 11, 0.08)"
+                    stroke="rgba(245, 158, 11, 0.5)"
+                    strokeWidth={1.5}
+                    strokeDasharray="8 4"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                )}
+              </g>
             )}
             {/* Placed Parts */}
             {displayPlacements.map((placement, i) => {

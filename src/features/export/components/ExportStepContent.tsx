@@ -5,7 +5,7 @@
  * Phase B.5: Adds true-mm SVG export and printable CNC Shop Floor Cut Ticket / Traveller.
  * Micro-joints / holding tabs remain an export-time transform of the cut path.
  */
-import { FileDown, FileText, Settings2 } from 'lucide-react';
+import { FileDown, FileText, Settings2, Scissors } from 'lucide-react';
 import { Button, Card, NumberInput } from '@rapidtool/cad-ui';
 import { useNestStore } from '@/stores/nestStore';
 import { useExport } from '../hooks/useExport';
@@ -17,7 +17,9 @@ export function ExportStepContent() {
     status,
     error,
     canExport,
+    hasRemnants,
     exportFiles,
+    exportRemnantsOnly,
     exportFormat,
     setExportFormat,
     tabsEnabled,
@@ -137,6 +139,19 @@ export function ExportStepContent() {
         <FileText className="w-3.5 h-3.5 text-primary" />
         <span>Print Shop Cut Ticket / Traveller</span>
       </Button>
+
+      {/* Remnant Stock DXF Export */}
+      {hasRemnants && (
+        <Button
+          variant="outline"
+          className="w-full flex items-center justify-center gap-2 text-xs border-amber-500/40 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 cursor-pointer"
+          disabled={!canExport || status === 'exporting'}
+          onClick={exportRemnantsOnly}
+        >
+          <Scissors className="w-3.5 h-3.5" />
+          <span>Download Salvaged Remnants (DXF)</span>
+        </Button>
+      )}
 
       {error && <p className="text-xs text-destructive">{error}</p>}
       {!canExport && !error && (
