@@ -179,6 +179,23 @@ export function ReviewStepContent() {
             </span>
           </div>
         </div>
+
+        {metrics && metrics.totalCommonCutLengthM > 0 && (
+          <div className="rounded-md bg-cyan-500/10 border border-cyan-500/30 p-2 space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-semibold text-cyan-600 dark:text-cyan-400">
+                Common-Line Shared Edges
+              </span>
+              <span className="text-[10px] font-mono font-semibold text-cyan-700 dark:text-cyan-300">
+                -{metrics.overallCutSavingsPct.toFixed(1)}% cut travel
+              </span>
+            </div>
+            <div className="text-[10px] text-muted-foreground">
+              Shared seam: <span className="font-mono font-medium text-foreground">{metrics.totalCommonCutLengthM.toFixed(1)} m</span> saved · Net cut path:{' '}
+              <span className="font-mono font-medium text-foreground">{metrics.effectiveCutLengthM.toFixed(1)} m</span>
+            </div>
+          </div>
+        )}
       </Card>
 
       {/* Salvaged Sheet Remnants Card */}

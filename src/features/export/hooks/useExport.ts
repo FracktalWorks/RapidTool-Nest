@@ -31,6 +31,9 @@ export function useExport() {
   const [tabCount, setTabCount] = useState(DEFAULT_TAB_COUNT);
   const [tabWidthMM, setTabWidthMM] = useState(DEFAULT_TAB_WIDTH_MM);
 
+  // Common-line cutting (shared edges) configuration
+  const [commonLineCutting, setCommonLineCutting] = useState(false);
+
   const result = useNestStore((s) => s.result);
   const parts = useNestStore((s) => s.parts);
   const sheetWidth = useSheetStore((s) => s.width);
@@ -87,16 +90,17 @@ export function useExport() {
         bendLines: bendLinesCache.get(meta.id),
       }));
       const tabConfig: TabConfig = { enabled: tabsEnabled, tabCount, tabWidthMM };
+      const dxfOptions = { tabConfig, commonLineCutting };
       const remnants = getRemnantsForSheets();
 
       if (exportFormat === 'dxf') {
         if (result.sheets.length === 1) {
-          const dxf = writeDXF(result, fullParts, 0, tabConfig);
+          const dxf = writeDXF(result, fullParts, 0, dxfOptions);
           downloadFile(dxf, 'nest-sheet.dxf', 'application/dxf');
         } else {
           const zip = new JSZip();
           result.sheets.forEach((_, i) => {
-            zip.file(`nest-sheet-${i + 1}.dxf`, writeDXF(result, fullParts, i, tabConfig));
+            zip.file(`nest-sheet-${i + 1}.dxf`, writeDXF(result, fullParts, i, dxfOptions));
           });
           // Also bundle reusable remnants into zip if present
           remnants.forEach(({ sheetIndex, remnant }) => {
@@ -116,6 +120,7 @@ export function useExport() {
           sheetHeight,
           borderGap: sheetBorderGap,
           tabConfig,
+          commonLineCutting,
         };
 
         if (result.sheets.length === 1) {
@@ -144,7 +149,7 @@ export function useExport() {
       setStatus('error');
       setError(err instanceof Error ? err.message : String(err));
     }
-  }, [result, parts, sheetWidth, sheetHeight, sheetBorderGap, exportFormat, tabsEnabled, tabCount, tabWidthMM, getRemnantsForSheets, currentSheetConfig, saveRemnantItem]);
+  }, [result, parts, sheetWidth, sheetHeight, sheetBorderGap, exportFormat, tabsEnabled, tabCount, tabWidthMM, commonLineCutting, getRemnantsForSheets, currentSheetConfig, saveRemnantItem]);
 
   const exportRemnantsOnly = useCallback(async () => {
     const remnants = getRemnantsForSheets();
@@ -190,6 +195,8 @@ export function useExport() {
     setTabCount,
     tabWidthMM,
     setTabWidthMM,
+    commonLineCutting,
+    setCommonLineCutting,
     isTicketOpen,
     setIsTicketOpen,
   };

@@ -28,6 +28,8 @@ export function ExportStepContent() {
     setTabCount,
     tabWidthMM,
     setTabWidthMM,
+    commonLineCutting,
+    setCommonLineCutting,
     isTicketOpen,
     setIsTicketOpen,
   } = useExport();
@@ -111,6 +113,22 @@ export function ExportStepContent() {
             Parts will be cut as continuous, fully closed loops.
           </p>
         )}
+      </Card>
+
+      {/* Common-Line Cutting (Shared Edges) */}
+      <Card className="p-3 space-y-2">
+        <label className="flex items-center gap-1.5 text-xs cursor-pointer font-medium">
+          <input
+            type="checkbox"
+            checked={commonLineCutting}
+            onChange={(e) => setCommonLineCutting(e.target.checked)}
+            className="accent-primary"
+          />
+          Common-line cutting (shared edges)
+        </label>
+        <p className="text-[10px] text-muted-foreground leading-tight">
+          Merges collinear touching edges between adjacent parts onto a single cut path (<span className="text-cyan-500 font-medium">COMMON_CUT</span> layer), eliminating duplicate laser burns and reducing machine cut cycle time.
+        </p>
       </Card>
 
       {/* Primary Download Action */}

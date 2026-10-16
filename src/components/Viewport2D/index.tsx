@@ -12,7 +12,7 @@
  */
 import { useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Maximize, Gauge, Scissors } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Maximize, Gauge, Scissors, Share2 } from 'lucide-react';
 import { useWorkflowStore, selectActiveStep } from '@rapidtool/cad-ui';
 import { boundingBoxMin, centroid, rotateAbout, translate } from '@rapidtool/nest-core';
 import type { Placement, Point, Polygon } from '@rapidtool/nest-core';
@@ -146,6 +146,7 @@ export function Viewport2D() {
   }, [currentSheet, sheetIndex, sheet]);
 
   const { showRemnantOverlay, setShowRemnantOverlay } = useRemnantStore();
+  const [showCommonCutOverlay, setShowCommonCutOverlay] = useState(true);
 
   const previewPlacements = useMemo(
     () => (result || parts.length === 0 ? null : buildPreviewPlacements(parts, sheet.width, sheet.spacing, sheet.borderGap)),
@@ -254,6 +255,28 @@ export function Viewport2D() {
                 </span>
                 <span className="text-[10px] opacity-80 tabular-nums">
                   (+{sheetRemnant.remnantPercentage.toFixed(0)}% stock)
+                </span>
+              </button>
+            )}
+
+            {/* Common Cuts Highlight Toggle */}
+            {currentSheetMetrics && currentSheetMetrics.commonCuts.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowCommonCutOverlay(!showCommonCutOverlay)}
+                className={`flex items-center gap-1 px-2 py-0.5 rounded-md border text-xs cursor-pointer transition-colors ${
+                  showCommonCutOverlay
+                    ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-600 dark:text-cyan-400 font-semibold'
+                    : 'border-border bg-card/60 text-muted-foreground hover:bg-secondary'
+                }`}
+                title="Toggle display of shared common-cut lines"
+              >
+                <Share2 className="h-3 w-3 text-cyan-500" />
+                <span>
+                  Common Cuts: {currentSheetMetrics.commonCuts.length}
+                </span>
+                <span className="text-[10px] opacity-80 tabular-nums">
+                  (-{currentSheetMetrics.commonCutLengthM.toFixed(1)}m)
                 </span>
               </button>
             )}
@@ -497,6 +520,25 @@ export function Viewport2D() {
                 </g>
               );
             })}
+
+            {/* Common Cut Shared Seams Overlay */}
+            {result && showCommonCutOverlay && currentSheetMetrics?.commonCuts && currentSheetMetrics.commonCuts.length > 0 && (
+              <g pointerEvents="none">
+                {currentSheetMetrics.commonCuts.map((cut, idx) => (
+                  <line
+                    key={idx}
+                    x1={cut.start.x}
+                    y1={cut.start.y}
+                    x2={cut.end.x}
+                    y2={cut.end.y}
+                    stroke="#06b6d4"
+                    strokeWidth={2.5}
+                    strokeLinecap="round"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                ))}
+              </g>
+            )}
           </g>
         </svg>
       </div>

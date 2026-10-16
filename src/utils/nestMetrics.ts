@@ -5,8 +5,8 @@
  * scrap area), total parts area, and linear cut length (meters) for individual
  * sheets and the complete nesting job.
  */
-import { area, perimeterLength, calculateSheetRemnant } from '@rapidtool/nest-core';
-import type { NestResult, NestSheet, Polygon, SheetConfig, SheetRemnant } from '@rapidtool/nest-core';
+import { area, perimeterLength, calculateSheetRemnant, findSheetCommonCuts } from '@rapidtool/nest-core';
+import type { NestResult, NestSheet, Polygon, SheetConfig, SheetRemnant, CommonCutSegment } from '@rapidtool/nest-core';
 import type { PartMeta } from '@/stores/nestStore';
 import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
@@ -21,6 +21,10 @@ export interface SheetYieldMetrics {
   usableYieldPct: number;
   scrapAreaMM2: number;
   totalCutLengthM: number;
+  commonCutLengthM: number;
+  effectiveCutLengthM: number;
+  cutSavingsPct: number;
+  commonCuts: CommonCutSegment[];
   remnant: SheetRemnant | null;
 }
 
@@ -36,6 +40,9 @@ export interface JobYieldMetrics {
   overallGrossYieldPct: number;
   overallUsableYieldPct: number;
   totalCutLengthM: number;
+  totalCommonCutLengthM: number;
+  effectiveCutLengthM: number;
+  overallCutSavingsPct: number;
   totalRemnantAreaMM2: number;
   overallRemnantPct: number;
   overallNetScrapPct: number;
@@ -91,6 +98,16 @@ export function calculateSheetMetrics(
     netPlacedAreaMM2,
   );
 
+  const commonCutResult = findSheetCommonCuts(
+    sheet,
+    sheetIndex,
+    (id: string) => geometryCache.get(id),
+  );
+  const totalCutLengthM = totalPerimeterMM / 1000;
+  const commonCutLengthM = commonCutResult.totalCommonLengthMM / 1000;
+  const effectiveCutLengthM = Math.max(0, totalCutLengthM - commonCutLengthM);
+  const cutSavingsPct = totalCutLengthM > 0 ? (commonCutLengthM / totalCutLengthM) * 100 : 0;
+
   return {
     sheetIndex,
     totalPlacements: sheet.placements.length,
@@ -100,7 +117,11 @@ export function calculateSheetMetrics(
     grossYieldPct,
     usableYieldPct,
     scrapAreaMM2,
-    totalCutLengthM: totalPerimeterMM / 1000,
+    totalCutLengthM,
+    commonCutLengthM,
+    effectiveCutLengthM,
+    cutSavingsPct,
+    commonCuts: commonCutResult.commonSegments,
     remnant,
   };
 }
@@ -125,6 +146,9 @@ export function calculateJobMetrics(
   const totalGrossAreaMM2 = sheetMetrics.reduce((sum, s) => sum + s.grossSheetAreaMM2, 0);
   const totalUsableAreaMM2 = sheetMetrics.reduce((sum, s) => sum + s.usableSheetAreaMM2, 0);
   const totalCutLengthM = sheetMetrics.reduce((sum, s) => sum + s.totalCutLengthM, 0);
+  const totalCommonCutLengthM = sheetMetrics.reduce((sum, s) => sum + s.commonCutLengthM, 0);
+  const effectiveCutLengthM = Math.max(0, totalCutLengthM - totalCommonCutLengthM);
+  const overallCutSavingsPct = totalCutLengthM > 0 ? (totalCommonCutLengthM / totalCutLengthM) * 100 : 0;
   const totalRemnantAreaMM2 = sheetMetrics.reduce((sum, s) => sum + (s.remnant?.totalRemnantAreaMM2 ?? 0), 0);
 
   const overallGrossYieldPct = totalGrossAreaMM2 > 0 ? (totalNetPlacedAreaMM2 / totalGrossAreaMM2) * 100 : 0;
@@ -144,6 +168,9 @@ export function calculateJobMetrics(
     overallGrossYieldPct,
     overallUsableYieldPct,
     totalCutLengthM,
+    totalCommonCutLengthM,
+    effectiveCutLengthM,
+    overallCutSavingsPct,
     totalRemnantAreaMM2,
     overallRemnantPct,
     overallNetScrapPct,

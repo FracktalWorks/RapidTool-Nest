@@ -39,9 +39,12 @@
  */
 import type { NestResult, Part, Point, Polygon } from '../types';
 import { applyTabs, centroid, rotateAbout, translate } from '../geometry/polygon';
+import { findSheetCommonCuts } from '../common-cut/commonCut';
+import { decomposePolygonOuterSegments } from '../common-cut/commonCutWriter';
 
 const INSUNITS_MILLIMETERS = 4;
 const BEND_LAYER_NAME = 'BEND';
+const COMMON_CUT_LAYER_NAME = 'COMMON_CUT';
 
 /** Defaults matching common shop practice for a small-to-medium light-gauge part; adjustable later, not yet exposed per-part. */
 export const DEFAULT_TAB_COUNT = 4;
@@ -53,13 +56,18 @@ export interface TabConfig {
   tabWidthMM: number;
 }
 
+export interface DxfWriterOptions {
+  tabConfig?: TabConfig;
+  commonLineCutting?: boolean;
+}
+
 function formatCoord(n: number): string {
   return n.toFixed(6);
 }
 
-function writeLwPolyline(lines: string[], outline: readonly Point[], closed: boolean): void {
+function writeLwPolyline(lines: string[], outline: readonly Point[], closed: boolean, layer = '0'): void {
   lines.push('0', 'LWPOLYLINE');
-  lines.push('8', '0'); // layer 0 — no layer scheme defined yet (docs/PRD.md doesn't call for one)
+  lines.push('8', layer);
   lines.push('100', 'AcDbEntity');
   lines.push('100', 'AcDbPolyline');
   lines.push('90', String(outline.length));
@@ -72,23 +80,19 @@ function writeLwPolyline(lines: string[], outline: readonly Point[], closed: boo
 
 /**
  * Writes an outline as one closed LWPOLYLINE, or — when `tabConfig.enabled`
- * — as several open LWPOLYLINEs with a gap left at each tab position (the
- * un-cut "tab" itself is simply never drawn; see `applyTabs`'s own comment
- * in geometry/polygon.ts). Holes are never tabbed, only the outer outline —
- * callers pass the hole polygon straight to `writeLwPolyline` instead.
+ * — as several open LWPOLYLINEs with a gap left at each tab position.
  */
-function writeOutlineWithTabs(lines: string[], outline: Polygon, tabConfig: TabConfig | undefined): void {
+function writeOutlineWithTabs(lines: string[], outline: Polygon, tabConfig: TabConfig | undefined, layer = '0'): void {
   if (!tabConfig?.enabled) {
-    writeLwPolyline(lines, outline, true);
+    writeLwPolyline(lines, outline, true, layer);
     return;
   }
   const segments = applyTabs(outline, tabConfig.tabCount, tabConfig.tabWidthMM);
   if (segments.length === 1 && segments[0] === outline) {
-    // applyTabs declined (degenerate config) — fall back to a normal closed cut.
-    writeLwPolyline(lines, outline, true);
+    writeLwPolyline(lines, outline, true, layer);
     return;
   }
-  for (const segment of segments) writeLwPolyline(lines, segment, false);
+  for (const segment of segments) writeLwPolyline(lines, segment, false, layer);
 }
 
 function writeBendLine(lines: string[], start: Point, end: Point): void {
@@ -100,11 +104,33 @@ function writeBendLine(lines: string[], start: Point, end: Point): void {
   lines.push('21', formatCoord(end.y));
 }
 
-export function writeDXF(result: NestResult, parts: Part[], sheetIndex: number, tabConfig?: TabConfig): string {
+function writeCommonCutLine(lines: string[], start: Point, end: Point): void {
+  lines.push('0', 'LINE');
+  lines.push('8', COMMON_CUT_LAYER_NAME);
+  lines.push('10', formatCoord(start.x));
+  lines.push('20', formatCoord(start.y));
+  lines.push('11', formatCoord(end.x));
+  lines.push('21', formatCoord(end.y));
+}
+
+export function writeDXF(
+  result: NestResult,
+  parts: Part[],
+  sheetIndex: number,
+  optionsOrTabConfig?: TabConfig | DxfWriterOptions,
+): string {
   const sheet = result.sheets[sheetIndex];
   if (!sheet) {
     throw new Error(`writeDXF: sheet index ${sheetIndex} out of range (result has ${result.sheets.length} sheet(s))`);
   }
+
+  // Normalize options
+  const options: DxfWriterOptions =
+    optionsOrTabConfig && 'enabled' in optionsOrTabConfig
+      ? { tabConfig: optionsOrTabConfig }
+      : (optionsOrTabConfig ?? {});
+
+  const { tabConfig, commonLineCutting = false } = options;
 
   const partsById = new Map(parts.map((p) => [p.id, p]));
   const lines: string[] = [];
@@ -115,23 +141,45 @@ export function writeDXF(result: NestResult, parts: Part[], sheetIndex: number, 
   lines.push('0', 'ENDSEC');
 
   lines.push('0', 'SECTION', '2', 'TABLES');
-  lines.push('0', 'TABLE', '2', 'LAYER', '70', '1');
+  lines.push('0', 'TABLE', '2', 'LAYER', '70', '2');
   lines.push('0', 'LAYER', '2', BEND_LAYER_NAME, '70', '0', '62', '1', '6', 'DASHED');
+  lines.push('0', 'LAYER', '2', COMMON_CUT_LAYER_NAME, '70', '0', '62', '4', '6', 'CONTINUOUS'); // Color 4 = Cyan
   lines.push('0', 'ENDTAB');
   lines.push('0', 'ENDSEC');
 
   lines.push('0', 'SECTION', '2', 'ENTITIES');
+
+  // Detect common lines if enabled
+  const commonCutResult = commonLineCutting
+    ? findSheetCommonCuts(sheet, sheetIndex, (id) => partsById.get(id)?.outline)
+    : null;
+
+  const hasCommonCuts = commonCutResult && commonCutResult.commonSegments.length > 0;
+
+  // Emit shared common cut lines once on COMMON_CUT layer
+  if (hasCommonCuts) {
+    for (const seg of commonCutResult.commonSegments) {
+      writeCommonCutLine(lines, seg.start, seg.end);
+    }
+  }
+
   for (const placement of sheet.placements) {
     const part = partsById.get(placement.partId);
     if (!part) continue; // defensive — every placement should reference a known part
     const pivot = centroid(part.outline);
     const outline = translate(rotateAbout(part.outline, placement.rotationDeg, pivot), placement.x, placement.y);
-    writeOutlineWithTabs(lines, outline, tabConfig);
-    // Holes ride along as their own closed LWPOLYLINE, transformed by the
-    // exact same rotate+translate as the outer outline — this is standard
-    // DXF practice for a part with internal cutouts (two-plus nested closed
-    // polylines in the same file), which downstream CAM/laser software
-    // already knows how to interpret. Never tabbed — see writeOutlineWithTabs.
+
+    if (hasCommonCuts) {
+      // Decompose outline and emit only non-shared boundary segments
+      const outerSegments = decomposePolygonOuterSegments(outline, commonCutResult.commonSegments);
+      for (const seg of outerSegments) {
+        writeLwPolyline(lines, [seg.start, seg.end], false);
+      }
+    } else {
+      writeOutlineWithTabs(lines, outline, tabConfig);
+    }
+
+    // Holes ride along as their own closed LWPOLYLINE (never tabbed or common-cut)
     for (const hole of part.holes ?? []) {
       writeLwPolyline(lines, translate(rotateAbout(hole, placement.rotationDeg, pivot), placement.x, placement.y), true);
     }

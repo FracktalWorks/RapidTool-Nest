@@ -14,6 +14,8 @@
 import type { NestResult, Part, Point } from '../types';
 import type { TabConfig } from '../dxf/writer';
 import { applyTabs, centroid, rotateAbout, translate } from '../geometry/polygon';
+import { findSheetCommonCuts } from '../common-cut/commonCut';
+import { decomposePolygonOuterSegments } from '../common-cut/commonCutWriter';
 
 export interface SvgWriterOptions {
   sheetWidth: number;
@@ -21,6 +23,7 @@ export interface SvgWriterOptions {
   borderGap?: number;
   tabConfig?: TabConfig;
   includeSheetBoundary?: boolean;
+  commonLineCutting?: boolean;
 }
 
 function formatNum(n: number): string {
@@ -49,12 +52,34 @@ export function writeSVG(
     );
   }
 
-  const { sheetWidth, sheetHeight, borderGap = 0, tabConfig, includeSheetBoundary = true } = options;
+  const {
+    sheetWidth,
+    sheetHeight,
+    borderGap = 0,
+    tabConfig,
+    includeSheetBoundary = true,
+    commonLineCutting = false,
+  } = options;
   const partsById = new Map(parts.map((p) => [p.id, p]));
 
   const outerPaths: string[] = [];
   const holePaths: string[] = [];
   const bendLineElements: string[] = [];
+  const commonCutElements: string[] = [];
+
+  const commonCutResult = commonLineCutting
+    ? findSheetCommonCuts(sheet, sheetIndex, (id) => partsById.get(id)?.outline)
+    : null;
+
+  const hasCommonCuts = commonCutResult && commonCutResult.commonSegments.length > 0;
+
+  if (hasCommonCuts) {
+    for (const cs of commonCutResult.commonSegments) {
+      commonCutElements.push(
+        `    <line class="common-cut" x1="${formatNum(cs.start.x)}" y1="${formatNum(cs.start.y)}" x2="${formatNum(cs.end.x)}" y2="${formatNum(cs.end.y)}" />`,
+      );
+    }
+  }
 
   for (const placement of sheet.placements) {
     const part = partsById.get(placement.partId);
@@ -67,8 +92,13 @@ export function writeSVG(
       placement.y,
     );
 
-    // Outer contour with optional holding tabs
-    if (tabConfig?.enabled) {
+    // Outer contour with optional holding tabs or common cut decomposition
+    if (hasCommonCuts) {
+      const segments = decomposePolygonOuterSegments(placedOutline, commonCutResult.commonSegments);
+      for (const seg of segments) {
+        outerPaths.push(`M ${formatNum(seg.start.x)} ${formatNum(seg.start.y)} L ${formatNum(seg.end.x)} ${formatNum(seg.end.y)}`);
+      }
+    } else if (tabConfig?.enabled) {
       const segments = applyTabs(placedOutline, tabConfig.tabCount, tabConfig.tabWidthMM);
       if (segments.length === 1 && segments[0] === placedOutline) {
         outerPaths.push(ringToPathD(placedOutline, true));
@@ -111,6 +141,7 @@ export function writeSVG(
     `      .margin-line { stroke: #94a3b8; stroke-width: 0.3; stroke-dasharray: 4,4; fill: none; }`,
     `      .cut-interior { stroke: #2563eb; stroke-width: 0.35; fill: none; stroke-linecap: round; stroke-linejoin: round; }`,
     `      .cut-outer { stroke: #e11d48; stroke-width: 0.35; fill: none; stroke-linecap: round; stroke-linejoin: round; }`,
+    `      .common-cut { stroke: #06b6d4; stroke-width: 0.4; fill: none; stroke-linecap: round; stroke-linejoin: round; }`,
     `      .bend-line { stroke: #f59e0b; stroke-width: 0.3; stroke-dasharray: 2,1; }`,
     `    </style>`,
     `  </defs>`,
@@ -124,6 +155,12 @@ export function writeSVG(
         `    <rect class="margin-line" x="${formatNum(borderGap)}" y="${formatNum(borderGap)}" width="${formatNum(sheetWidth - 2 * borderGap)}" height="${formatNum(sheetHeight - 2 * borderGap)}" />`,
       );
     }
+    svgLines.push(`  </g>`);
+  }
+
+  if (commonCutElements.length > 0) {
+    svgLines.push(`  <g id="common-cut-lines">`);
+    svgLines.push(...commonCutElements);
     svgLines.push(`  </g>`);
   }
 
