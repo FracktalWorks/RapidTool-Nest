@@ -126,7 +126,7 @@ const Y_EPSILON = 1e-6;
  * Revisit with real per-bend-direction geometry if the fixed default proves
  * wrong in practice.
  */
-const DEFAULT_BEND_CLEARANCE_MM = 20;
+export const DEFAULT_BEND_CLEARANCE_MM = 20;
 
 interface PlacedRect {
   x: number;

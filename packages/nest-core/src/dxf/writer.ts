@@ -45,6 +45,8 @@ import { decomposePolygonOuterSegments } from '../common-cut/commonCutWriter';
 const INSUNITS_MILLIMETERS = 4;
 const BEND_LAYER_NAME = 'BEND';
 const COMMON_CUT_LAYER_NAME = 'COMMON_CUT';
+export const OUTER_LAYER_NAME = 'OUTER_PROFILES';
+export const INTERIOR_LAYER_NAME = 'INTERIOR_PROFILES';
 
 /** Defaults matching common shop practice for a small-to-medium light-gauge part; adjustable later, not yet exposed per-part. */
 export const DEFAULT_TAB_COUNT = 4;
@@ -65,7 +67,7 @@ function formatCoord(n: number): string {
   return n.toFixed(6);
 }
 
-function writeLwPolyline(lines: string[], outline: readonly Point[], closed: boolean, layer = '0'): void {
+function writeLwPolyline(lines: string[], outline: readonly Point[], closed: boolean, layer = OUTER_LAYER_NAME): void {
   lines.push('0', 'LWPOLYLINE');
   lines.push('8', layer);
   lines.push('100', 'AcDbEntity');
@@ -82,7 +84,7 @@ function writeLwPolyline(lines: string[], outline: readonly Point[], closed: boo
  * Writes an outline as one closed LWPOLYLINE, or — when `tabConfig.enabled`
  * — as several open LWPOLYLINEs with a gap left at each tab position.
  */
-function writeOutlineWithTabs(lines: string[], outline: Polygon, tabConfig: TabConfig | undefined, layer = '0'): void {
+function writeOutlineWithTabs(lines: string[], outline: Polygon, tabConfig: TabConfig | undefined, layer = OUTER_LAYER_NAME): void {
   if (!tabConfig?.enabled) {
     writeLwPolyline(lines, outline, true, layer);
     return;
@@ -141,8 +143,10 @@ export function writeDXF(
   lines.push('0', 'ENDSEC');
 
   lines.push('0', 'SECTION', '2', 'TABLES');
-  lines.push('0', 'TABLE', '2', 'LAYER', '70', '2');
-  lines.push('0', 'LAYER', '2', BEND_LAYER_NAME, '70', '0', '62', '1', '6', 'DASHED');
+  lines.push('0', 'TABLE', '2', 'LAYER', '70', '4');
+  lines.push('0', 'LAYER', '2', OUTER_LAYER_NAME, '70', '0', '62', '7', '6', 'CONTINUOUS');
+  lines.push('0', 'LAYER', '2', INTERIOR_LAYER_NAME, '70', '0', '62', '1', '6', 'CONTINUOUS');
+  lines.push('0', 'LAYER', '2', BEND_LAYER_NAME, '70', '0', '62', '2', '6', 'DASHED');
   lines.push('0', 'LAYER', '2', COMMON_CUT_LAYER_NAME, '70', '0', '62', '4', '6', 'CONTINUOUS'); // Color 4 = Cyan
   lines.push('0', 'ENDTAB');
   lines.push('0', 'ENDSEC');
@@ -173,15 +177,15 @@ export function writeDXF(
       // Decompose outline and emit only non-shared boundary segments
       const outerSegments = decomposePolygonOuterSegments(outline, commonCutResult.commonSegments);
       for (const seg of outerSegments) {
-        writeLwPolyline(lines, [seg.start, seg.end], false);
+        writeLwPolyline(lines, [seg.start, seg.end], false, OUTER_LAYER_NAME);
       }
     } else {
-      writeOutlineWithTabs(lines, outline, tabConfig);
+      writeOutlineWithTabs(lines, outline, tabConfig, OUTER_LAYER_NAME);
     }
 
-    // Holes ride along as their own closed LWPOLYLINE (never tabbed or common-cut)
+    // Holes ride along as their own closed LWPOLYLINE (never tabbed or common-cut) on INTERIOR_PROFILES layer
     for (const hole of part.holes ?? []) {
-      writeLwPolyline(lines, translate(rotateAbout(hole, placement.rotationDeg, pivot), placement.x, placement.y), true);
+      writeLwPolyline(lines, translate(rotateAbout(hole, placement.rotationDeg, pivot), placement.x, placement.y), true, INTERIOR_LAYER_NAME);
     }
     for (const bendLine of part.bendLines ?? []) {
       const [rotatedStart, rotatedEnd] = rotateAbout([bendLine.start, bendLine.end], placement.rotationDeg, pivot);
