@@ -14,6 +14,8 @@ export interface SheetState {
   /** Margin reserved on all four sides of the sheet, in millimetres. See nest-core's `SheetConfig.borderGap`. */
   borderGap: number;
   sheetCount: number;
+  /** Optional clearance (in mm) between parts with fold lines. 0 = match spacing. */
+  bendClearance?: number;
 }
 
 interface SheetActions {
@@ -28,6 +30,7 @@ const DEFAULT_SHEET: SheetState = {
   spacing: 3,
   borderGap: 5, // mm — matches the default shown in competitor tooling's own sheet-setting screens
   sheetCount: 1,
+  bendClearance: 0,
 };
 
 export const useSheetStore = create<SheetState & SheetActions>()(

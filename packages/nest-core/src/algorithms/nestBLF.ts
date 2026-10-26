@@ -142,8 +142,15 @@ interface PlacedInstance {
 }
 
 /** The spacing two instances actually need apart — the base kerf gap, widened to bend clearance if either one has a bend line. */
-function effectiveSpacing(aHasBendLines: boolean, bHasBendLines: boolean, baseSpacing: number): number {
-  return aHasBendLines || bHasBendLines ? Math.max(baseSpacing, DEFAULT_BEND_CLEARANCE_MM) : baseSpacing;
+function effectiveSpacing(
+  aHasBendLines: boolean,
+  bHasBendLines: boolean,
+  baseSpacing: number,
+  bendClearance?: number,
+): number {
+  if (!aHasBendLines && !bHasBendLines) return baseSpacing;
+  const clearance = bendClearance !== undefined ? (bendClearance > 0 ? bendClearance : baseSpacing) : DEFAULT_BEND_CLEARANCE_MM;
+  return Math.max(baseSpacing, clearance);
 }
 
 interface Shelf {
@@ -239,10 +246,11 @@ function candidateCollides(
   candidateRect: PlacedRect,
   placed: PlacedInstance[],
   baseSpacing: number,
+  bendClearance?: number,
 ): boolean {
   let translated: Polygon | null = null;
   for (const p of placed) {
-    const spacing = effectiveSpacing(instanceHasBendLines, p.hasBendLines, baseSpacing);
+    const spacing = effectiveSpacing(instanceHasBendLines, p.hasBendLines, baseSpacing, bendClearance);
     if (!rectsOverlap(candidateRect, p.rect, spacing)) continue;
     if (!translated) translated = translate(rotatedHull, dx, dy);
     if (polygonsCollide(translated, p.hull, spacing)) return true;
@@ -262,11 +270,17 @@ function candidateCollides(
  * cost reason as the shelf search itself. Sorted ascending so the caller
  * can take the first feasible one.
  */
-function generateShelfXCandidates(items: PlacedInstance[], shelfY: number, instanceHasBendLines: boolean, baseSpacing: number): number[] {
+function generateShelfXCandidates(
+  items: PlacedInstance[],
+  shelfY: number,
+  instanceHasBendLines: boolean,
+  baseSpacing: number,
+  bendClearance?: number,
+): number[] {
   const recent = items.length > SHELF_WINDOW ? items.slice(-SHELF_WINDOW) : items;
   const xs = new Set<number>([0]);
   for (const p of recent) {
-    const spacing = effectiveSpacing(instanceHasBendLines, p.hasBendLines, baseSpacing);
+    const spacing = effectiveSpacing(instanceHasBendLines, p.hasBendLines, baseSpacing, bendClearance);
     xs.add(p.rect.x + p.rect.width + spacing);
     for (const v of p.hull) {
       if (Math.abs(v.y - shelfY) < Y_EPSILON) xs.add(v.x);
@@ -292,7 +306,7 @@ function findXOnShelf(
     const candidateRect: PlacedRect = { x, y: shelfY, width, height };
     const dx = x - rotatedMin.x;
     const dy = shelfY - rotatedMin.y;
-    if (candidateCollides(rotatedHull, instanceHasBendLines, dx, dy, candidateRect, placed, sheet.spacing)) continue;
+    if (candidateCollides(rotatedHull, instanceHasBendLines, dx, dy, candidateRect, placed, sheet.spacing, sheet.bendClearance)) continue;
     return x;
   }
   return null;
@@ -327,7 +341,9 @@ function tryPlaceOnSheet(state: SheetState, instance: Instance, sheet: SheetConf
   // for no benefit; this alone cut a 1600-instance stress case from ~13s
   // back down near the pre-shelf-rewrite baseline.
   const shelvesToTry = state.shelves.length > SHELF_WINDOW ? state.shelves.slice(-SHELF_WINDOW) : state.shelves;
-  const shelfXCandidates = shelvesToTry.map((shelf) => generateShelfXCandidates(shelf.items, shelf.yStart, instance.hasBendLines, sheet.spacing));
+  const shelfXCandidates = shelvesToTry.map((shelf) =>
+    generateShelfXCandidates(shelf.items, shelf.yStart, instance.hasBendLines, sheet.spacing, sheet.bendClearance),
+  );
 
   for (const rotationDeg of instance.rotations) {
     const rotatedHull = convexHull(rotate(instance.outline, rotationDeg));
@@ -338,11 +354,13 @@ function tryPlaceOnSheet(state: SheetState, instance: Instance, sheet: SheetConf
       const shelf = shelvesToTry[i];
       if (height > shelf.height) continue; // wouldn't fit this shelf's already-fixed height
       const waste = shelf.height - height;
-      if (waste >= bestWaste) continue; // can't possibly beat the current best from this shelf
+      if (waste > bestWaste) continue; // can't beat the current best from this shelf
       const x = findXOnShelf(shelfXCandidates[i], rotatedHull, instance.hasBendLines, rotatedMin, width, height, shelf.yStart, state.placed, sheet);
       if (x === null) continue;
-      bestWaste = waste;
-      best = { x, y: shelf.yStart, rotationDeg, width, height, rotatedHull, rotatedMin };
+      if (waste < bestWaste || (best && x < best.x)) {
+        bestWaste = waste;
+        best = { x, y: shelf.yStart, rotationDeg, width, height, rotatedHull, rotatedMin };
+      }
     }
   }
 
@@ -359,19 +377,19 @@ function tryPlaceOnSheet(state: SheetState, instance: Instance, sheet: SheetConf
     // base kerf gap alone, but not once bend clearance can widen the
     // required gap beyond it) is what actually proves this placement safe.
     const lastShelfHasBendLines = last?.items.some((item) => item.hasBendLines) ?? false;
-    const gap = effectiveSpacing(instance.hasBendLines, lastShelfHasBendLines, sheet.spacing);
+    const gap = effectiveSpacing(instance.hasBendLines, lastShelfHasBendLines, sheet.spacing, sheet.bendClearance);
     const nextY = last ? last.yStart + last.height + gap : 0;
     let smallestHeight = Infinity;
     for (const rotationDeg of instance.rotations) {
       const rotatedHull = convexHull(rotate(instance.outline, rotationDeg));
       const { width, height } = boundingBox(rotatedHull);
       if (width > sheet.width || nextY + height > sheet.height) continue;
-      if (height >= smallestHeight) continue;
+      if (height > smallestHeight) continue;
       const rotatedMin = boundingBoxMin(rotatedHull);
       const dx = 0 - rotatedMin.x;
       const dy = nextY - rotatedMin.y;
       const candidateRect: PlacedRect = { x: 0, y: nextY, width, height };
-      if (candidateCollides(rotatedHull, instance.hasBendLines, dx, dy, candidateRect, state.placed, sheet.spacing)) continue;
+      if (candidateCollides(rotatedHull, instance.hasBendLines, dx, dy, candidateRect, state.placed, sheet.spacing, sheet.bendClearance)) continue;
       smallestHeight = height;
       best = { x: 0, y: nextY, rotationDeg, width, height, rotatedHull, rotatedMin };
     }
@@ -405,6 +423,61 @@ function partFitsSheetInSomeRotation(part: Part, sheet: SheetConfig): boolean {
     const { width, height } = boundingBox(rotate(part.outline, deg));
     return width <= sheet.width && height <= sheet.height;
   });
+}
+
+/**
+ * Downward gravity compaction pass:
+ * Takes the shelf-placed instances and slides them downward along Y as far
+ * as geometrically possible without colliding with any settled items below or
+ * crossing the usable sheet floor (y = 0).
+ *
+ * This eliminates the dead vertical space caused by rigid shelf bounding-box
+ * ceilings (e.g. where an irregular part's localized tab forces an entire
+ * shelf upwards).
+ */
+function compactSheetPlacementsDownward(state: SheetState, sheet: SheetConfig): void {
+  if (state.placed.length <= 1) return;
+
+  // Order indices by current rect.y ascending so lower items settle first
+  const order = state.placed.map((_, i) => i).sort((a, b) => state.placed[a].rect.y - state.placed[b].rect.y);
+  const settledIndices: number[] = [];
+
+  for (const idx of order) {
+    const item = state.placed[idx];
+    const initialY = item.rect.y;
+    let bestY = initialY;
+
+    // Fast coarse step down (5mm), then fine step down (1mm)
+    for (const step of [5, 1]) {
+      let targetY = bestY - step;
+      while (targetY >= 0) {
+        const dy = targetY - initialY;
+        const testRect: PlacedRect = { ...item.rect, y: targetY };
+        const testHull = translate(item.hull, 0, dy);
+
+        let collides = false;
+        for (const sIdx of settledIndices) {
+          const other = state.placed[sIdx];
+          const spacing = effectiveSpacing(item.hasBendLines, other.hasBendLines, sheet.spacing, sheet.bendClearance);
+          if (rectsOverlap(testRect, other.rect, spacing) && polygonsCollide(testHull, other.hull, spacing)) {
+            collides = true;
+            break;
+          }
+        }
+        if (collides) break;
+        bestY = targetY;
+        targetY -= step;
+      }
+    }
+
+    if (bestY < initialY) {
+      const totalDy = bestY - initialY;
+      item.rect.y = bestY;
+      item.hull = translate(item.hull, 0, totalDy);
+      state.placements[idx].y += totalDy;
+    }
+    settledIndices.push(idx);
+  }
 }
 
 /**
@@ -453,6 +526,11 @@ export function nestBLF(parts: Part[], sheet: SheetConfig): NestResult {
       }
     }
     // else: sheet budget exhausted — instance stays unplaced, reflected in requested vs. placed
+  }
+
+  // Automatically settle each sheet downward to eliminate artificial shelf gaps
+  for (const state of sheetsState) {
+    compactSheetPlacementsDownward(state, usableSheet);
   }
 
   const sheets: NestSheet[] = sheetsState.map((state) => ({

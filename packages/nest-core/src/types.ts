@@ -66,6 +66,8 @@ export interface SheetConfig {
    */
   borderGap: number;
   sheetCount: number;
+  /** Optional press-brake clearance (in mm) between parts with fold lines. If undefined or 0, uses spacing. */
+  bendClearance?: number;
 }
 
 /** One part instance placed on one sheet. */

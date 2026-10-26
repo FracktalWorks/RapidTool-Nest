@@ -15,7 +15,7 @@ import {
 } from '../presets';
 
 export function SheetSetupStepContent() {
-  const { width, height, spacing, borderGap, sheetCount, updateSheet } =
+  const { width, height, spacing, borderGap, sheetCount, bendClearance, updateSheet } =
     useSheetStore(
       useShallow((s) => ({
         width: s.width,
@@ -23,6 +23,7 @@ export function SheetSetupStepContent() {
         spacing: s.spacing,
         borderGap: s.borderGap,
         sheetCount: s.sheetCount,
+        bendClearance: s.bendClearance,
         updateSheet: s.updateSheet,
       })),
     );
@@ -213,6 +214,32 @@ export function SheetSetupStepContent() {
             min={0}
             onChange={(v) => updateSheet({ borderGap: Math.max(0, v) })}
           />
+        </div>
+
+        {/* Press-brake fold line clearance */}
+        <div className="rounded-md border border-border/60 bg-muted/20 p-2 space-y-1.5">
+          <label className="flex items-center justify-between text-xs font-medium cursor-pointer">
+            <span className="text-foreground">Press-Brake Bend Clearance</span>
+            <input
+              type="checkbox"
+              checked={!!bendClearance && bendClearance > 0}
+              onChange={(e) => updateSheet({ bendClearance: e.target.checked ? 20 : 0 })}
+              className="h-3.5 w-3.5 rounded border-input text-primary focus:ring-1 focus:ring-ring"
+            />
+          </label>
+          {!!bendClearance && bendClearance > 0 ? (
+            <NumberInput
+              label="Fold line clearance"
+              unit="mm"
+              value={bendClearance}
+              min={spacing}
+              onChange={(v) => updateSheet({ bendClearance: Math.max(spacing, v) })}
+            />
+          ) : (
+            <p className="text-[11px] text-muted-foreground">
+              Disabled — standard part gap ({spacing}mm) applies to all edges.
+            </p>
+          )}
         </div>
 
         <NumberInput

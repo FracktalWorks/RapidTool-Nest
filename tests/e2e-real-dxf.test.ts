@@ -32,12 +32,10 @@ import {
   polygonMinDistance,
   boundingBox,
   boundingBoxMin,
-  area,
-  perimeterLength,
   findSheetCommonCuts,
   DEFAULT_BEND_CLEARANCE_MM,
 } from '../packages/nest-core/src/index.ts';
-import type { Part, SheetConfig, Placement, Polygon, NestResult } from '../packages/nest-core/src/types.ts';
+import type { Part, SheetConfig, Placement, Polygon } from '../packages/nest-core/src/types.ts';
 import { geometryCache } from '../src/stores/geometryCache.ts';
 import { holesCache } from '../src/stores/holesCache.ts';
 import { bendLinesCache } from '../src/stores/bendLinesCache.ts';
@@ -228,6 +226,17 @@ async function runEndToEndTests() {
   assert(collisionCount === 0, 'Zero polygon collisions detected across all placed parts');
   assert(bendClearanceViolations === 0, `Zero bend clearance violations (all press-brake parts maintain >= ${DEFAULT_BEND_CLEARANCE_MM} mm clearance)`);
 
+  // Verify user-controlled bend clearance and downward compaction gap reduction
+  const tightSheetConfig: SheetConfig = {
+    ...standardSheetConfig,
+    bendClearance: 3, // 3mm clearance matching spacing
+  };
+  const tightNestResult = nestBLF(sheetMetalParts, tightSheetConfig);
+  assert(tightNestResult.placed === 6, 'Tight-clearance nesting places all 6 parts');
+  const standardMaxY = Math.max(...nestResult.sheets[0].placements.map(p => p.y));
+  const tightMaxY = Math.max(...tightNestResult.sheets[0].placements.map(p => p.y));
+  assert(tightMaxY <= standardMaxY, `Configurable clearance and compaction reduce vertical footprint: ${tightMaxY.toFixed(1)} <= ${standardMaxY.toFixed(1)} mm`);
+
   // Metrics & Yield Calculation
   const metrics = calculateJobMetrics(nestResult, standardSheetConfig, sheetMetalParts);
   assert(metrics !== null, 'Job metrics calculated successfully');
@@ -374,7 +383,6 @@ async function runEndToEndTests() {
     rotationAllowed: [0],
   };
 
-  const commonCutSheet: SheetConfig = { width: 500, height: 500, spacing: 0, borderGap: 5, sheetCount: 1 };
   const mockPlacements: Placement[] = [
     { partId: 'rect-A', x: 10, y: 10, rotationDeg: 0 },
     { partId: 'rect-B', x: 110, y: 10, rotationDeg: 0 }, // touches at x=110 from y=10 to y=110

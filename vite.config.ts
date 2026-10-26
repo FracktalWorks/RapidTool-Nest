@@ -14,4 +14,16 @@ export default defineConfig({
       '@rapidtool/nest-core': fileURLToPath(new URL('./packages/nest-core/src', import.meta.url)),
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'vendor-react': ['react', 'react-dom'],
+          'vendor-utils': ['zustand', 'immer', 'clsx', 'tailwind-merge'],
+          'vendor-jszip': ['jszip'],
+          'vendor-icons': ['lucide-react'],
+        },
+      },
+    },
+  },
 });

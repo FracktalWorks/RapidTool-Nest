@@ -34,6 +34,7 @@ export function useNest() {
       spacing: s.spacing,
       borderGap: s.borderGap,
       sheetCount: s.sheetCount,
+      bendClearance: s.bendClearance,
     })),
   );
   // Assigned inside generate()'s async body, not during render — the
