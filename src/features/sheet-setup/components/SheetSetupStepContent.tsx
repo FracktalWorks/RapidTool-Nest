@@ -3,11 +3,14 @@
  * part gap (spacing), sheet border gap, and available sheet count.
  */
 import { useMemo, useState } from 'react';
-import { ArrowLeftRight, Sparkles, Box, Scissors } from 'lucide-react';
+import { ArrowLeftRight, Sparkles, Box, Scissors, AlertCircle, Maximize } from 'lucide-react';
 import { Card, NumberInput, Button, Badge } from '@rapidtool/cad-ui';
 import { useShallow } from 'zustand/react/shallow';
 import { useSheetStore } from '@/stores/sheetStore';
 import { useRemnantStore } from '@/stores/remnantStore';
+import { useNestStore } from '@/stores/nestStore';
+import { estimateRequiredSheets } from '@/utils/sheetCalculation';
+import { fitsSheetInSomeRotation, largestByMaxDimension } from '@/utils/sheetFit';
 import {
   SHEET_SIZE_PRESETS,
   MATERIAL_PRESETS,
@@ -31,6 +34,23 @@ export function SheetSetupStepContent() {
   const [selectedMaterialId, setSelectedMaterialId] = useState<string>('mild-steel');
 
   const savedRemnants = useRemnantStore((s) => s.savedRemnants);
+  const parts = useNestStore((s) => s.parts);
+  const result = useNestStore((s) => s.result);
+
+  const totalRequested = useMemo(
+    () => parts.reduce((sum, p) => sum + Math.max(0, p.quantity), 0),
+    [parts],
+  );
+
+  const estimatedSheets = useMemo(
+    () =>
+      estimateRequiredSheets(
+        parts,
+        { width, height, spacing, borderGap, sheetCount, bendClearance },
+        result,
+      ),
+    [parts, width, height, spacing, borderGap, sheetCount, bendClearance, result],
+  );
 
   const matchedRemnant = useMemo(() => {
     return savedRemnants.find(
@@ -73,8 +93,51 @@ export function SheetSetupStepContent() {
   const totalAreaM2 = (width * height) / 1_000_000;
   const usableAreaM2 = (usableWidth * usableHeight) / 1_000_000;
 
+  const requestedParts = useMemo(() => parts.filter((p) => p.quantity > 0), [parts]);
+  const largestPart = useMemo(() => largestByMaxDimension(requestedParts), [requestedParts]);
+  const largestFits = useMemo(() => {
+    if (!largestPart) return true;
+    return fitsSheetInSomeRotation(largestPart.bbox, usableWidth, usableHeight);
+  }, [largestPart, usableWidth, usableHeight]);
+
   return (
     <div className="p-4 space-y-3.5">
+      {/* Plate Too Small Warning & 1-Click Auto-Expand Action */}
+      {!largestFits && largestPart && (
+        <Card className="p-3.5 space-y-2.5 bg-destructive/10 border-destructive/40 text-xs">
+          <div className="flex items-center gap-1.5 text-destructive font-semibold">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>Sheet Too Small for Largest Part</span>
+          </div>
+          <p className="text-muted-foreground leading-relaxed">
+            <span className="font-semibold text-foreground truncate max-w-[200px] inline-block align-bottom" title={largestPart.sourceFileName}>
+              {largestPart.sourceFileName}
+            </span>{' '}
+            is{' '}
+            <span className="font-mono font-bold text-destructive">
+              {largestPart.bbox.width.toFixed(0)} × {largestPart.bbox.height.toFixed(0)} mm
+            </span>
+            , which exceeds usable sheet cut area ({usableWidth} × {usableHeight} mm).
+          </p>
+          <Button
+            type="button"
+            onClick={() => {
+              const minW = Math.ceil(Math.min(largestPart.bbox.width, largestPart.bbox.height) + 2 * borderGap + 20);
+              const minH = Math.ceil(Math.max(largestPart.bbox.width, largestPart.bbox.height) + 2 * borderGap + 20);
+              const expandedW = Math.ceil(minW / 100) * 100;
+              const expandedH = Math.ceil(minH / 100) * 100;
+              updateSheet({ width: expandedW, height: expandedH });
+            }}
+            className="w-full text-xs gap-1.5 h-8 bg-destructive text-destructive-foreground hover:bg-destructive/90 font-medium cursor-pointer"
+          >
+            <Maximize className="h-3.5 w-3.5" />
+            <span>
+              Auto-Expand Sheet ({Math.ceil(Math.min(largestPart.bbox.width, largestPart.bbox.height) + 2 * borderGap + 20)} × {Math.ceil(Math.max(largestPart.bbox.width, largestPart.bbox.height) + 2 * borderGap + 20)} mm)
+            </span>
+          </Button>
+        </Card>
+      )}
+
       {/* Sheet Size Preset Selector */}
       <Card className="p-3 space-y-2.5">
         <div className="flex items-center justify-between">
@@ -242,14 +305,30 @@ export function SheetSetupStepContent() {
           )}
         </div>
 
-        <NumberInput
-          label="Available sheet count"
-          value={sheetCount}
-          decimals={0}
-          step={1}
-          min={1}
-          onChange={(v) => updateSheet({ sheetCount: Math.max(1, Math.round(v)) })}
-        />
+        <div className="space-y-1.5">
+          <NumberInput
+            label="Available sheet count"
+            value={sheetCount}
+            decimals={0}
+            step={1}
+            min={1}
+            onChange={(v) => updateSheet({ sheetCount: Math.max(1, Math.round(v)) })}
+          />
+          {totalRequested > 0 && estimatedSheets > sheetCount && (
+            <div className="flex items-center justify-between rounded-md bg-amber-500/10 border border-amber-500/30 p-2 text-[11px]">
+              <span className="text-amber-700 dark:text-amber-400">
+                Batch needs ~{estimatedSheets} sheets for {totalRequested} parts
+              </span>
+              <button
+                type="button"
+                onClick={() => updateSheet({ sheetCount: estimatedSheets })}
+                className="px-2 py-0.5 rounded bg-primary text-primary-foreground font-medium hover:bg-primary/90 cursor-pointer text-[10px]"
+              >
+                Auto-Fit ({estimatedSheets})
+              </button>
+            </div>
+          )}
+        </div>
       </Card>
 
       {/* Material & Kerf Recommendation */}

@@ -8,7 +8,6 @@
  * doesn't exist — this is the client-worker half only.
  */
 import { useCallback, useRef, useState } from 'react';
-import { useShallow } from 'zustand/react/shallow';
 import type { PartMeta } from '@/stores/nestStore';
 import { useNestStore } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
@@ -27,21 +26,17 @@ export function useNest() {
   const [error, setError] = useState<string | null>(null);
   const parts = useNestStore((s) => s.parts);
   const setResult = useNestStore((s) => s.setResult);
-  const sheet = useSheetStore(
-    useShallow((s) => ({
-      width: s.width,
-      height: s.height,
-      spacing: s.spacing,
-      borderGap: s.borderGap,
-      sheetCount: s.sheetCount,
-      bendClearance: s.bendClearance,
-    })),
-  );
+
   // Assigned inside generate()'s async body, not during render — the
   // cancel() a running worker needs to expose to a later, separate click.
   const cancelRunRef = useRef<(() => void) | null>(null);
 
-  const generate = useCallback(async () => {
+  const generate = useCallback(async (sheetCountOverride?: number) => {
+    if (sheetCountOverride && sheetCountOverride > 0) {
+      useSheetStore.getState().updateSheet({ sheetCount: sheetCountOverride });
+    }
+    const currentSheet = useSheetStore.getState();
+
     if (parts.length === 0) {
       setStatus('error');
       setError('No parts imported.');
@@ -60,8 +55,8 @@ export function useNest() {
     // against the *usable* area (inside the border gap), matching what
     // nestBLF itself actually places into.
     const largest = largestByMaxDimension(requestedParts)!;
-    const usableWidth = Math.max(0, sheet.width - 2 * sheet.borderGap);
-    const usableHeight = Math.max(0, sheet.height - 2 * sheet.borderGap);
+    const usableWidth = Math.max(0, currentSheet.width - 2 * currentSheet.borderGap);
+    const usableHeight = Math.max(0, currentSheet.height - 2 * currentSheet.borderGap);
     if (!fitsSheetInSomeRotation(largest.bbox, usableWidth, usableHeight)) {
       setStatus('error');
       setError(plateTooSmallMessage(largest, usableWidth, usableHeight));
@@ -75,7 +70,7 @@ export function useNest() {
         ...meta,
         outline: geometryCache.get(meta.id) ?? [],
       }));
-      const run = runNestInWorker(fullParts, sheet);
+      const run = runNestInWorker(fullParts, currentSheet);
       cancelRunRef.current = run.cancel;
       const result = await run.promise;
       cancelRunRef.current = null;
@@ -97,7 +92,7 @@ export function useNest() {
       setStatus('error');
       setError(err instanceof Error ? err.message : String(err));
     }
-  }, [parts, sheet, setResult]);
+  }, [parts, setResult]);
 
   const cancel = useCallback(() => {
     cancelRunRef.current?.();

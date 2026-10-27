@@ -1,26 +1,135 @@
-import { Button } from '@rapidtool/cad-ui';
+import { useMemo } from 'react';
+import { Button, Card, Badge } from '@rapidtool/cad-ui';
+import { AlertTriangle, CheckCircle2, Sparkles, Plus, Layers } from 'lucide-react';
+import { useNestStore } from '@/stores/nestStore';
+import { useSheetStore } from '@/stores/sheetStore';
+import { estimateRequiredSheets } from '@/utils/sheetCalculation';
 import { useNest } from '../hooks/useNest';
 
 export function NestStepContent() {
   const { status, error, generate, cancel } = useNest();
+  const result = useNestStore((s) => s.result);
+  const parts = useNestStore((s) => s.parts);
+  const sheet = useSheetStore();
+
+  const totalRequested = useMemo(
+    () => parts.reduce((sum, p) => sum + Math.max(0, p.quantity), 0),
+    [parts],
+  );
+
+  const estimatedSheets = useMemo(
+    () => estimateRequiredSheets(parts, sheet, result),
+    [parts, sheet, result],
+  );
+
+  const isPartial = result && result.placed < result.requested;
+  const isFull = result && result.placed === result.requested && result.placed > 0;
 
   return (
-    <div className="p-4 space-y-3">
+    <div className="p-4 space-y-3.5">
+      {/* Primary Nest Action Button */}
       {status === 'running' ? (
         <Button className="w-full" variant="outline" onClick={cancel}>
-          Cancel
+          Cancel Nesting
         </Button>
       ) : (
-        <Button className="w-full" onClick={generate}>
-          Nest
+        <Button className="w-full" onClick={() => generate()}>
+          {result ? 'Re-Nest' : 'Nest'}
         </Button>
       )}
+
       {status === 'running' && (
-        <p className="text-xs text-muted-foreground">Nesting… running in the background, safe to cancel.</p>
+        <p className="text-xs text-muted-foreground animate-pulse">
+          Nesting… running in the background worker, safe to cancel.
+        </p>
       )}
-      {status === 'cancelled' && <p className="text-xs text-muted-foreground">Nest cancelled.</p>}
+      {status === 'cancelled' && (
+        <p className="text-xs text-muted-foreground">Nest cancelled.</p>
+      )}
       {error && <p className="text-xs text-destructive">{error}</p>}
-      {status === 'success' && <p className="text-xs text-muted-foreground">Nest complete — see Review.</p>}
+
+      {/* Partial Placement Action Card */}
+      {isPartial && status !== 'running' && (
+        <Card className="p-3.5 space-y-3 bg-amber-500/10 border-amber-500/30">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5">
+              <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0" />
+              <span className="text-xs font-semibold text-amber-700 dark:text-amber-400">
+                Partial Placement
+              </span>
+            </div>
+            <Badge variant="secondary" className="text-[10px] font-mono">
+              {result.placed} / {result.requested} placed
+            </Badge>
+          </div>
+
+          <p className="text-xs text-muted-foreground leading-relaxed">
+            <span className="font-medium text-foreground">
+              {result.requested - result.placed} of {result.requested} parts
+            </span>{' '}
+            could not fit on the current sheet allocation ({sheet.sheetCount} sheet{sheet.sheetCount === 1 ? '' : 's'}).
+          </p>
+
+          <div className="pt-1 space-y-2">
+            <Button
+              className="w-full text-xs gap-1.5 h-8 bg-primary text-primary-foreground hover:bg-primary/90 font-medium cursor-pointer"
+              onClick={() => generate(estimatedSheets)}
+              title={`Provision ${estimatedSheets} sheets and re-run nest`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>Auto-Add Sheets ({estimatedSheets} Total) & Re-Nest</span>
+            </Button>
+
+            <Button
+              variant="outline"
+              className="w-full text-xs gap-1.5 h-8 border-border hover:bg-secondary cursor-pointer"
+              onClick={() => generate(sheet.sheetCount + 1)}
+              title="Add 1 additional sheet and re-nest"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>+1 Sheet ({sheet.sheetCount + 1} Total) & Re-Nest</span>
+            </Button>
+          </div>
+        </Card>
+      )}
+
+      {/* Complete Placement Success Card */}
+      {isFull && status !== 'running' && (
+        <Card className="p-3.5 space-y-2 bg-primary/10 border-primary/30">
+          <div className="flex items-center gap-1.5">
+            <CheckCircle2 className="h-4 w-4 text-primary shrink-0" />
+            <span className="text-xs font-semibold text-primary">
+              All Parts Placed
+            </span>
+          </div>
+          <p className="text-xs text-muted-foreground leading-relaxed">
+            Successfully placed all {result.placed} parts across {result.sheets.length} sheet{result.sheets.length === 1 ? '' : 's'}.
+          </p>
+          <div className="flex items-center gap-1 text-[11px] text-muted-foreground font-mono pt-0.5">
+            <Layers className="h-3 w-3 text-primary" />
+            <span>{result.sheets.length} sheet{result.sheets.length === 1 ? '' : 's'} utilized · Proceed to Review</span>
+          </div>
+        </Card>
+      )}
+
+      {/* Pre-nest info if not yet nested */}
+      {!result && status === 'idle' && totalRequested > 0 && (
+        <div className="rounded-md border border-border/60 bg-muted/20 p-2.5 text-xs space-y-1 text-muted-foreground">
+          <div className="flex items-center justify-between">
+            <span>Requested parts:</span>
+            <span className="font-mono font-medium text-foreground">{totalRequested}</span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span>Configured sheets:</span>
+            <span className="font-mono font-medium text-foreground">{sheet.sheetCount}</span>
+          </div>
+          {estimatedSheets > sheet.sheetCount && (
+            <div className="text-[11px] text-amber-600 dark:text-amber-400 pt-1 border-t border-border/40">
+              Note: Current batch may require ~{estimatedSheets} sheets to fit completely.
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

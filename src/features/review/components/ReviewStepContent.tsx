@@ -4,7 +4,7 @@
  * total cut length, sheets used, and an interactive per-part placement manifest.
  */
 import { useMemo } from 'react';
-import { Layers, Scissors, CheckCircle2, AlertTriangle, XCircle, Gauge, Download } from 'lucide-react';
+import { Layers, Scissors, CheckCircle2, AlertTriangle, XCircle, Gauge, Download, Sparkles } from 'lucide-react';
 import { Badge, Card, Button } from '@rapidtool/cad-ui';
 import { writeRemnantDXF } from '@rapidtool/nest-core';
 import type { RemnantRect } from '@rapidtool/nest-core';
@@ -18,11 +18,19 @@ import { holesCache } from '@/stores/holesCache';
 import { bendLinesCache } from '@/stores/bendLinesCache';
 import { PartThumbnail } from '@/components/PartThumbnail';
 import { calculateJobMetrics } from '@/utils/nestMetrics';
+import { estimateRequiredSheets } from '@/utils/sheetCalculation';
+import { useNest } from '@/features/nest/hooks/useNest';
 
 export function ReviewStepContent() {
   const result = useNestStore((s) => s.result);
   const parts = useNestStore((s) => s.parts);
   const sheet = useSheetStore();
+  const { generate, status: nestStatus } = useNest();
+
+  const estimatedSheets = useMemo(
+    () => estimateRequiredSheets(parts, sheet, result),
+    [parts, sheet, result],
+  );
 
   const { hoveredPartId, selectedPartId, setHoveredPartId, setSelectedPartId } =
     useInspectStore();
@@ -157,6 +165,21 @@ export function ReviewStepContent() {
             <span>Scrap: {(100 - yieldPct).toFixed(1)}%</span>
           </div>
         </div>
+
+        {!allPlaced && (
+          <div className="pt-2 border-t border-amber-500/30">
+            <Button
+              size="sm"
+              disabled={nestStatus === 'running'}
+              onClick={() => generate(estimatedSheets)}
+              className="w-full text-xs gap-1.5 h-8 bg-primary text-primary-foreground hover:bg-primary/90 font-medium cursor-pointer"
+              title={`Provision ${estimatedSheets} sheets and re-run nest`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>Auto-Add Sheets ({estimatedSheets} Total) & Re-Nest</span>
+            </Button>
+          </div>
+        )}
       </Card>
 
       {/* Cutting Performance Stats */}

@@ -14,7 +14,7 @@
  * skipping that would make "zoom toward the cursor" drift off-target
  * whenever the sheet's aspect ratio doesn't match the container's.
  */
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 export interface ViewBox {
   x: number;
@@ -27,6 +27,7 @@ const ZOOM_IN_FACTOR = 0.88;
 const ZOOM_OUT_FACTOR = 1 / ZOOM_IN_FACTOR;
 const MIN_ZOOM = 20; // max zoom-in: view spans 1/20th of the fitted sheet size
 const MAX_ZOOM = 1 / 5; // max zoom-out: view spans 5x the fitted sheet size
+const DRAG_THRESHOLD_PX = 4; // minimum movement before treating as a pan drag
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
@@ -53,19 +54,26 @@ function clientToSvgPoint(
   return { x: vb.x + (clientX - offsetX) / scale, y: vb.y + (clientY - offsetY) / scale };
 }
 
-export function useSvgPanZoom(svgRef: RefObject<SVGSVGElement | null>, fitWidth: number, fitHeight: number) {
+export function useSvgPanZoom(fitWidth: number, fitHeight: number) {
+  const [containerEl, setContainerEl] = useState<HTMLDivElement | null>(null);
   const [viewBox, setViewBox] = useState<ViewBox>({ x: 0, y: 0, w: fitWidth, h: fitHeight });
   const [isPanning, setIsPanning] = useState(false);
-  const dragRef = useRef<{ clientX: number; clientY: number; startVb: ViewBox } | null>(null);
+
+  const containerRef = useCallback((node: HTMLDivElement | null) => {
+    setContainerEl(node);
+  }, []);
+
+  const dragRef = useRef<{
+    clientX: number;
+    clientY: number;
+    startVb: ViewBox;
+    isDragging: boolean;
+    pointerId: number;
+  } | null>(null);
 
   const fit = useCallback(() => setViewBox({ x: 0, y: 0, w: fitWidth, h: fitHeight }), [fitWidth, fitHeight]);
 
-  // Re-fit whenever the underlying sheet size changes — a stale zoom/pan from
-  // a previous, differently-sized sheet would otherwise show the wrong
-  // region (or nothing at all) after a sheet-config change. Adjusted during
-  // render (React's documented pattern for "reset state when a prop
-  // changes") rather than in an effect, which would cause an extra
-  // cascading render — see "You Might Not Need an Effect."
+  // Re-fit whenever the underlying sheet size changes
   const [prevFit, setPrevFit] = useState({ w: fitWidth, h: fitHeight });
   if (prevFit.w !== fitWidth || prevFit.h !== fitHeight) {
     setPrevFit({ w: fitWidth, h: fitHeight });
@@ -78,9 +86,8 @@ export function useSvgPanZoom(svgRef: RefObject<SVGSVGElement | null>, fitWidth:
 
   const zoomAtClient = useCallback(
     (clientX: number, clientY: number, factor: number) => {
-      const svg = svgRef.current;
-      if (!svg) return;
-      const rect = svg.getBoundingClientRect();
+      if (!containerEl) return;
+      const rect = containerEl.getBoundingClientRect();
       setViewBox((vb) => {
         const anchor = clientToSvgPoint(vb, rect, clientX, clientY);
         const newW = clamp(vb.w * factor, minSpan, maxSpanW);
@@ -93,63 +100,105 @@ export function useSvgPanZoom(svgRef: RefObject<SVGSVGElement | null>, fitWidth:
         };
       });
     },
-    [svgRef, minSpan, maxSpanW, maxSpanH],
+    [containerEl, minSpan, maxSpanW, maxSpanH],
   );
 
-  // React's synthetic onWheel prop is registered passively (root-level event
-  // delegation), so `preventDefault()` inside it is silently ignored and the
-  // page scrolls instead of zooming. A native listener with `passive: false`
-  // is the only way to actually stop that default. This is exactly the kind
-  // of "subscribe to an external system" case `useEffect` is for.
+  // Subscribe non-passively to wheel events on the container DOM element so
+  // preventDefault() actually stops page scroll and enables smooth zooming.
+  // Using containerEl as a dependency ensures listeners are attached immediately
+  // whenever the viewport mounts (e.g. transitioning from import/quantities to sheet-setup).
   useEffect(() => {
-    const svg = svgRef.current;
-    if (!svg) return;
+    if (!containerEl) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      zoomAtClient(e.clientX, e.clientY, e.deltaY < 0 ? ZOOM_IN_FACTOR : ZOOM_OUT_FACTOR);
+      const factor = e.deltaY < 0 ? ZOOM_IN_FACTOR : ZOOM_OUT_FACTOR;
+      zoomAtClient(e.clientX, e.clientY, factor);
     };
-    svg.addEventListener('wheel', onWheel, { passive: false });
-    return () => svg.removeEventListener('wheel', onWheel);
-  }, [svgRef, zoomAtClient]);
+    containerEl.addEventListener('wheel', onWheel, { passive: false });
+    return () => containerEl.removeEventListener('wheel', onWheel);
+  }, [containerEl, zoomAtClient]);
 
   const zoomIn = useCallback(() => {
-    const svg = svgRef.current;
-    if (!svg) return;
-    const rect = svg.getBoundingClientRect();
+    if (!containerEl) return;
+    const rect = containerEl.getBoundingClientRect();
     zoomAtClient(rect.left + rect.width / 2, rect.top + rect.height / 2, ZOOM_IN_FACTOR);
-  }, [svgRef, zoomAtClient]);
+  }, [containerEl, zoomAtClient]);
 
   const zoomOut = useCallback(() => {
-    const svg = svgRef.current;
-    if (!svg) return;
-    const rect = svg.getBoundingClientRect();
+    if (!containerEl) return;
+    const rect = containerEl.getBoundingClientRect();
     zoomAtClient(rect.left + rect.width / 2, rect.top + rect.height / 2, ZOOM_OUT_FACTOR);
-  }, [svgRef, zoomAtClient]);
+  }, [containerEl, zoomAtClient]);
 
-  const handlePointerDown = useCallback((e: React.PointerEvent<SVGSVGElement>) => {
-    e.currentTarget.setPointerCapture(e.pointerId);
-    dragRef.current = { clientX: e.clientX, clientY: e.clientY, startVb: viewBox };
-    setIsPanning(true);
+  const handlePointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    // Only respond to left button (0) or middle button / wheel click (1)
+    if (e.button !== 0 && e.button !== 1) return;
+
+    const isMiddleClick = e.button === 1;
+    if (isMiddleClick) {
+      e.preventDefault();
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignored if capture unsupported
+      }
+      setIsPanning(true);
+    }
+
+    dragRef.current = {
+      clientX: e.clientX,
+      clientY: e.clientY,
+      startVb: viewBox,
+      isDragging: isMiddleClick,
+      pointerId: e.pointerId,
+    };
   }, [viewBox]);
 
-  const handlePointerMove = useCallback((e: React.PointerEvent<SVGSVGElement>) => {
+  const handlePointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
-    const svg = svgRef.current;
-    if (!drag || !svg) return;
-    const rect = svg.getBoundingClientRect();
+    if (!drag || !containerEl) return;
+
+    if (!drag.isDragging) {
+      const dist = Math.hypot(e.clientX - drag.clientX, e.clientY - drag.clientY);
+      if (dist < DRAG_THRESHOLD_PX) return;
+
+      drag.isDragging = true;
+      setIsPanning(true);
+      try {
+        e.currentTarget.setPointerCapture(drag.pointerId);
+      } catch {
+        // Ignored
+      }
+    }
+
+    const rect = containerEl.getBoundingClientRect();
     const { scale } = fitScaleAndOffset(drag.startVb, rect);
     const dx = (e.clientX - drag.clientX) / scale;
     const dy = (e.clientY - drag.clientY) / scale;
-    setViewBox({ ...drag.startVb, x: drag.startVb.x - dx, y: drag.startVb.y - dy });
-  }, [svgRef]);
+    setViewBox({
+      ...drag.startVb,
+      x: drag.startVb.x - dx,
+      y: drag.startVb.y - dy,
+    });
+  }, [containerEl]);
 
-  const handlePointerUp = useCallback((e: React.PointerEvent<SVGSVGElement>) => {
-    if (dragRef.current) e.currentTarget.releasePointerCapture(e.pointerId);
-    dragRef.current = null;
+  const handlePointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (drag) {
+      if (drag.isDragging) {
+        try {
+          e.currentTarget.releasePointerCapture(drag.pointerId);
+        } catch {
+          // Ignored
+        }
+      }
+      dragRef.current = null;
+    }
     setIsPanning(false);
   }, []);
 
   return {
+    containerRef,
     viewBox,
     isPanning,
     fit,
