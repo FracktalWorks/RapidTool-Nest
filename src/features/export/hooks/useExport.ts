@@ -197,6 +197,7 @@ export function useExport() {
     setTabWidthMM,
     commonLineCutting,
     setCommonLineCutting,
+    sheetSpacing,
     isTicketOpen,
     setIsTicketOpen,
   };

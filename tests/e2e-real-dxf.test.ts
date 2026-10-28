@@ -260,9 +260,13 @@ async function runEndToEndTests() {
 
   // Holding Tabs CAM Export Verification
   const tabbedDxfOutput = writeDXF(nestResult, sheetMetalParts, 0, {
-    tabs: { enabled: true, tabCount: 4, tabWidthMM: 3 },
+    tabConfig: { enabled: true, tabCount: 4, tabWidthMM: 3 },
   });
-  assert(tabbedDxfOutput.includes('LWPOLYLINE'), 'Tabbed DXF contains LWPOLYLINE segments with holding tabs');
+  const countLwPolylines = (dxf: string) => (dxf.match(/LWPOLYLINE/g) ?? []).length;
+  assert(
+    countLwPolylines(tabbedDxfOutput) > countLwPolylines(cleanDxfOutput),
+    'Tabbed DXF contains more LWPOLYLINE segments than the clean export (each tabbed outline splits into several open polylines, proving tabs were actually applied, not just present by coincidence)',
+  );
 
   // SVG CAM Export Verification
   const svgOutput = writeSVG(nestResult, sheetMetalParts, 0, {

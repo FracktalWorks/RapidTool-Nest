@@ -66,7 +66,13 @@ export interface SheetConfig {
    */
   borderGap: number;
   sheetCount: number;
-  /** Optional press-brake clearance (in mm) between parts with fold lines. If undefined or 0, uses spacing. */
+  /**
+   * Optional press-brake clearance (in mm) between parts with fold lines.
+   * `0` uses plain `spacing`; `undefined` uses `DEFAULT_BEND_CLEARANCE_MM`
+   * (nestBLF.ts) instead — NOT the same as `0`. Real callers always send an
+   * explicit `0` or a positive value (see `sheetStore.ts`), so `undefined`
+   * only matters for direct `nest-core` callers that omit the field.
+   */
   bendClearance?: number;
 }
 

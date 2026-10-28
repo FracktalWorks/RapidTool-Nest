@@ -23,6 +23,7 @@ import { RapidToolLogo } from '@/components/RapidToolLogo';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { useNestStore } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
+import { useRemnantStore } from '@/stores/remnantStore';
 import { useProjectSession } from '@/hooks/useProjectSession';
 
 const iconButtonClass = 'h-8 w-8 text-muted-foreground';
@@ -36,6 +37,7 @@ export function AppHeader() {
     }
     useNestStore.getState().reset();
     useSheetStore.getState().resetSheet();
+    useRemnantStore.getState().clearSavedRemnants();
     useWorkflowStore.getState().reset();
     await clearHistoryAndFile();
   };
@@ -46,6 +48,7 @@ export function AppHeader() {
     }
     useNestStore.getState().reset();
     useSheetStore.getState().resetSheet();
+    useRemnantStore.getState().clearSavedRemnants();
     useWorkflowStore.getState().reset();
     await clearHistoryAndFile();
     await fileSession.newFile();

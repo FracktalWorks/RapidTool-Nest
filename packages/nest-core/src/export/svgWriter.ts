@@ -14,7 +14,7 @@
 import type { NestResult, Part, Point } from '../types';
 import type { TabConfig } from '../dxf/writer';
 import { applyTabs, centroid, rotateAbout, translate } from '../geometry/polygon';
-import { findSheetCommonCuts } from '../common-cut/commonCut';
+import { findSheetCommonCuts, type CommonCutSegment } from '../common-cut/commonCut';
 import { decomposePolygonOuterSegments } from '../common-cut/commonCutWriter';
 
 export interface SvgWriterOptions {
@@ -81,7 +81,22 @@ export function writeSVG(
     }
   }
 
-  for (const placement of sheet.placements) {
+  // Per-placement subset of common-cut segments — see writer.ts's identical
+  // fix: a part not itself sharing an edge with a neighbor must keep its
+  // holding tabs, not lose them just because some other pair on the sheet does.
+  const segmentsByPlacement = new Map<number, CommonCutSegment[]>();
+  if (hasCommonCuts) {
+    for (const seg of commonCutResult.commonSegments) {
+      for (const idx of [seg.placementAIndex, seg.placementBIndex]) {
+        const list = segmentsByPlacement.get(idx);
+        if (list) list.push(seg);
+        else segmentsByPlacement.set(idx, [seg]);
+      }
+    }
+  }
+
+  for (let i = 0; i < sheet.placements.length; i++) {
+    const placement = sheet.placements[i];
     const part = partsById.get(placement.partId);
     if (!part) continue;
 
@@ -93,8 +108,9 @@ export function writeSVG(
     );
 
     // Outer contour with optional holding tabs or common cut decomposition
-    if (hasCommonCuts) {
-      const segments = decomposePolygonOuterSegments(placedOutline, commonCutResult.commonSegments);
+    const mySegments = segmentsByPlacement.get(i);
+    if (mySegments && mySegments.length > 0) {
+      const segments = decomposePolygonOuterSegments(placedOutline, mySegments);
       for (const seg of segments) {
         outerPaths.push(`M ${formatNum(seg.start.x)} ${formatNum(seg.start.y)} L ${formatNum(seg.end.x)} ${formatNum(seg.end.y)}`);
       }
@@ -147,6 +163,13 @@ export function writeSVG(
     `  </defs>`,
   ];
 
+  // Domain convention (root CLAUDE.md): sheet origin bottom-left, y-up.
+  // SVG's native convention is origin top-left, y-down. Flip via one
+  // wrapping group, same approach Viewport2D already uses
+  // (matrix(1,0,0,-1,0,sheetHeight)) — without this every exported SVG is
+  // vertically mirrored relative to the DXF export and the app's own canvas.
+  svgLines.push(`  <g transform="matrix(1,0,0,-1,0,${formatNum(sheetHeight)})">`);
+
   if (includeSheetBoundary) {
     svgLines.push(`  <g id="sheet-boundary">`);
     svgLines.push(`    <rect class="boundary" x="0" y="0" width="${formatNum(sheetWidth)}" height="${formatNum(sheetHeight)}" />`);
@@ -186,6 +209,7 @@ export function writeSVG(
     svgLines.push(`  </g>`);
   }
 
+  svgLines.push(`  </g>`);
   svgLines.push(`</svg>`);
 
   return svgLines.join('\n');

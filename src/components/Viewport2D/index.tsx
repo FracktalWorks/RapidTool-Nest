@@ -26,7 +26,7 @@ import {
   Plus,
 } from 'lucide-react';
 import { useWorkflowStore, selectActiveStep, Button } from '@rapidtool/cad-ui';
-import { boundingBoxMin, centroid, rotateAbout, translate, nestBLF } from '@rapidtool/nest-core';
+import { centroid, rotateAbout, translate, nestBLF } from '@rapidtool/nest-core';
 import type { Part, Placement, Point, Polygon, SheetConfig } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
 import type { PartMeta } from '@/stores/nestStore';

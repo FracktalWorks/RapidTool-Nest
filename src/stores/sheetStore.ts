@@ -14,7 +14,12 @@ export interface SheetState {
   /** Margin reserved on all four sides of the sheet, in millimetres. See nest-core's `SheetConfig.borderGap`. */
   borderGap: number;
   sheetCount: number;
-  /** Optional clearance (in mm) between parts with fold lines. 0 = match spacing. */
+  /**
+   * Clearance (in mm) between parts with fold lines. `0` (this store's own
+   * default, and what the Sheet Setup toggle always sends when off) means
+   * "match plain spacing" — see `nestBLF.ts`'s `effectiveSpacing` for the
+   * full three-way behavior, including the different meaning of `undefined`.
+   */
   bendClearance?: number;
 }
 

@@ -39,7 +39,7 @@
  */
 import type { NestResult, Part, Point, Polygon } from '../types';
 import { applyTabs, centroid, rotateAbout, translate } from '../geometry/polygon';
-import { findSheetCommonCuts } from '../common-cut/commonCut';
+import { findSheetCommonCuts, type CommonCutSegment } from '../common-cut/commonCut';
 import { decomposePolygonOuterSegments } from '../common-cut/commonCutWriter';
 
 const INSUNITS_MILLIMETERS = 4;
@@ -143,6 +143,14 @@ export function writeDXF(
   lines.push('0', 'ENDSEC');
 
   lines.push('0', 'SECTION', '2', 'TABLES');
+  // LTYPE table — LAYER entries below reference "DASHED" and "CONTINUOUS" by
+  // name, but strict DXF readers require a linetype to be formally declared
+  // here before anything can reference it; lenient ones tolerate the
+  // omission, which is how this went unnoticed until now.
+  lines.push('0', 'TABLE', '2', 'LTYPE', '70', '2');
+  lines.push('0', 'LTYPE', '2', 'CONTINUOUS', '70', '0', '3', 'Solid line', '72', '65', '73', '0', '40', '0.0');
+  lines.push('0', 'LTYPE', '2', 'DASHED', '70', '0', '3', 'Dashed line', '72', '65', '73', '2', '40', '0.75', '49', '0.5', '49', '-0.25');
+  lines.push('0', 'ENDTAB');
   lines.push('0', 'TABLE', '2', 'LAYER', '70', '4');
   lines.push('0', 'LAYER', '2', OUTER_LAYER_NAME, '70', '0', '62', '7', '6', 'CONTINUOUS');
   lines.push('0', 'LAYER', '2', INTERIOR_LAYER_NAME, '70', '0', '62', '1', '6', 'CONTINUOUS');
@@ -167,15 +175,32 @@ export function writeDXF(
     }
   }
 
-  for (const placement of sheet.placements) {
+  // Per-placement subset of common-cut segments — a part that doesn't itself
+  // share an edge with a neighbor must keep its holding tabs; gating this on
+  // whether *the sheet* has any common cuts anywhere (rather than whether
+  // *this part* does) silently strips tabs from every other part too.
+  const segmentsByPlacement = new Map<number, CommonCutSegment[]>();
+  if (hasCommonCuts) {
+    for (const seg of commonCutResult.commonSegments) {
+      for (const idx of [seg.placementAIndex, seg.placementBIndex]) {
+        const list = segmentsByPlacement.get(idx);
+        if (list) list.push(seg);
+        else segmentsByPlacement.set(idx, [seg]);
+      }
+    }
+  }
+
+  for (let i = 0; i < sheet.placements.length; i++) {
+    const placement = sheet.placements[i];
     const part = partsById.get(placement.partId);
     if (!part) continue; // defensive — every placement should reference a known part
     const pivot = centroid(part.outline);
     const outline = translate(rotateAbout(part.outline, placement.rotationDeg, pivot), placement.x, placement.y);
 
-    if (hasCommonCuts) {
-      // Decompose outline and emit only non-shared boundary segments
-      const outerSegments = decomposePolygonOuterSegments(outline, commonCutResult.commonSegments);
+    const mySegments = segmentsByPlacement.get(i);
+    if (mySegments && mySegments.length > 0) {
+      // This part shares an edge with a neighbor — decompose and emit only its non-shared boundary segments.
+      const outerSegments = decomposePolygonOuterSegments(outline, mySegments);
       for (const seg of outerSegments) {
         writeLwPolyline(lines, [seg.start, seg.end], false, OUTER_LAYER_NAME);
       }

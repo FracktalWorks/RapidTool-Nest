@@ -141,7 +141,15 @@ interface PlacedInstance {
   hasBendLines: boolean;
 }
 
-/** The spacing two instances actually need apart — the base kerf gap, widened to bend clearance if either one has a bend line. */
+/**
+ * The spacing two instances actually need apart — the base kerf gap, widened
+ * to bend clearance if either one has a bend line. Three-way behavior for
+ * `bendClearance`: `undefined` (no explicit setting) uses
+ * `DEFAULT_BEND_CLEARANCE_MM`; a positive value uses that value; `0`
+ * (the "match spacing" case — this is what `sheetStore`'s real default and
+ * the Sheet Setup toggle actually send, never `undefined`) falls back to
+ * `baseSpacing`. `undefined` and `0` are deliberately NOT equivalent here.
+ */
 function effectiveSpacing(
   aHasBendLines: boolean,
   bHasBendLines: boolean,
@@ -218,6 +226,12 @@ function rectsOverlap(a: PlacedRect, b: PlacedRect, spacing: number): boolean {
     a.y + a.height + margin <= b.y ||
     b.y + b.height + margin <= a.y
   );
+}
+
+/** The x-only half of `rectsOverlap` — used by `compactSheetPlacementsDownward` to pre-filter which settled neighbors could possibly block a downward slide, independent of the y value being probed (see that function). */
+function xRangesOverlap(a: PlacedRect, b: PlacedRect, spacing: number): boolean {
+  const margin = spacing - RECT_EPSILON_MM;
+  return !(a.x + a.width + margin <= b.x || b.x + b.width + margin <= a.x);
 }
 
 /** See this file's header comment — bounds both the shelf search and the per-shelf item search to keep total cost quadratic, not cubic, in placed-instance count. */
@@ -434,6 +448,13 @@ function partFitsSheetInSomeRotation(part: Part, sheet: SheetConfig): boolean {
  * This eliminates the dead vertical space caused by rigid shelf bounding-box
  * ceilings (e.g. where an irregular part's localized tab forces an entire
  * shelf upwards).
+ *
+ * Performance: only a settled item whose x-range overlaps this item's x-range
+ * can ever block its downward slide, and that set doesn't change as the
+ * coarse/fine search below probes different y values for the same item — so
+ * it's filtered once per item, up front, rather than rescanning every settled
+ * item at every single step. Every neighbor that could actually collide is
+ * still checked at every step; nothing correctness-relevant is skipped.
  */
 function compactSheetPlacementsDownward(state: SheetState, sheet: SheetConfig): void {
   if (state.placed.length <= 1) return;
@@ -447,6 +468,14 @@ function compactSheetPlacementsDownward(state: SheetState, sheet: SheetConfig): 
     const initialY = item.rect.y;
     let bestY = initialY;
 
+    const xOverlapping = settledIndices
+      .map((sIdx) => {
+        const other = state.placed[sIdx];
+        const spacing = effectiveSpacing(item.hasBendLines, other.hasBendLines, sheet.spacing, sheet.bendClearance);
+        return { other, spacing };
+      })
+      .filter(({ other, spacing }) => xRangesOverlap(item.rect, other.rect, spacing));
+
     // Fast coarse step down (5mm), then fine step down (1mm)
     for (const step of [5, 1]) {
       let targetY = bestY - step;
@@ -456,9 +485,7 @@ function compactSheetPlacementsDownward(state: SheetState, sheet: SheetConfig): 
         const testHull = translate(item.hull, 0, dy);
 
         let collides = false;
-        for (const sIdx of settledIndices) {
-          const other = state.placed[sIdx];
-          const spacing = effectiveSpacing(item.hasBendLines, other.hasBendLines, sheet.spacing, sheet.bendClearance);
+        for (const { other, spacing } of xOverlapping) {
           if (rectsOverlap(testRect, other.rect, spacing) && polygonsCollide(testHull, other.hull, spacing)) {
             collides = true;
             break;

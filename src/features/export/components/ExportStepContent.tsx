@@ -30,9 +30,14 @@ export function ExportStepContent() {
     setTabWidthMM,
     commonLineCutting,
     setCommonLineCutting,
+    sheetSpacing,
     isTicketOpen,
     setIsTicketOpen,
   } = useExport();
+
+  // findSheetCommonCuts' collinearity tolerance is 0.05mm (packages/nest-core/src/common-cut/commonCut.ts)
+  // — below that, legitimately-separate parts risk being misdetected as sharing an edge.
+  const commonLineCuttingTightSpacing = commonLineCutting && sheetSpacing < 0.1;
 
   return (
     <div className="p-4 space-y-3">
@@ -129,6 +134,11 @@ export function ExportStepContent() {
         <p className="text-[10px] text-muted-foreground leading-tight">
           Merges collinear touching edges between adjacent parts onto a single cut path (<span className="text-cyan-500 font-medium">COMMON_CUT</span> layer), eliminating duplicate laser burns and reducing machine cut cycle time.
         </p>
+        {commonLineCuttingTightSpacing && (
+          <p className="text-[10px] text-amber-500 leading-tight">
+            Part gap is set below 0.1mm — common-line detection may mistake nearby-but-separate edges for a shared seam. Increase Part Gap in Sheet Setup if the exported file merges edges that shouldn't be merged.
+          </p>
+        )}
       </Card>
 
       {/* Primary Download Action */}
