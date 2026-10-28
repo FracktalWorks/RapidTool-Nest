@@ -26,8 +26,8 @@ import {
   Plus,
 } from 'lucide-react';
 import { useWorkflowStore, selectActiveStep, Button } from '@rapidtool/cad-ui';
-import { boundingBoxMin, centroid, rotateAbout, translate } from '@rapidtool/nest-core';
-import type { Placement, Point, Polygon } from '@rapidtool/nest-core';
+import { boundingBoxMin, centroid, rotateAbout, translate, nestBLF } from '@rapidtool/nest-core';
+import type { Part, Placement, Point, Polygon, SheetConfig } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
 import type { PartMeta } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
@@ -86,13 +86,10 @@ function placementToBendLines(
 }
 
 /**
- * Before any nest run, the viewport showed nothing at all for imported
- * parts — only the sidebar thumbnails and legend gave any visual feedback.
- * This lays out one instance of each distinct part (not multiplied by
- * quantity — that's what Nest is for) in a simple left-to-right wrapping
- * grid, purely so an import is visually confirmable. It is explicitly NOT
- * a nest attempt: no rotation, no collision-aware packing, and the header
- * labels it "Preview" so it's never mistaken for a real NestResult.
+ * Renders an optimized pre-nest layout of all imported parts on the sheet.
+ * Uses nestBLF with quantity: 1 per distinct part, respecting part rotation
+ * and sheet margins, with gravity compaction so all available sheet space
+ * (including empty right-side and interior gaps) is tightly utilized.
  */
 function buildPreviewPlacements(
   parts: PartMeta[],
@@ -100,53 +97,45 @@ function buildPreviewPlacements(
   sheetHeight: number,
   spacing: number,
   borderGap: number,
+  bendClearance?: number,
 ): Placement[] {
-  const gap = Math.max(spacing, 2);
-  const usableWidth = Math.max(0, sheetWidth - 2 * borderGap);
-  const usableHeight = Math.max(0, sheetHeight - 2 * borderGap);
-  let gridX = 0;
-  let gridY = 0;
-  let rowHeight = 0;
-  const placements: Placement[] = [];
+  if (parts.length === 0) return [];
 
+  const previewParts: Part[] = [];
   for (const part of parts) {
     const outline = geometryCache.get(part.id);
     if (!outline || outline.length === 0) continue;
-
-    // Check if 90deg rotation fits usableWidth when unrotated does not
-    let partW = part.bbox.width;
-    let partH = part.bbox.height;
-    let rot = 0;
-    if (partW > usableWidth && partH <= usableWidth) {
-      partW = part.bbox.height;
-      partH = part.bbox.width;
-      rot = 90;
-    }
-
-    if (gridX > 0 && gridX + partW > usableWidth) {
-      gridX = 0;
-      gridY += rowHeight + gap;
-      rowHeight = 0;
-    }
-
-    // Stop placing preview parts on this sheet once vertical space is exhausted,
-    // preventing infinite towers of parts stacking into outer space.
-    if (placements.length > 0 && gridY + partH > usableHeight) {
-      break;
-    }
-
-    const min = boundingBoxMin(outline);
-    placements.push({
-      partId: part.id,
-      x: borderGap + gridX - min.x,
-      y: borderGap + gridY - min.y,
-      rotationDeg: rot,
+    previewParts.push({
+      id: part.id,
+      sourceFileName: part.sourceFileName,
+      outline,
+      holes: holesCache.get(part.id),
+      bendLines: bendLinesCache.get(part.id),
+      bbox: part.bbox,
+      quantity: 1,
+      rotationAllowed: part.rotationAllowed,
     });
-    gridX += partW + gap;
-    rowHeight = Math.max(rowHeight, partH);
   }
 
-  return placements;
+  const sheetConfig: SheetConfig = {
+    width: sheetWidth,
+    height: sheetHeight,
+    spacing: Math.max(spacing, 1),
+    borderGap: Math.max(borderGap, 0),
+    sheetCount: 1,
+    bendClearance,
+  };
+
+  try {
+    const res = nestBLF(previewParts, sheetConfig);
+    if (res.sheets.length > 0 && res.sheets[0].placements.length > 0) {
+      return res.sheets[0].placements;
+    }
+  } catch (err) {
+    console.warn('Preview nestBLF error, falling back:', err);
+  }
+
+  return [];
 }
 
 export function Viewport2D() {
@@ -160,6 +149,7 @@ export function Viewport2D() {
       spacing: s.spacing,
       borderGap: s.borderGap,
       sheetCount: s.sheetCount,
+      bendClearance: s.bendClearance,
     })),
   );
   const [requestedSheetIndex, setRequestedSheetIndex] = useState(0);
@@ -194,8 +184,15 @@ export function Viewport2D() {
     () =>
       result || parts.length === 0
         ? null
-        : buildPreviewPlacements(parts, sheet.width, sheet.height, sheet.spacing, sheet.borderGap),
-    [result, parts, sheet.width, sheet.height, sheet.spacing, sheet.borderGap],
+        : buildPreviewPlacements(
+            parts,
+            sheet.width,
+            sheet.height,
+            sheet.spacing,
+            sheet.borderGap,
+            sheet.bendClearance,
+          ),
+    [result, parts, sheet.width, sheet.height, sheet.spacing, sheet.borderGap, sheet.bendClearance],
   );
   const displayPlacements = currentSheet?.placements ?? previewPlacements ?? [];
   const isPreview = !result && previewPlacements !== null;
@@ -290,11 +287,28 @@ export function Viewport2D() {
                 Part exceeds sheet size — see Sheet Setup
               </span>
             )}
-            <span className="text-muted-foreground italic">
-              {previewPlacements && previewPlacements.length < parts.length
-                ? `Preview: ${previewPlacements.length} of ${parts.length} distinct parts fit on sheet (Run Nest to pack all)`
-                : 'Preview — not yet nested'}
-            </span>
+            <div className="flex items-center gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-amber-700 dark:text-amber-400 font-medium">
+              <Sparkles className="h-3 w-3 shrink-0" />
+              <span>
+                Pre-Nest Preview ({previewPlacements?.length ?? 0}/{parts.length} distinct parts)
+              </span>
+              <span className="text-[10px] text-muted-foreground font-normal hidden md:inline">
+                · Advance to Step 4 to nest full quantities
+              </span>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              disabled={nestStatus === 'running'}
+              onClick={(e) => {
+                e.stopPropagation();
+                generate();
+              }}
+              className="h-6 text-[11px] gap-1 px-2.5 bg-primary text-primary-foreground hover:bg-primary/90 font-medium cursor-pointer"
+              title="Run production nest with full quantities now"
+            >
+              <span>Run Nest</span>
+            </Button>
           </div>
         )}
 
