@@ -4,7 +4,7 @@
  * Phase B.4: Supports DXF layer inspection, per-layer role overrides, and live re-parse.
  */
 import { useCallback, useRef, useState } from 'react';
-import { Upload, X, Trash2 } from 'lucide-react';
+import { Upload, X, Trash2, Sparkles, Box } from 'lucide-react';
 import { Button, Card } from '@rapidtool/cad-ui';
 import { parseDXF, inspectDXFLayers } from '@rapidtool/nest-core';
 import type { DxfLayerInfo, LayerRoleOverride } from '@rapidtool/nest-core';
@@ -15,6 +15,11 @@ import { bendLinesCache } from '@/stores/bendLinesCache';
 import { dxfFileCache, useLayerOverridesStore } from '@/stores/dxfFileCache';
 import { PartThumbnail } from '@/components/PartThumbnail';
 import { LayerMappingCard } from './LayerMappingCard';
+import {
+  SAMPLE_SHEET_METAL_FIXTURES,
+  SAMPLE_MOSAIC_FIXTURE,
+  type SampleFixture,
+} from '../sampleFixtures';
 
 /** docs/PRD.md §10 — starting bar borrowed from nest2d, revisit once real usage data exists. */
 const MAX_FILES = 20;
@@ -185,6 +190,45 @@ export function ImportStepContent() {
     setWarnings([]);
   };
 
+  const handleLoadFixtures = (fixtures: SampleFixture[]) => {
+    setIsImporting(true);
+    const newErrors: string[] = [];
+    const newWarnings: string[] = [];
+
+    for (const file of fixtures) {
+      try {
+        dxfFileCache.set(file.name, file.content);
+        const { parts: extractedParts, warnings: fileWarnings } = parseDXF(file.content, file.name, overrides);
+        for (const part of extractedParts) {
+          addPart(
+            {
+              id: part.id,
+              sourceFileName: part.sourceFileName,
+              bbox: part.bbox,
+              quantity: part.quantity,
+              rotationAllowed: part.rotationAllowed,
+            },
+            part.outline,
+            part.holes,
+            part.bendLines,
+          );
+        }
+        if (extractedParts.length === 0 && fileWarnings.length > 0) {
+          newErrors.push(...fileWarnings.map((w) => `${file.name}: ${w}`));
+        } else {
+          newWarnings.push(...fileWarnings.map((w) => `${file.name}: ${w}`));
+        }
+      } catch (err) {
+        newErrors.push(err instanceof Error ? err.message : String(err));
+      }
+    }
+
+    setDetectedLayers(extractUniqueLayers(dxfFileCache));
+    setErrors(newErrors);
+    setWarnings(newWarnings);
+    setIsImporting(false);
+  };
+
   return (
     <div className="p-4 space-y-3">
       <label className="flex flex-col items-center gap-2 border-2 border-dashed border-border rounded-lg p-6 text-center text-sm text-muted-foreground cursor-pointer hover:border-primary/40 hover:bg-primary/5 transition-colors">
@@ -203,6 +247,47 @@ export function ImportStepContent() {
           onChange={(e) => handleFiles(e.target.files)}
         />
       </label>
+
+      {/* Sample Fixtures Quick-Load */}
+      <div className="rounded-lg border border-border/70 bg-card/60 p-3 space-y-2">
+        <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+          <Sparkles className="h-3.5 w-3.5 text-amber-500" />
+          Quick-Load Sample DXF Fixtures
+        </span>
+        <div className="flex flex-col gap-1.5 pt-0.5">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={isImporting}
+            onClick={() => handleLoadFixtures(SAMPLE_SHEET_METAL_FIXTURES)}
+            className="w-full text-xs justify-start h-8 px-2.5 gap-2 border-border hover:bg-secondary cursor-pointer"
+            title="Load Top Plate (25 holes, 4 bends) + 4 Z-Frame brackets from /fixtures"
+          >
+            <Box className="h-3.5 w-3.5 text-primary shrink-0" />
+            <div className="flex-1 text-left truncate">
+              <span className="font-medium text-foreground">Industrial Sheet Metal</span>
+              <span className="text-[10px] text-muted-foreground ml-1">(5 Parts: Plate + 4 Brackets)</span>
+            </div>
+          </Button>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={isImporting}
+            onClick={() => handleLoadFixtures([SAMPLE_MOSAIC_FIXTURE])}
+            className="w-full text-xs justify-start h-8 px-2.5 gap-2 border-border hover:bg-secondary cursor-pointer"
+            title="Load 85 complex irregular geometric shapes with curves from /fixtures"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+            <div className="flex-1 text-left truncate">
+              <span className="font-medium text-foreground">Bauhaus Mosaic Pattern</span>
+              <span className="text-[10px] text-muted-foreground ml-1">(85 Irregular Parts)</span>
+            </div>
+          </Button>
+        </div>
+      </div>
 
       {/* Layer Classification Card */}
       <LayerMappingCard onReparse={reparseAllFiles} isReparsing={isImporting} />

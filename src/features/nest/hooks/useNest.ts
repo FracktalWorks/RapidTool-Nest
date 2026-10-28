@@ -70,7 +70,15 @@ export function useNest() {
         ...meta,
         outline: geometryCache.get(meta.id) ?? [],
       }));
-      const run = runNestInWorker(fullParts, currentSheet);
+      const sheetConfig = {
+        width: currentSheet.width,
+        height: currentSheet.height,
+        spacing: currentSheet.spacing,
+        borderGap: currentSheet.borderGap,
+        sheetCount: currentSheet.sheetCount,
+        bendClearance: currentSheet.bendClearance,
+      };
+      const run = runNestInWorker(fullParts, sheetConfig);
       cancelRunRef.current = run.cancel;
       const result = await run.promise;
       cancelRunRef.current = null;

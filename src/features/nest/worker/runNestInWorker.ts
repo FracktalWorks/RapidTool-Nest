@@ -40,7 +40,15 @@ export function runNestInWorker(parts: Part[], sheet: SheetConfig): NestRun {
       reject(new Error(event.message || 'Nest worker failed unexpectedly.'));
     };
 
-    const request: NestRequest = { parts, sheet };
+    const cleanSheet: SheetConfig = {
+      width: sheet.width,
+      height: sheet.height,
+      spacing: sheet.spacing,
+      borderGap: sheet.borderGap,
+      sheetCount: sheet.sheetCount,
+      bendClearance: sheet.bendClearance,
+    };
+    const request: NestRequest = { parts, sheet: cleanSheet };
     worker.postMessage(request);
   });
 
