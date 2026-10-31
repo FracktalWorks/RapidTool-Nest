@@ -26,8 +26,8 @@ import {
   Plus,
 } from 'lucide-react';
 import { useWorkflowStore, selectActiveStep, Button } from '@rapidtool/cad-ui';
-import { centroid, rotateAbout, translate, nestBLF } from '@rapidtool/nest-core';
-import type { Part, Placement, Point, Polygon, SheetConfig } from '@rapidtool/nest-core';
+import { nestBLF } from '@rapidtool/nest-core';
+import type { Part, Placement, SheetConfig } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
 import type { PartMeta } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
@@ -43,47 +43,9 @@ import { estimateRequiredSheets } from '@/utils/sheetCalculation';
 import { fitsSheetInSomeRotation, largestByMaxDimension } from '@/utils/sheetFit';
 import { useNest } from '@/features/nest/hooks/useNest';
 import { useSvgPanZoom } from './useSvgPanZoom';
+import { PlacedPart } from './PlacedPart';
 
 const CHART_COLOR_COUNT = 8;
-
-function ringToPathD(ring: Polygon): string {
-  if (ring.length === 0) return '';
-  const [first, ...rest] = ring;
-  return `M ${first.x},${first.y} ${rest.map((p) => `L ${p.x},${p.y}`).join(' ')} Z`;
-}
-
-/**
- * Outline + any holes, both transformed identically, as one evenodd-fill
- * path — real cutouts, not a solid shape. Holes must rotate about the
- * *outline's* centroid, not their own — a hole is usually off-center
- * within its part (a bolt hole near one corner, say), and `rotate()`
- * derives its pivot from whatever points it's given, so rotating a hole
- * standalone would pivot it around its own small centroid instead of the
- * part's actual rotation center, landing it far from where the part's own
- * rotation actually puts it. `rotateAbout` with an explicit shared pivot
- * (the outline's own centroid) is what makes holes and bend lines rotate
- * in lockstep with the outline instead of independently drifting.
- */
-function placementToPathD(outline: Polygon, holes: Polygon[], placement: Placement): string {
-  const pivot = centroid(outline);
-  const placedOutline = translate(rotateAbout(outline, placement.rotationDeg, pivot), placement.x, placement.y);
-  const placedHoles = holes.map((h) => translate(rotateAbout(h, placement.rotationDeg, pivot), placement.x, placement.y));
-  return [ringToPathD(placedOutline), ...placedHoles.map(ringToPathD)].join(' ');
-}
-
-/** Same shared-pivot requirement as holes above — a bend line's two endpoints must rotate about the outline's centroid, not their own midpoint. */
-function placementToBendLines(
-  bendLines: { start: Point; end: Point }[],
-  outline: Polygon,
-  placement: Placement,
-): { start: Point; end: Point }[] {
-  const pivot = centroid(outline);
-  return bendLines.map((line) => {
-    const rotated = rotateAbout([line.start, line.end], placement.rotationDeg, pivot);
-    const [start, end] = translate(rotated, placement.x, placement.y);
-    return { start, end };
-  });
-}
 
 /**
  * Renders an optimized pre-nest layout of all imported parts on the sheet.
@@ -564,7 +526,9 @@ export function Viewport2D() {
             {displayPlacements.map((placement, i) => {
               const outline = geometryCache.get(placement.partId);
               if (!outline) return null;
-              const holes = holesCache.get(placement.partId) ?? [];
+              // No `?? []` fallback here — an allocated empty-array literal would be a
+              // new reference every render, defeating PlacedPart's React.memo below.
+              const holes = holesCache.get(placement.partId);
               const bendLines = bendLinesCache.get(placement.partId);
               const colorSlot = chartColorByPartId.get(placement.partId) ?? 1;
 
@@ -581,40 +545,20 @@ export function Viewport2D() {
               const strokeWidth = isTargeted ? 2.5 : 1.5;
 
               return (
-                <g
+                <PlacedPart
                   key={`${placement.partId}-${i}`}
-                  className="pointer-events-auto cursor-pointer transition-opacity"
-                  onPointerEnter={() => setHoveredPartId(placement.partId)}
-                  onPointerLeave={() => setHoveredPartId(null)}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setSelectedPartId(placement.partId);
-                  }}
-                >
-                  <path
-                    d={placementToPathD(outline, holes, placement)}
-                    fillRule="evenodd"
-                    style={{ fill: `var(--chart-${colorSlot})`, stroke: `var(--chart-${colorSlot})` }}
-                    fillOpacity={opacity}
-                    strokeWidth={strokeWidth}
-                    strokeDasharray={isPreview ? '4 3' : undefined}
-                    vectorEffect="non-scaling-stroke"
-                  />
-                  {bendLines &&
-                    placementToBendLines(bendLines, outline, placement).map((line, li) => (
-                      <line
-                        key={li}
-                        x1={line.start.x}
-                        y1={line.start.y}
-                        x2={line.end.x}
-                        y2={line.end.y}
-                        className="stroke-amber-500"
-                        strokeWidth={isTargeted ? 2 : 1.5}
-                        strokeDasharray="3 2"
-                        vectorEffect="non-scaling-stroke"
-                      />
-                    ))}
-                </g>
+                  placement={placement}
+                  outline={outline}
+                  holes={holes}
+                  bendLines={bendLines}
+                  colorSlot={colorSlot}
+                  isTargeted={isTargeted}
+                  opacity={opacity}
+                  strokeWidth={strokeWidth}
+                  isPreview={isPreview}
+                  onHover={setHoveredPartId}
+                  onSelect={setSelectedPartId}
+                />
               );
             })}
 
