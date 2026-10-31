@@ -44,7 +44,7 @@ import { decomposePolygonOuterSegments } from '../common-cut/commonCutWriter';
 
 const INSUNITS_MILLIMETERS = 4;
 const BEND_LAYER_NAME = 'BEND';
-const COMMON_CUT_LAYER_NAME = 'COMMON_CUT';
+export const COMMON_CUT_LAYER_NAME = 'COMMON_CUT';
 export const OUTER_LAYER_NAME = 'OUTER_PROFILES';
 export const INTERIOR_LAYER_NAME = 'INTERIOR_PROFILES';
 
@@ -199,10 +199,12 @@ export function writeDXF(
 
     const mySegments = segmentsByPlacement.get(i);
     if (mySegments && mySegments.length > 0) {
-      // This part shares an edge with a neighbor — decompose and emit only its non-shared boundary segments.
-      const outerSegments = decomposePolygonOuterSegments(outline, mySegments);
-      for (const seg of outerSegments) {
-        writeLwPolyline(lines, [seg.start, seg.end], false, OUTER_LAYER_NAME);
+      // This part shares an edge with a neighbor — decompose and emit only its non-shared boundary,
+      // stitched into the fewest open polylines (one per real gap, not one per polygon edge).
+      const outerPolylines = decomposePolygonOuterSegments(outline, mySegments);
+      for (const polyline of outerPolylines) {
+        if (polyline.length < 2) continue;
+        writeLwPolyline(lines, polyline, false, OUTER_LAYER_NAME);
       }
     } else {
       writeOutlineWithTabs(lines, outline, tabConfig, OUTER_LAYER_NAME);

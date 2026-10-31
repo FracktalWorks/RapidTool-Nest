@@ -78,6 +78,7 @@ import { Helper } from 'dxf';
 import type { DxfLayer } from 'dxf';
 import type { Part, Point, Polygon } from '../types';
 import { area, boundingBox, boundingBoxMin, pointInPolygon } from '../geometry/polygon';
+import { COMMON_CUT_LAYER_NAME } from './writer';
 
 /** Endpoints within this distance (mm) are treated as the same point when chaining segments. */
 const JOIN_TOLERANCE_MM = 0.01;
@@ -246,17 +247,36 @@ function mergeRole(a: LayerRole, b: LayerRole): LayerRole {
  * a real part's outline with an honest gap from an imperfect CAD export —
  * only the person who knows the file can tell the difference, so the parser
  * reports it and lets the Import step surface it instead of guessing.
+ *
+ * A `COMMON_CUT`-layer segment (our own CLC export, see `writer.ts`) is
+ * physically one cut but geometrically borders *two* parts at once — a
+ * one-shot "consume and remove" match would let whichever part's chain
+ * reaches it first close, while the other is left permanently short by
+ * exactly that segment, however it's fragmented. Such a segment is allowed
+ * to be consumed by up to two independent chains; everything else is still
+ * a one-shot match, exactly as before.
  */
 function chainIntoClosedLoops(
-  openSegments: { points: Point[]; role: LayerRole }[],
+  openSegments: { points: Point[]; role: LayerRole; isCommonCut: boolean }[],
   tolerance: number,
 ): { loops: { polygon: Polygon; role: LayerRole }[]; gaps: OpenContourGap[] } {
-  const remaining = openSegments.map((s) => ({ points: s.points.slice(), role: s.role }));
+  type PoolEntry = { id: number; points: Point[]; role: LayerRole; isCommonCut: boolean };
+  const entries: PoolEntry[] = openSegments.map((s, id) => ({ id, points: s.points, role: s.role, isCommonCut: s.isCommonCut }));
+  const remaining: PoolEntry[] = entries.map((e) => ({ ...e, points: e.points.slice() }));
+  const usesLeft = new Map<number, number>(entries.filter((e) => e.isCommonCut).map((e) => [e.id, 2]));
+
   const loops: { polygon: Polygon; role: LayerRole }[] = [];
   const gaps: OpenContourGap[] = [];
 
   while (remaining.length > 0) {
-    let chain = remaining.shift()!;
+    const seed = remaining.shift()!;
+    let chain: { points: Point[]; role: LayerRole } = { points: seed.points, role: seed.role };
+    const consumedCommonCutIds: number[] = [];
+    if (seed.isCommonCut) {
+      consumedCommonCutIds.push(seed.id);
+      usesLeft.set(seed.id, usesLeft.get(seed.id)! - 1);
+    }
+
     let extended = true;
     while (extended && !isClosed(chain.points, tolerance)) {
       extended = false;
@@ -277,17 +297,37 @@ function chainIntoClosedLoops(
           continue;
         }
         chain = { points: newPoints, role: mergeRole(chain.role, seg.role) };
+        if (seg.isCommonCut) {
+          consumedCommonCutIds.push(seg.id);
+          usesLeft.set(seg.id, usesLeft.get(seg.id)! - 1);
+        }
         remaining.splice(i, 1);
         extended = true;
         break;
       }
     }
-    if (isClosed(chain.points, tolerance)) {
+    const closed = isClosed(chain.points, tolerance);
+    if (closed) {
       loops.push({ polygon: chain.points.slice(0, -1), role: chain.role }); // drop the duplicated closing point
     } else if (chain.points.length >= 2) {
       const start = chain.points[0];
       const end = chain.points[chain.points.length - 1];
       gaps.push({ start, end, gapDistanceMM: Math.hypot(end.x - start.x, end.y - start.y) });
+    }
+
+    // Any common-cut segment this attempt consumed is still available to
+    // close the other part that legitimately shares it, as long as it has a
+    // use left — it borders exactly two parts, not one. Only release it back
+    // on a successful close: releasing it after a failed attempt too would
+    // let one broken chain reseed a second doomed attempt off the same
+    // segment, reporting the same gap twice instead of once.
+    if (closed) {
+      for (const id of consumedCommonCutIds) {
+        if ((usesLeft.get(id) ?? 0) > 0) {
+          const original = entries[id];
+          remaining.push({ id, points: original.points.slice(), role: original.role, isCommonCut: true });
+        }
+      }
     }
   }
 
@@ -520,7 +560,7 @@ export function parseDXF(
   }
 
   const closedLoops: { polygon: Polygon; role: LayerRole }[] = [];
-  const openSegments: { points: Point[]; role: LayerRole }[] = [];
+  const openSegments: { points: Point[]; role: LayerRole; isCommonCut: boolean }[] = [];
   const rawBendLines: RawBendLine[] = [];
 
   for (const { vertices, layer } of polylines) {
@@ -555,7 +595,8 @@ export function parseDXF(
       if (isClosed(points, JOIN_TOLERANCE_MM)) {
         closedLoops.push({ polygon: points.slice(0, -1), role });
       } else {
-        openSegments.push({ points, role });
+        const isCommonCut = rawLayerName.toLowerCase() === COMMON_CUT_LAYER_NAME.toLowerCase();
+        openSegments.push({ points, role, isCommonCut });
       }
     }
   }

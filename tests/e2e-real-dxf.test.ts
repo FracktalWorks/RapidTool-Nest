@@ -409,6 +409,13 @@ async function runEndToEndTests() {
   );
   assert(clcDxf.includes('COMMON_CUT'), 'DXF writer outputs dedicated COMMON_CUT layer (Cyan) for shared cut path');
 
+  // CRITICAL CAM VALIDATION: a common-line-cut export must round-trip back through our
+  // own parser cleanly too — a shared COMMON_CUT entity borders two parts at once, so
+  // both must be able to close using it, not just whichever one's chain reaches it first.
+  const reParsedClc = parseDXF(clcDxf);
+  assert(reParsedClc.parts.length === 2, `CLC round-trip: exported DXF with common-line cutting re-parses into exactly 2 parts (got ${reParsedClc.parts.length})`);
+  assert(reParsedClc.warnings.length === 0, `CLC round-trip: zero open-contour warnings on a common-line-cut export (got ${reParsedClc.warnings.length})`);
+
   // ---------------------------------------------------------------------------
   // SUITE 4: Multi-Sheet Overflow & Pre-Flight Error Handling
   // ---------------------------------------------------------------------------

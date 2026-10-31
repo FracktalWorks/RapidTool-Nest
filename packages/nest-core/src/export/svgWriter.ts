@@ -110,9 +110,10 @@ export function writeSVG(
     // Outer contour with optional holding tabs or common cut decomposition
     const mySegments = segmentsByPlacement.get(i);
     if (mySegments && mySegments.length > 0) {
-      const segments = decomposePolygonOuterSegments(placedOutline, mySegments);
-      for (const seg of segments) {
-        outerPaths.push(`M ${formatNum(seg.start.x)} ${formatNum(seg.start.y)} L ${formatNum(seg.end.x)} ${formatNum(seg.end.y)}`);
+      const outerPolylines = decomposePolygonOuterSegments(placedOutline, mySegments);
+      for (const polyline of outerPolylines) {
+        if (polyline.length < 2) continue;
+        outerPaths.push(ringToPathD(polyline, false));
       }
     } else if (tabConfig?.enabled) {
       const segments = applyTabs(placedOutline, tabConfig.tabCount, tabConfig.tabWidthMM);

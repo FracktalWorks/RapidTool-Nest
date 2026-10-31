@@ -99,22 +99,54 @@ export function subtractCommonIntervals(
   return remaining;
 }
 
+const JOIN_EPSILON = 1e-6;
+
+function pointsCoincide(a: Point, b: Point): boolean {
+  return Math.abs(a.x - b.x) < JOIN_EPSILON && Math.abs(a.y - b.y) < JOIN_EPSILON;
+}
+
 /**
- * Decomposes a closed polygon into open non-shared outer contour segments by removing
- * any portions that are already emitted as common-line cuts.
+ * Decomposes a closed polygon into open non-shared outer contour polylines by removing
+ * any portions that are already emitted as common-line cuts, stitching consecutive
+ * still-connected fragments (along one edge, or across an unclipped vertex into the
+ * next edge) into the minimum number of polylines instead of one entity per edge.
+ * Every loose end that remains corresponds to a real common-cut gap.
  */
-export function decomposePolygonOuterSegments(
-  outline: Polygon,
-  commonSegments: CommonCutSegment[],
-): { start: Point; end: Point }[] {
-  const outerSegments: { start: Point; end: Point }[] = [];
+export function decomposePolygonOuterSegments(outline: Polygon, commonSegments: CommonCutSegment[]): Point[][] {
+  const fragments: { start: Point; end: Point }[] = [];
 
   for (let i = 0; i < outline.length; i++) {
     const p1 = outline[i];
     const p2 = outline[(i + 1) % outline.length];
-    const remaining = subtractCommonIntervals(p1, p2, commonSegments);
-    outerSegments.push(...remaining);
+    fragments.push(...subtractCommonIntervals(p1, p2, commonSegments));
   }
 
-  return outerSegments;
+  if (fragments.length === 0) return [];
+
+  const polylines: Point[][] = [];
+  let current: Point[] = [fragments[0].start, fragments[0].end];
+  for (let i = 1; i < fragments.length; i++) {
+    const frag = fragments[i];
+    if (pointsCoincide(current[current.length - 1], frag.start)) {
+      current.push(frag.end);
+    } else {
+      polylines.push(current);
+      current = [frag.start, frag.end];
+    }
+  }
+  polylines.push(current);
+
+  // The walk above starts at outline[0], an arbitrary vertex, not necessarily a real
+  // gap — if the last and first polylines join up with no gap between them, that's
+  // just where the walk happened to start, so splice them back into one polyline.
+  if (polylines.length >= 2) {
+    const first = polylines[0];
+    const last = polylines[polylines.length - 1];
+    if (pointsCoincide(last[last.length - 1], first[0])) {
+      polylines[0] = [...last, ...first.slice(1)];
+      polylines.pop();
+    }
+  }
+
+  return polylines;
 }
