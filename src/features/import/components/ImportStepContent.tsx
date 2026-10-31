@@ -15,11 +15,7 @@ import { bendLinesCache } from '@/stores/bendLinesCache';
 import { dxfFileCache, useLayerOverridesStore } from '@/stores/dxfFileCache';
 import { PartThumbnail } from '@/components/PartThumbnail';
 import { LayerMappingCard } from './LayerMappingCard';
-import {
-  SAMPLE_SHEET_METAL_FIXTURES,
-  SAMPLE_MOSAIC_FIXTURE,
-  type SampleFixture,
-} from '../sampleFixtures';
+import { SAMPLE_SHEET_METAL_FIXTURES, type SampleFixture } from '../sampleFixtures';
 
 /** docs/PRD.md §10 — starting bar borrowed from nest2d, revisit once real usage data exists. */
 const MAX_FILES = 20;
@@ -195,6 +191,14 @@ export function ImportStepContent() {
     const newErrors: string[] = [];
     const newWarnings: string[] = [];
 
+    // A Quick-Load always starts from a clean workspace — otherwise anything
+    // already uploaded or quick-loaded earlier this session lingers in
+    // dxfFileCache (never cleared by this function before) and "Apply Layer
+    // Rules" silently re-parses that stale leftover alongside the new set.
+    resetStore();
+    dxfFileCache.clear();
+    resetOverrides();
+
     for (const file of fixtures) {
       try {
         dxfFileCache.set(file.name, file.content);
@@ -268,22 +272,6 @@ export function ImportStepContent() {
             <div className="flex-1 text-left truncate">
               <span className="font-medium text-foreground">Industrial Sheet Metal</span>
               <span className="text-[10px] text-muted-foreground ml-1">(5 Parts: Plate + 4 Brackets)</span>
-            </div>
-          </Button>
-
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={isImporting}
-            onClick={() => handleLoadFixtures([SAMPLE_MOSAIC_FIXTURE])}
-            className="w-full text-xs justify-start h-8 px-2.5 gap-2 border-border hover:bg-secondary cursor-pointer"
-            title="Load 85 complex irregular geometric shapes with curves from /fixtures"
-          >
-            <Sparkles className="h-3.5 w-3.5 text-amber-500 shrink-0" />
-            <div className="flex-1 text-left truncate">
-              <span className="font-medium text-foreground">Bauhaus Mosaic Pattern</span>
-              <span className="text-[10px] text-muted-foreground ml-1">(85 Irregular Parts)</span>
             </div>
           </Button>
         </div>

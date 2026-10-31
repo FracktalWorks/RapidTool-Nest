@@ -3,15 +3,19 @@
  * selection and removal; this surface makes every extracted part immediately
  * inspectable at a useful size without implying a sheet or nest result.
  */
+import { useState } from 'react';
 import { Card } from '@rapidtool/cad-ui';
 import { useNestStore } from '@/stores/nestStore';
 import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
 import { bendLinesCache } from '@/stores/bendLinesCache';
 import { PartThumbnail } from '@/components/PartThumbnail';
+import { PartDetailModal } from './PartDetailModal';
 
 export function ImportThumbnailGrid() {
   const parts = useNestStore((s) => s.parts);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectedPart = parts.find((p) => p.id === selectedId) ?? null;
 
   return (
     <div className="h-full w-full overflow-auto bg-secondary/30">
@@ -29,7 +33,16 @@ export function ImportThumbnailGrid() {
             const outline = geometryCache.get(part.id) ?? [];
 
             return (
-              <Card key={part.id} className="flex min-h-[224px] flex-col overflow-hidden rounded-md">
+              <Card
+                key={part.id}
+                role="button"
+                tabIndex={0}
+                onClick={() => setSelectedId(part.id)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') setSelectedId(part.id);
+                }}
+                className="flex min-h-[224px] cursor-pointer flex-col overflow-hidden rounded-md transition-shadow hover:shadow-lg hover:ring-1 hover:ring-primary/50"
+              >
                 <div className="flex h-40 shrink-0 items-center justify-center bg-background p-5">
                   <PartThumbnail
                     outline={outline}
@@ -56,6 +69,8 @@ export function ImportThumbnailGrid() {
           })}
         </div>
       )}
+
+      <PartDetailModal part={selectedPart} onClose={() => setSelectedId(null)} />
     </div>
   );
 }
