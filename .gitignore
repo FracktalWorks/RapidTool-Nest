@@ -21,3 +21,6 @@ coverage/
 *.tsbuildinfo
 .wrangler/
 scratch/
+playwright-report/
+test-results/
+blob-report/
