@@ -209,10 +209,20 @@ export function CutTicketModal({ isOpen, onClose }: CutTicketModalProps) {
               </span>
             </div>
             <div className="w-full rounded border border-border/80 bg-background/50 p-2 flex items-center justify-center print:border-gray-400 print:bg-white">
+              {/* `w-full` + `max-h-64` + a fixed aspect-ratio fight each other for any
+                  sheet that isn't 16:9 — width stays at the full container width (it's
+                  not `auto`), so the height clamp alone can't also shrink the width to
+                  match, leaving a wide/short box with the portrait sheet's real content
+                  squeezed into a barely-visible sliver inside it (object-contain scales
+                  the viewBox *down* to fit the wrong-shaped box, it can't fix the box's
+                  own shape). `width/height: auto` + `max-width/max-height` lets the
+                  browser size the box directly from the aspect-ratio, bounded by both
+                  constraints — the standard "shrink to fit, keep real proportions" CSS
+                  pattern for a replaced element like this. */}
               <svg
                 viewBox={`0 0 ${sheetWidth} ${sheetHeight}`}
-                className="w-full max-h-64 h-auto aspect-video object-contain"
-                style={{ aspectRatio: `${sheetWidth} / ${sheetHeight}` }}
+                className="max-w-full max-h-64"
+                style={{ width: 'auto', height: 'auto', aspectRatio: `${sheetWidth} / ${sheetHeight}` }}
               >
                 {/* Sheet Boundary */}
                 <rect
@@ -223,6 +233,7 @@ export function CutTicketModal({ isOpen, onClose }: CutTicketModalProps) {
                   fill="none"
                   stroke="currentColor"
                   strokeWidth="0.5"
+                  vectorEffect="non-scaling-stroke"
                   className="text-muted-foreground/40 print:text-gray-300"
                 />
                 {/* Border Margin */}
@@ -236,6 +247,7 @@ export function CutTicketModal({ isOpen, onClose }: CutTicketModalProps) {
                     stroke="currentColor"
                     strokeWidth="0.3"
                     strokeDasharray="4 4"
+                    vectorEffect="non-scaling-stroke"
                     className="text-muted-foreground/30 print:text-gray-200"
                   />
                 )}
@@ -250,8 +262,9 @@ export function CutTicketModal({ isOpen, onClose }: CutTicketModalProps) {
                         fill="currentColor"
                         stroke="currentColor"
                         strokeWidth="0.5"
+                        vectorEffect="non-scaling-stroke"
                         fillRule="evenodd"
-                        className="text-primary/20 hover:text-primary/40 stroke-primary print:text-gray-100 print:stroke-black"
+                        className="text-primary/40 hover:text-primary/60 stroke-primary print:text-gray-300 print:stroke-black"
                       />
                     </g>
                   );
