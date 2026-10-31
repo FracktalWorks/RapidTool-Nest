@@ -129,3 +129,13 @@ body {
   color: hsl(var(--foreground));
   font-family: var(--font-sans);
 }
+
+/* CutTicketModal.tsx is portaled to document.body specifically so this rule
+   can hide the entire app shell on print and leave only the ticket — without
+   it, window.print() prints the whole page DOM (sidebar, header, viewport)
+   alongside the ticket content. */
+@media print {
+  #root {
+    display: none !important;
+  }
+}

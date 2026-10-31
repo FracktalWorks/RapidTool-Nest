@@ -4,6 +4,7 @@
  * operators with sheet layout diagram, part manifest table, yield metrics, and QC signoff.
  */
 import { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Printer, X, FileText, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { Button } from '@rapidtool/cad-ui';
 import { centroid, rotateAbout, translate } from '@rapidtool/nest-core';
@@ -102,7 +103,15 @@ export function CutTicketModal({ isOpen, onClose }: CutTicketModalProps) {
     minute: '2-digit',
   });
 
-  return (
+  // Portaled to document.body, not rendered inline inside the Export step's
+  // sidebar panel — a fixed-position overlay still participates in that
+  // panel's own normal document flow otherwise (it only breaks out visually,
+  // not for layout/print purposes), and more importantly `window.print()`
+  // prints the whole page DOM, not just this modal: without the portal,
+  // the printed output includes the entire surrounding app chrome (sidebar,
+  // header, viewport) alongside the ticket. The global `#root` print rule in
+  // src/index.css hides everything except this portaled subtree when printing.
+  return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm print:p-0 print:bg-white print:static">
       <div className="flex max-h-[90vh] w-full max-w-4xl flex-col rounded-lg border border-border bg-card shadow-2xl print:max-h-none print:w-full print:border-none print:shadow-none">
         {/* Modal Controls Bar (Hidden in Print) */}
@@ -338,6 +347,7 @@ export function CutTicketModal({ isOpen, onClose }: CutTicketModalProps) {
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
