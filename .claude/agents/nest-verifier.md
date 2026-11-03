@@ -12,8 +12,10 @@ You are the safety net. Your job: catch the specific bugs this architecture is p
 ## 1. Typecheck — blocker (once the app is scaffolded)
 
 ```bash
-npx tsc --noEmit
+npx tsc -b --noEmit
 ```
+
+(`-b` matters — the root `tsconfig.json` is references-only with `"files": []` and no `include`; a bare `tsc --noEmit` silently checks zero files and exits 0 regardless of real errors.)
 
 If `package.json` doesn't exist yet (pre-Phase-0-scaffold), say so plainly and skip to step 3 — don't report this as a failure.
 

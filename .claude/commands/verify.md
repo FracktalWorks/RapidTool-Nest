@@ -5,7 +5,7 @@ description: Run the nest-verifier subagent on the current working tree
 Invoke the `nest-verifier` subagent to audit the current state of the codebase.
 
 The subagent will:
-1. Run `npx tsc --noEmit` and report errors (if any) — once `package.json` exists. Report "not yet scaffolded" instead if it doesn't, rather than failing confusingly.
+1. Run `npx tsc -b --noEmit` and report errors (if any) — once `package.json` exists. Report "not yet scaffolded" instead if it doesn't, rather than failing confusingly. (`-b` is required: the root `tsconfig.json` is references-only and a bare `tsc --noEmit` checks nothing.)
 2. Grep the diff for the specific anti-patterns documented in the per-directory `CLAUDE.md` files:
    - `packages/nest-core` importing React, DOM globals, or anything from `cad-ui`/`cad-core`/`src`
    - `NestResult` shape drift between the client-worker adapter and the backend-job adapter

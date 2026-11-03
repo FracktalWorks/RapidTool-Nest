@@ -1,7 +1,7 @@
 {
   "permissions": {
     "allow": [
-      "Bash(npx tsc --noEmit)",
+      "Bash(npx tsc -b --noEmit)",
       "Bash(npm run lint:*)",
       "Bash(npm run build:*)",
       "Bash(git status:*)",
