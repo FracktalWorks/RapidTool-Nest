@@ -101,6 +101,20 @@ Full rationale and the options considered: `docs/PRD.md` §9.1 and §12.
 
 ---
 
+## Cross-product auth — same SSO as Fixture/ShadowBox
+
+Nest is gated by `src/components/AuthGate.tsx`, wrapping `AppShell` in `src/App.tsx`. This is **ported near-verbatim from `RapidTool-ShadowBox`** (itself ported from `RapidTool-Fixture`), not a bespoke implementation — the whole point is that logging into any one RapidTool product logs you into all of them, via one shared `.appliedadditive.com` httpOnly session cookie set by `RapidTool-Backend`. No tokens are ever stored client-side; `src/services/api/client.ts`'s axios instance is `withCredentials: true` with a 401→refresh→retry interceptor, same as every sibling app.
+
+- `src/stores/authStore.ts` — session state (Zustand), `fetchCurrentUser()` on mount.
+- `src/services/api/{client,auth}.ts` — the HTTP layer, same `/auth/login|register|refresh|me|logout` endpoints the backend already exposes to Fixture/ShadowBox (`RapidTool-Backend/backend/src/middleware/auth.middleware.ts`).
+- `src/components/LoginPage.tsx` — shown in-place by `AuthGate` when there's no session (matches ShadowBox's pattern — Fixture instead hosts a dedicated `/auth/login` route since it's the SSO origin; Nest has no router, so the in-place form is the right fit here).
+- **`VITE_DISABLE_AUTH=true`** (default in `.env.development`) is a transparent pass-through with a mock user — keeps local dev working without the backend running. Never set this in a production env file.
+- Deploying Nest for real SSO to work requires it live under `*.appliedadditive.com` (e.g. `nest.appliedadditive.com`) — that shared parent domain is what makes the cookie auto-apply across products, not anything in this app's own code.
+- The backend side of this is already in place for every *existing* route (`authenticateToken` middleware + per-request `req.user.userId` scoping). The one piece **not yet done**: when the `NEST_LAYOUT` backend job type (above) is actually implemented, its route must apply the same `authenticateToken` + `userId`-scoping pattern `jobs.routes.ts`/`export.routes.ts` already use — not a new auth primitive, just following precedent.
+- Licensing is global-per-user in the current backend schema, not product-scoped — Nest inherits whatever tier a user already has; there's no separate "Nest license" concept to wire up for launch.
+
+---
+
 ## Commands
 
 ```bash
