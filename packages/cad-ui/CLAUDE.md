@@ -15,15 +15,23 @@ If you find yourself writing `sheet` or `nestResult` or `partQuantity` in a file
 
 ## What actually lives in this package (verified as of Phase 1 — not aspirational)
 
+**A full-codebase audit (session 29) found roughly a dozen of these exports have zero consumers anywhere in this app's own `src/`.** That's not automatically a bug — per the "Hard rule" above, this package's bar is "would another RapidTool product use it unchanged," not "does Nest currently use it" — but the list below previously read as if everything in it were load-bearing for Nest specifically, which overstated reality. Split accordingly now:
+
+**Actually imported by Nest's `src/`:**
 - **Layout**: `DashboardLayout` + config types (`layout/`).
-- **Sidebar / toolbar**: `SidebarIcon`, `SidebarIconGroup`, `SidebarDivider`, `SidebarSection`, `VerticalToolbar`.
-- **Panel primitives**: `CollapsiblePanel`, `WorkflowNavigation` (ported from SoftJaws — step-progress bar, breadcrumb mini-map, Back/Next nav; takes an optional `nextDisabled`/`nextDisabledReason` pair so a consumer's own workflow gate can block advancing without hijacking the `isLastStep` label logic, and an optional `stepDisabled(id)` predicate for the breadcrumb row), `LoadingIndicator`, `LoadingOverlay`.
-- **UI** (`components/ui/`, ported from SoftJaws — shadcn/Radix-based, framework-agnostic): `Button` (CVA variants: default/destructive/outline/secondary/ghost/link), `Badge`, `Accordion`, `DropdownMenu`. `Card`/`CardHeader`/`CardTitle`/`CardDescription`/`CardContent`/`CardFooter` authored fresh here — neither Fixture nor SoftJaws has one in their shared package.
-- **Inputs**: `NumberInput`, `StepProgress`, `SkipStep`. (Not here: `PartThumbnail` — dropped, it rendered a 3D mesh preview; a 2D DXF part thumbnail would need a different, SVG-outline-based component, not built yet.)
-- **Generic stores** (Zustand): `useWorkflowStore` (configured with Nest's 6 steps at startup, `src/layout/AppShell.tsx`), `useSelectionStore`, `useUIStore`, `useHistoryStore`.
+- **Sidebar**: `SidebarIcon`, `SidebarIconGroup` (Nest built its own `src/components/WorkflowToolbar/` on top of these rather than consuming cad-ui's own `VerticalToolbar` — see below).
+- **Panel primitives**: `CollapsiblePanel`, `WorkflowNavigation` (ported from SoftJaws — step-progress bar, breadcrumb mini-map, Back/Next nav; takes an optional `nextDisabled`/`nextDisabledReason` pair so a consumer's own workflow gate can block advancing without hijacking the `isLastStep` label logic, and an optional `stepDisabled(id)` predicate for the breadcrumb row).
+- **UI** (`components/ui/`, ported from SoftJaws — shadcn/Radix-based, framework-agnostic): `Button` (CVA variants: default/destructive/outline/secondary/ghost/link), `Badge`. `Card`/`CardHeader`/`CardTitle`/`CardDescription`/`CardContent`/`CardFooter` authored fresh here — neither Fixture nor SoftJaws has one in their shared package.
+- **Inputs**: `NumberInput`.
+- **Generic stores** (Zustand): `useWorkflowStore` (configured with Nest's 6 steps at startup, `src/layout/AppShell.tsx`).
 - **Utils**: `cn()`-equivalent helper (`utils/utils.ts`).
+
+**Ported from SoftJaws, present and working, but not currently imported by Nest's own `src/` — kept per the Hard rule's "would another product use it" test, not dead-by-mistake:** `Accordion`, `DropdownMenu`, `StepProgress`, `SkipStep`, `VerticalToolbar`, `LoadingIndicator`, `LoadingOverlay`, `SidebarDivider`, `SidebarSection`, `useSelectionStore`, `useHistoryStore`. If a future session is tempted to delete these as "dead code," check whether that's actually warranted (another RapidTool product might want them unchanged) before removing — this is a shared design-system package, not application code, so "unused in Nest" and "safe to delete" are not the same question here.
+
+**`useUIStore` — mixed.** `theme`/`panels`/`debug` slices are generic and plausibly reusable the same way the rest of the list above is. Its `viewport` slice (`showGrid`/`showAxes`/`showLabels`/`showWireframe`/`showBoundingBoxes`, `stores/uiStore.ts`) is explicitly 3D-viewport state — the kind of thing Phase 0's "pruned of every 3D/Three.js module" pass (line 3 above) was supposed to catch, and evidently missed, since it directly contradicts this project's own domain convention ("No Z axis, no Three.js scene graph," root `CLAUDE.md`). Worth pruning specifically (not the whole store) the next time this file is touched for an unrelated reason — not done as part of this audit pass since `useUIStore` as a whole is still a plausible candidate for sibling-product reuse and no consumer (Nest or otherwise, in this monorepo) currently reads the `viewport` slice to break.
+
 - **Not here** (still local to this app's own `src/` — see above, promote only once a second product needs them): `RapidToolLogo`, `ThemeToggle`.
-- **Known gap**: the `tailwindcss-animate`-style `data-[state=open]:animate-*` transition classes SoftJaws' originals used were dropped (this app's Tailwind v4 CSS-first setup doesn't have that plugin wired up) — Accordion/DropdownMenu open/close instantly instead of sliding/fading. Cosmetic only; add the plugin if it's ever worth the setup.
+- **Known gap**: the `tailwindcss-animate`-style `data-[state=open]:animate-*` transition classes SoftJaws' originals used were dropped (this app's Tailwind v4 CSS-first setup doesn't have that plugin wired up) — Accordion/DropdownMenu open/close instantly instead of sliding/fading. Cosmetic only; add the plugin if it's ever worth the setup. (Affects the ported-but-currently-unused `Accordion`/`DropdownMenu` above, not anything Nest's own UI currently renders.)
 
 ## New candidate for this package — evaluate, don't assume
 
@@ -37,6 +45,8 @@ If you find yourself writing `sheet` or `nestResult` or `partQuantity` in a file
 | Nest-specific icons (a sheet/part icon) | Generic icons only. Product-specific icons belong in this app's `src/`. |
 | Anything from `@/` or `src/...` | Reverse dependency. Never do this. |
 | Direct hex colours in components | Use CSS variables (`bg-background`, `text-foreground`, `border-border`). |
+
+A hex literal as the **fallback arm of a `var(--token, #hex)` chain** doesn't count as a violation of the rule above — the CSS variable always wins when it's defined (which it always is in a themed consumer app), so the hex never actually renders; it only exists for a context with no theme CSS loaded at all. `NumberInput.tsx`/`sidebar/SidebarIcon.tsx`/etc. use this pattern throughout and it's fine. The real violation — found and fixed in a full-codebase audit (session 29) — is a hex value with **no `var()` wrapper at all**, which genuinely never responds to theme (that was `NumberInput.tsx`'s old `AXIS_COLORS`, a raw `Record<string, string>` of hex literals with zero CSS-variable involvement).
 
 ## Composition over modification
 

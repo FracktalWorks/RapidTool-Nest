@@ -21,6 +21,7 @@
  */
 
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { downloadFile } from '@rapidtool/cad-core';
 import { FileAutoSave, type FileAutoSaveOptions } from './FileAutoSave';
 import type { FileSessionStatus } from './types';
 
@@ -181,13 +182,12 @@ export function useFileSession<TFile>({
 
   const downloadSnapshot = useCallback(
     (data: TFile) => {
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: fileType.mimeType });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${suggestedNameRef.current()}${fileType.fileExtension}`;
-      a.click();
-      URL.revokeObjectURL(url);
+      // Shared with cad-core rather than hand-rolled here — its version
+      // also appends the anchor to the DOM before `.click()`, which some
+      // browsers (older Safari in particular) require for a programmatic
+      // download click to actually fire; this file's own previous inline
+      // version skipped that and never hit the case in testing.
+      downloadFile(JSON.stringify(data, null, 2), `${suggestedNameRef.current()}${fileType.fileExtension}`, fileType.mimeType);
     },
     [fileType.mimeType, fileType.fileExtension],
   );

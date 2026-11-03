@@ -12,6 +12,7 @@ export default defineConfig({
       '@rapidtool/cad-ui': fileURLToPath(new URL('./packages/cad-ui/src', import.meta.url)),
       '@rapidtool/cad-core': fileURLToPath(new URL('./packages/cad-core/src', import.meta.url)),
       '@rapidtool/nest-core': fileURLToPath(new URL('./packages/nest-core/src', import.meta.url)),
+      '@rapidtool/storage': fileURLToPath(new URL('./packages/storage/src', import.meta.url)),
     },
   },
   build: {

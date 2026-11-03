@@ -9,10 +9,7 @@ export function downloadFile(
   filename: string,
   mimeType: string = 'application/octet-stream'
 ): void {
-  const blob =
-    data instanceof ArrayBuffer
-      ? new Blob([data], { type: mimeType })
-      : new Blob([data], { type: mimeType });
+  const blob = new Blob([data], { type: mimeType });
 
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');

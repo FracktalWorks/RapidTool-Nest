@@ -24,3 +24,4 @@ scratch/
 playwright-report/
 test-results/
 blob-report/
+.claude/*.lock

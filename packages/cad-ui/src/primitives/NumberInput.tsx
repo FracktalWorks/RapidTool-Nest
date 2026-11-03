@@ -12,11 +12,22 @@ import { cn } from '../utils/utils';
 
 export type AxisColor = 'x' | 'y' | 'z' | 'none';
 
+// CSS-variable-first, same defensive fallback pattern already used
+// correctly elsewhere in this package (e.g. sidebar/SidebarIcon.tsx) — the
+// hex only renders if the variable is genuinely undefined. `none` matters
+// in practice: it's the only value Nest itself ever actually uses (it never
+// sets `axis` to 'x'/'y'/'z' — this app has no 3D coordinate concept), and
+// was previously a raw, non-theme-aware hex with no var() wrapper at all —
+// the one genuine "hardcoded color" violation this package's own forbidden-
+// imports rule exists to catch, found via a full-codebase audit (session
+// 29). Routed through the app's real `--muted-foreground` token so a
+// NumberInput label now actually follows dark/light theme like the rest of
+// the app's muted text, instead of staying a fixed gray regardless of theme.
 const AXIS_COLORS: Record<AxisColor, string> = {
-  x: '#ef4444', // red-500
-  y: '#22c55e', // green-500
-  z: '#3b82f6', // blue-500
-  none: '#6b7280', // gray-500
+  x: 'var(--number-input-axis-x, #ef4444)', // red-500
+  y: 'var(--number-input-axis-y, #22c55e)', // green-500
+  z: 'var(--number-input-axis-z, #3b82f6)', // blue-500
+  none: 'hsl(var(--muted-foreground, 215.4 16.3% 46.9%))',
 };
 
 const styles: Record<string, React.CSSProperties> = {
