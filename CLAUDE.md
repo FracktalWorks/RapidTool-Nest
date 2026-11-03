@@ -58,7 +58,14 @@ Nesting can run in **two places** (see "Compute architecture" below): a client-s
 ```ts
 interface NestResult {
   sheets: Array<{
-    placements: Array<{ partId: string; x: number; y: number; rotationDeg: number }>;
+    placements: Array<{
+      partId: string;
+      x: number;
+      y: number;
+      rotationDeg: number;
+      /** Set when this instance is nested inside another placed instance's hole — see packages/nest-core/CLAUDE.md's `holeSubNest` entry. */
+      nestedInHoleOfPartId?: string;
+    }>;
   }>;
   requested: number;   // total part instances requested
   placed: number;      // total part instances actually placed
@@ -66,7 +73,7 @@ interface NestResult {
 }
 ```
 
-The review viewport and the DXF/ZIP exporter must be able to consume a `NestResult` **without caring which engine produced it**. If the client-worker adapter and the backend-job adapter ever diverge on this shape (field names, rotation sign, origin convention), the viewport or export will silently misrender for whichever path the user happened to take. Both adapters are thin wrappers around the *same* pure functions in `packages/nest-core/` — see that package's `CLAUDE.md` for why it must stay isomorphic.
+The review viewport and the DXF/ZIP exporter must be able to consume a `NestResult` **without caring which engine produced it**. If the client-worker adapter and the backend-job adapter ever diverge on this shape (field names, rotation sign, origin convention), the viewport or export will silently misrender for whichever path the user happened to take. Both adapters are thin wrappers around the *same* pure functions in `packages/nest-core/` — see that package's `CLAUDE.md` for why it must stay isomorphic. One ordering contract both engines must preserve once hole sub-nesting is involved: a sub-nested instance's entry in `placements` must come *before* its host's — the DXF/SVG writers emit entities in array order with no other cut-sequencing concept, so a wrong order means a real job could cut the host's hole away before freeing the part nested inside it.
 
 ### Invariant 2 — geometry-cache lifecycle (adopt from day one)
 
@@ -97,10 +104,13 @@ Full rationale and the options considered: `docs/PRD.md` §9.1 and §12.
 ## Commands
 
 ```bash
-npx tsc -b --noEmit       # typecheck
+npx tsc -b --noEmit       # typecheck — the `-b` matters, a bare `tsc --noEmit` checks zero files (root tsconfig.json is references-only)
 npm run lint              # eslint
 npm run dev                # vite dev server
 npm run build              # vite build
+npm test                   # the real-DXF end-to-end suite (tests/e2e-real-dxf.test.ts) — custom script, not a test runner
+npm run test:unit          # vitest — small, focused unit tests (tests/*.test.ts, excluding the above)
+npm run test:e2e           # Playwright — tests/e2e/*.spec.ts, drives the real app in a browser
 ```
 
 The `nest-verifier` agent (in `.claude/agents/`) runs the typecheck plus an invariant + anti-pattern grep. Invoke via `/verify` after non-trivial changes.

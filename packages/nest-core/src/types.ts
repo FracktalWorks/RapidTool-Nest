@@ -21,15 +21,16 @@ export interface Part {
   outline: Polygon;
   /**
    * Internal cutouts (bolt holes, pockets, etc.) — closed loops nested
-   * inside `outline`, in the same untransformed coordinate space. Purely
-   * informational for nesting/collision (only `outline` is considered for
-   * placement — a hole doesn't let another part's material occupy that
-   * space, and nesting *into* a hole is a further optimization this project
-   * doesn't attempt), but required for correct rendering and DXF export: a
-   * consumer that draws/writes `outline` without also drawing/writing
-   * `holes` (each transformed identically — same `translate(rotate(hole,
-   * rotationDeg), x, y)`) produces a solid shape where the real part has a
-   * cutout.
+   * inside `outline`, in the same untransformed coordinate space. Required
+   * for correct rendering and DXF export: a consumer that draws/writes
+   * `outline` without also drawing/writing `holes` (each transformed
+   * identically — same shared-pivot `rotateAbout(hole, rotationDeg,
+   * centroid(outline))` then `translate(x, y)` the outline itself uses, not
+   * each hole's own centroid, matching `Viewport2D/PlacedPart.tsx`'s
+   * existing convention) produces a solid shape where the real part has a
+   * cutout. Also consulted by `nestBLF`'s hole sub-nesting pass (see that
+   * module) — a hole large enough can host another, smaller instance that
+   * wouldn't otherwise fit on the sheet.
    */
   holes?: Polygon[];
   /**
@@ -82,6 +83,25 @@ export interface Placement {
   x: number;
   y: number;
   rotationDeg: number;
+  /**
+   * Set when this instance was sub-nested inside another placed instance's
+   * hole, to the host's `partId` — purely informational (nesting/collision
+   * for this instance was already fully resolved, exact-polygon-checked,
+   * before this field was set), but it makes a safety-critical property
+   * explicit and checkable rather than implicit: a sub-nested instance's
+   * cut must happen before its host's, or the host's hole being cut away
+   * destroys this instance along with the scrap. `nestBLF` already
+   * guarantees this via `NestSheet.placements` array order (every
+   * sub-nested entry is spliced in immediately before its host's), which is
+   * what `writer.ts`/`svgWriter.ts` actually rely on when emitting
+   * entities — this field exists so that invariant isn't *only* implicit in
+   * array position. If more than one part type could physically share a
+   * host's hole, `partId` alone can't disambiguate *which* placed instance
+   * is the host when a part has multiple instances on the same sheet —
+   * only array-order precedence is load-bearing for cut safety; treat this
+   * field as documentation/assertion support, not as the source of truth.
+   */
+  nestedInHoleOfPartId?: string;
 }
 
 export interface NestSheet {

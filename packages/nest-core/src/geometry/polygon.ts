@@ -4,6 +4,24 @@
  */
 import type { Point, Polygon } from '../types';
 
+/**
+ * Shared tolerance for "this is the same value, up to float noise" checks
+ * throughout `nest-core` — not a real physical/geometric tolerance. Several
+ * call sites deliberately generate a candidate that should sit *exactly* on
+ * some boundary (a shelf candidate x is literally "neighbor's right edge +
+ * spacing"; a hole sub-nest candidate is generated exactly `spacing` from
+ * the hole's own boundary), and accumulated floating-point error through a
+ * few rotate/translate calls on real-world DXF coordinates can land that
+ * exact value a hair under or over the true one (e.g. 2.999999999999
+ * instead of 3.0, confirmed directly against real shop files and real DXF
+ * geometry more than once). 1e-6mm is far tighter than any real kerf/
+ * cutting tolerance, so using it as a comparison margin costs nothing
+ * physically while absorbing normal double-precision rounding noise. One
+ * shared constant instead of each call site reinventing its own — every
+ * site needs the exact same value for the exact same reason.
+ */
+export const FLOAT_EPSILON_MM = 1e-6;
+
 /** Signed area (shoelace formula) — positive for CCW winding, negative for CW. */
 export function area(polygon: Polygon): number {
   let sum = 0;
@@ -229,25 +247,35 @@ export function polygonMinDistance(a: Polygon, b: Polygon): number {
   return min;
 }
 
-/**
- * `spacing` minus this is the real threshold `polygonsCollide` checks
- * against — real placements land on this boundary intentionally (a shelf
- * candidate x is literally "neighbor's right edge + spacing"), and
- * accumulated floating-point error through a few rotate/translate calls on
- * real-world DXF coordinates can land a hair under the exact value (e.g.
- * 2.999999999999 instead of 3.0). A strict `< spacing` comparison flagged
- * that as a violation on a real shop file even though the true, intended
- * distance was exactly `spacing` — 1e-6mm is far tighter than any real
- * kerf/cutting tolerance, so this costs nothing physically while absorbing
- * normal double-precision rounding noise.
- */
-const SPACING_EPSILON_MM = 1e-6;
-
 /** True if `a` and `b` overlap, or are closer than `spacing` apart. */
 export function polygonsCollide(a: Polygon, b: Polygon, spacing: number): boolean {
   if (polygonsOverlap(a, b)) return true;
   if (spacing <= 0) return false;
-  return polygonMinDistance(a, b) < spacing - SPACING_EPSILON_MM;
+  return polygonMinDistance(a, b) < spacing - FLOAT_EPSILON_MM;
+}
+
+/**
+ * True if `inner` lies entirely within `outer` — used for sub-nesting a
+ * part inside another part's hole, where "doesn't collide" isn't enough
+ * (two disjoint-but-separate shapes also don't collide); this checks actual
+ * containment. No edge of `inner` may cross any edge of `outer` (which
+ * would mean `inner` pokes outside at some point), and `inner` must not sit
+ * entirely outside `outer` either — checked via a single point, since once
+ * no edges cross, every point of `inner` is on the same side (in or out) of
+ * `outer`'s boundary.
+ */
+export function polygonContainsPolygon(outer: Polygon, inner: Polygon): boolean {
+  if (inner.length === 0) return false;
+  for (let i = 0; i < outer.length; i++) {
+    const a1 = outer[i];
+    const a2 = outer[(i + 1) % outer.length];
+    for (let j = 0; j < inner.length; j++) {
+      const b1 = inner[j];
+      const b2 = inner[(j + 1) % inner.length];
+      if (segmentsIntersect(a1, a2, b1, b2)) return false;
+    }
+  }
+  return pointInPolygon(inner[0], outer);
 }
 
 /**
@@ -333,14 +361,18 @@ function extractArc(vertices: PerimeterVertex[], total: number, fromDist: number
   const from = ((fromDist % total) + total) % total;
   const to = ((toDist % total) + total) % total;
   const span = to >= from ? to - from : total - from + to;
-  const epsilon = 1e-9;
+  // A perimeter-*fraction* tolerance (this function walks arc length, not
+  // mm distance between shapes), so this is deliberately its own constant
+  // rather than the shared `FLOAT_EPSILON_MM` above — same "absorb float
+  // noise, not a real tolerance" role, different unit.
+  const arcLengthEpsilon = 1e-9;
 
   const ordered = [...vertices.filter((v) => v.dist > from), ...vertices.filter((v) => v.dist <= from)];
   const points: Point[] = [pointAtPerimeterDistance(vertices, total, from)];
   for (const v of ordered) {
     let rel = v.dist - from;
     if (rel < 0) rel += total;
-    if (rel > epsilon && rel < span - epsilon) points.push(v.point);
+    if (rel > arcLengthEpsilon && rel < span - arcLengthEpsilon) points.push(v.point);
   }
   points.push(pointAtPerimeterDistance(vertices, total, to));
   return points;

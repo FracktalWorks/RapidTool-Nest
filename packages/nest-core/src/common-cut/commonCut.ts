@@ -34,14 +34,22 @@ export interface SheetCommonCutResult {
 
 const COLLINEAR_DISTANCE_TOLERANCE_MM = 0.05;
 const MIN_COMMON_CUT_LENGTH_MM = 1.0;
+/** Float-equality guard for the start/end tie-break below — not a real geometric tolerance. */
+const ENDPOINT_TIE_BREAK_EPSILON_MM = 0.001;
+/**
+ * Decimal places used to key-dedupe common-cut segments (0.01mm
+ * granularity). Coarser than exact float equality on purpose — two
+ * segments found via different part-pairs that are really the same seam
+ * can differ by float noise far smaller than this; finer granularity would
+ * let near-duplicates slip through as "different" seams and double-emit
+ * the same cut line.
+ */
+const DEDUPE_KEY_DECIMALS = 2;
 
 function pointDistance(a: Point, b: Point): number {
   return Math.hypot(b.x - a.x, b.y - a.y);
 }
 
-/**
- * Calculates perpendicular distance from point P to infinite line passing through A and B.
- */
 function pointToLineDistance(p: Point, a: Point, b: Point): number {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
@@ -190,11 +198,11 @@ export function findSheetCommonCuts(
             // Canonical ordering by X then Y
             const isReversed =
               overlap.start.x > overlap.end.x ||
-              (Math.abs(overlap.start.x - overlap.end.x) < 0.001 && overlap.start.y > overlap.end.y);
+              (Math.abs(overlap.start.x - overlap.end.x) < ENDPOINT_TIE_BREAK_EPSILON_MM && overlap.start.y > overlap.end.y);
             const p1 = isReversed ? overlap.end : overlap.start;
             const p2 = isReversed ? overlap.start : overlap.end;
 
-            const key = `${p1.x.toFixed(2)},${p1.y.toFixed(2)}_${p2.x.toFixed(2)},${p2.y.toFixed(2)}`;
+            const key = `${p1.x.toFixed(DEDUPE_KEY_DECIMALS)},${p1.y.toFixed(DEDUPE_KEY_DECIMALS)}_${p2.x.toFixed(DEDUPE_KEY_DECIMALS)},${p2.y.toFixed(DEDUPE_KEY_DECIMALS)}`;
             if (seenKeys.has(key)) continue;
             seenKeys.add(key);
 

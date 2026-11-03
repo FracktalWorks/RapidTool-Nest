@@ -10,6 +10,7 @@
  */
 import type { NestSheet, Point, Polygon, SheetConfig } from '../types';
 import { centroid, rotateAbout, translate } from '../geometry/polygon';
+import { formatCoord, writeDxfHeader } from '../dxf/dxfCommon';
 
 export interface RemnantRect {
   x: number;
@@ -52,6 +53,13 @@ export interface SheetRemnant {
 export const MIN_REMNANT_DIMENSION_MM = 100;
 /** Minimum area (in mm², e.g. 0.02 m²) to consider keeping as shop inventory. */
 export const MIN_REMNANT_AREA_MM2 = 20_000;
+/**
+ * Floor for the guillotine safety margin even when `borderGap`/`spacing`
+ * are both set very small (or zero) — a shear cut needs some real clearance
+ * from the nearest part regardless of kerf, so the margin is never allowed
+ * to collapse to near-zero just because the job's own spacing settings are tight.
+ */
+const MIN_GUILLOTINE_SAFETY_MARGIN_MM = 5;
 
 /**
  * Calculates rectangular guillotine remnants for a single nested sheet.
@@ -86,7 +94,11 @@ export function calculateSheetRemnant(
     };
   }
 
-  // Find the extreme coordinate bounds of all placed parts on this sheet
+  // The guillotine cut has to clear every placed part's real outline, not
+  // just its bbox corner reported elsewhere — an irregular or rotated part
+  // can extend past where its nominal placement position would suggest, so
+  // this walks each part's actual reconstructed outline, not just a
+  // bounding-box shortcut.
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -116,7 +128,7 @@ export function calculateSheetRemnant(
   }
 
   // Safety buffer between parts and the guillotine cut line
-  const safetyMargin = Math.max(sheetConfig.borderGap, sheetConfig.spacing, 5);
+  const safetyMargin = Math.max(sheetConfig.borderGap, sheetConfig.spacing, MIN_GUILLOTINE_SAFETY_MARGIN_MM);
 
   // Guillotine cut coordinates
   const horizontalCutY = Math.min(sheetConfig.height, maxY + safetyMargin);
@@ -191,12 +203,7 @@ export function writeRemnantDXF(
   sheetIndex: number,
 ): string {
   const lines: string[] = [];
-  const INSUNITS_MILLIMETERS = 4;
-
-  lines.push('0', 'SECTION', '2', 'HEADER');
-  lines.push('9', '$ACADVER', '1', 'AC1015');
-  lines.push('9', '$INSUNITS', '70', String(INSUNITS_MILLIMETERS));
-  lines.push('0', 'ENDSEC');
+  writeDxfHeader(lines);
 
   lines.push('0', 'SECTION', '2', 'TABLES');
   lines.push('0', 'TABLE', '2', 'LAYER', '70', '2');
@@ -225,8 +232,8 @@ export function writeRemnantDXF(
   ];
 
   for (const pt of corners) {
-    lines.push('10', pt.x.toFixed(4));
-    lines.push('20', pt.y.toFixed(4));
+    lines.push('10', formatCoord(pt.x));
+    lines.push('20', formatCoord(pt.y));
   }
 
   // Add descriptive TEXT annotation inside the remnant

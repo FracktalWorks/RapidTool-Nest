@@ -95,6 +95,40 @@
  * requirement (skipping an older part there could let a real overlap slip
  * through), not a performance knob.
  *
+ * Column splitting (guillotine-style): a single flat shelf list spans the
+ * sheet's *entire* width, so a shelf's unused width past its one occupant is
+ * wasted for the sheet's full remaining height — nothing above or below
+ * that shelf can ever reclaim it, because every new shelf also opens at the
+ * sheet's left edge. This matters most for a part whose width can never
+ * pair with itself on one shelf (its width times two, plus spacing, exceeds
+ * the usable sheet width) — every shelf it opens then wastes the same
+ * leftover strip for the sheet's entire height. `SheetState` now holds
+ * `columns: Column[]` instead of a single shelf list — each `Column` is an
+ * independently-bounded x-range (`xStart`/`width`) with its *own* shelf
+ * stack, so a part like that can still get its own sub-lane. The very first
+ * time a column's *first* shelf is placed, if a second copy of that same
+ * item wouldn't fit beside it on the same shelf, and the leftover width is
+ * at least `MIN_COLUMN_SPLIT_WIDTH_MM`, the column shrinks to just that
+ * item's footprint and the remainder becomes a brand-new sibling `Column`,
+ * free to grow its own shelf stack (e.g. a rotated version of the same
+ * part, now narrow-side-up, can stack several abreast within that reclaimed
+ * lane). Gating on "would a second copy fit" rather than "is there any
+ * leftover at all" matters: a column still wide enough to share its first
+ * shelf is left alone, so the existing shelf x-candidate search gets the
+ * chance to pack same-size neighbors onto it directly, instead of the
+ * column narrowing itself down before that search ever runs. Each column
+ * attempts a split at most once (`splitAttempted`), and every split
+ * conserves total width while requiring each side to be at least
+ * `MIN_COLUMN_SPLIT_WIDTH_MM`, so the number of columns a sheet can ever
+ * produce is bounded by `usable width / MIN_COLUMN_SPLIT_WIDTH_MM` — a
+ * small constant set by sheet geometry, not by instance count, which is why
+ * the column search below is *not* windowed the way shelves are (unlike
+ * shelves-per-column, column count can't grow with how much is already
+ * placed). Column bookkeeping only narrows *where* new candidate positions
+ * are generated — the real collision check against `state.placed` is exact
+ * and column-agnostic, so a bookkeeping mistake here could waste placement
+ * opportunities but can never let a real overlap through.
+ *
  * Still short of true no-fit-polygon nesting (`nestNFP`, docs/PRD.md
  * §9.2's v1.1 upgrade) in the ways already documented before this shelf
  * rewrite: vertex-based candidates approximate the touching positions NFP
@@ -106,12 +140,10 @@
  * within-row tightness now comes only from the x-axis hull-vertex search.
  */
 import type { NestResult, NestSheet, Part, Placement, Point, Polygon, SheetConfig } from '../types';
-import { area, boundingBox, boundingBoxMin, convexHull, polygonsCollide, rotate, translate } from '../geometry/polygon';
+import { area, boundingBox, boundingBoxMin, convexHull, FLOAT_EPSILON_MM, polygonsCollide, rotate, translate } from '../geometry/polygon';
+import { subNestIntoHoles } from './holeSubNest';
 
 const DEFAULT_ROTATIONS = [0, 90, 180, 270];
-
-/** Two y-values within this (mm) count as "the same shelf floor" — guards against float round-off, not a real tolerance knob. */
-const Y_EPSILON = 1e-6;
 
 /**
  * A part with a bend line needs more room from its neighbors than plain
@@ -128,16 +160,26 @@ const Y_EPSILON = 1e-6;
  */
 export const DEFAULT_BEND_CLEARANCE_MM = 20;
 
-interface PlacedRect {
+export interface PlacedRect {
   x: number;
   y: number;
   width: number;
   height: number;
 }
 
-interface PlacedInstance {
+export interface PlacedInstance {
   rect: PlacedRect;
   hull: Polygon;
+  /**
+   * The real (non-hull) rotated+translated outline — carried alongside
+   * `hull` purely for `compactSheetPlacementsDownward`'s exact-outline
+   * collision check (see that function). Placement search still uses
+   * `hull` everywhere else; this field exists only because the hull's
+   * inflated silhouette on a concave part (a tab/notch) was stopping
+   * compaction from sliding a part as far down as its real shape allows,
+   * leaving a visible, avoidable gap between stacked rows on a real job.
+   */
+  outline: Polygon;
   hasBendLines: boolean;
 }
 
@@ -150,7 +192,7 @@ interface PlacedInstance {
  * the Sheet Setup toggle actually send, never `undefined`) falls back to
  * `baseSpacing`. `undefined` and `0` are deliberately NOT equivalent here.
  */
-function effectiveSpacing(
+export function effectiveSpacing(
   aHasBendLines: boolean,
   bHasBendLines: boolean,
   baseSpacing: number,
@@ -168,14 +210,28 @@ interface Shelf {
   items: PlacedInstance[];
 }
 
-interface SheetState {
-  /** Every instance placed on this sheet, across all shelves — what `candidateCollides` checks a new candidate against (unwindowed; see file header on why). */
-  placed: PlacedInstance[];
-  placements: Placement[];
+/**
+ * An independent x-range of the sheet, with its own shelf stack — see the
+ * "Column splitting" paragraph in the file header. `xStart`/`width` bound
+ * every shelf-x-candidate and new-shelf-opening check run inside this
+ * column; they never cross into a sibling column's range.
+ */
+interface Column {
+  xStart: number;
+  width: number;
   shelves: Shelf[];
+  /** Caps this column to one split attempt (right after its first shelf is placed) — see file header. */
+  splitAttempted: boolean;
 }
 
-interface Instance {
+export interface SheetState {
+  /** Every instance placed on this sheet, across all columns/shelves — what `candidateCollides` checks a new candidate against (unwindowed; see file header on why). */
+  placed: PlacedInstance[];
+  placements: Placement[];
+  columns: Column[];
+}
+
+export interface Instance {
   partId: string;
   outline: Polygon;
   areaValue: number;
@@ -212,14 +268,13 @@ function expandInstances(parts: Part[]): Instance[] {
  * entirely and a real (if microscopic) violation slips through with no
  * second chance to catch it. Requiring a bit more margin than the bare
  * `spacing` before confidently calling something "clear" (matching
- * `polygonsCollide`'s own `SPACING_EPSILON_MM`-relative tolerance) means a
- * borderline case falls through to the exact check instead, which is where
- * this bug actually surfaced on a real shop file.
+ * `polygonsCollide`'s own `FLOAT_EPSILON_MM`-relative tolerance, shared
+ * from `geometry/polygon.ts`) means a borderline case falls through to the
+ * exact check instead, which is where this bug actually surfaced on a real
+ * shop file.
  */
-const RECT_EPSILON_MM = 1e-6;
-
 function rectsOverlap(a: PlacedRect, b: PlacedRect, spacing: number): boolean {
-  const margin = spacing - RECT_EPSILON_MM;
+  const margin = spacing - FLOAT_EPSILON_MM;
   return !(
     a.x + a.width + margin <= b.x ||
     b.x + b.width + margin <= a.x ||
@@ -230,12 +285,23 @@ function rectsOverlap(a: PlacedRect, b: PlacedRect, spacing: number): boolean {
 
 /** The x-only half of `rectsOverlap` — used by `compactSheetPlacementsDownward` to pre-filter which settled neighbors could possibly block a downward slide, independent of the y value being probed (see that function). */
 function xRangesOverlap(a: PlacedRect, b: PlacedRect, spacing: number): boolean {
-  const margin = spacing - RECT_EPSILON_MM;
+  const margin = spacing - FLOAT_EPSILON_MM;
   return !(a.x + a.width + margin <= b.x || b.x + b.width + margin <= a.x);
 }
 
 /** See this file's header comment — bounds both the shelf search and the per-shelf item search to keep total cost quadratic, not cubic, in placed-instance count. */
 const SHELF_WINDOW = 25;
+
+/**
+ * How much leftover width a column's first shelf must leave behind before
+ * it's worth carving off as its own sibling column (see file header's
+ * "Column splitting" paragraph). Big enough that a genuinely narrow sliver
+ * (a few mm of float noise or a near-exact fit) doesn't fragment the sheet
+ * into a useless column; small enough to catch the real case this was built
+ * for — a part whose "thin" dimension, rotated into that leftover space,
+ * is well under 50mm for any real sheet-metal bracket or bar stock.
+ */
+const MIN_COLUMN_SPLIT_WIDTH_MM = 50;
 
 /**
  * True if placing a `width`x`height`-bboxed instance at `dx,dy` (already
@@ -273,37 +339,38 @@ function candidateCollides(
 }
 
 /**
- * Candidate x-positions along one shelf's fixed floor: the shelf's own left
- * edge, every occupant's right edge (abut it at whatever spacing this pair
- * actually requires — base kerf, or bend clearance if either side has a
- * bend line), and every occupant hull vertex that actually touches the
- * floor (within `Y_EPSILON` of `shelfY`) — the latter is what lets a
- * neighbor with a flat-ish bottom (most real parts) nestle against its real
- * silhouette instead of just its bbox corner. Only the `SHELF_WINDOW`
- * most-recently-placed occupants of this shelf are considered, for the same
- * cost reason as the shelf search itself. Sorted ascending so the caller
- * can take the first feasible one.
+ * Candidate x-positions along one shelf's fixed floor: the shelf's owning
+ * column's left edge, every occupant's right edge (abut it at whatever
+ * spacing this pair actually requires — base kerf, or bend clearance if
+ * either side has a bend line), and every occupant hull vertex that
+ * actually touches the floor (within `FLOAT_EPSILON_MM` of `shelfY`) — the
+ * latter is what lets a neighbor with a flat-ish bottom (most real parts)
+ * nestle against its real silhouette instead of just its bbox corner. Only
+ * the `SHELF_WINDOW` most-recently-placed occupants of this shelf are
+ * considered, for the same cost reason as the shelf search itself. Sorted
+ * ascending so the caller can take the first feasible one.
  */
 function generateShelfXCandidates(
   items: PlacedInstance[],
   shelfY: number,
+  columnXStart: number,
   instanceHasBendLines: boolean,
   baseSpacing: number,
   bendClearance?: number,
 ): number[] {
   const recent = items.length > SHELF_WINDOW ? items.slice(-SHELF_WINDOW) : items;
-  const xs = new Set<number>([0]);
+  const xs = new Set<number>([columnXStart]);
   for (const p of recent) {
     const spacing = effectiveSpacing(instanceHasBendLines, p.hasBendLines, baseSpacing, bendClearance);
     xs.add(p.rect.x + p.rect.width + spacing);
     for (const v of p.hull) {
-      if (Math.abs(v.y - shelfY) < Y_EPSILON) xs.add(v.x);
+      if (Math.abs(v.y - shelfY) < FLOAT_EPSILON_MM) xs.add(v.x);
     }
   }
   return Array.from(xs).sort((a, b) => a - b);
 }
 
-/** Lowest-x fitting, collision-free position for a rotated hull sitting on shelf floor `shelfY`, or null if none fit. */
+/** Lowest-x fitting, collision-free position for a rotated hull sitting on shelf floor `shelfY`, within `[columnXStart, columnRight)`, or null if none fit. */
 function findXOnShelf(
   xs: number[],
   rotatedHull: Polygon,
@@ -312,11 +379,13 @@ function findXOnShelf(
   width: number,
   height: number,
   shelfY: number,
+  columnXStart: number,
+  columnRight: number,
   placed: PlacedInstance[],
   sheet: SheetConfig,
 ): number | null {
   for (const x of xs) {
-    if (x < 0 || x + width > sheet.width) continue;
+    if (x < columnXStart || x + width > columnRight) continue;
     const candidateRect: PlacedRect = { x, y: shelfY, width, height };
     const dx = x - rotatedMin.x;
     const dy = shelfY - rotatedMin.y;
@@ -334,101 +403,189 @@ interface Fit {
   height: number;
   rotatedHull: Polygon;
   rotatedMin: Point;
+  /** Which column this fit belongs to — a direct reference (not an index), since columns are never windowed/sliced (see file header). */
+  column: Column;
 }
 
 /**
  * Tries every allowed rotation of `instance` against every already-open
- * shelf (most-recent `SHELF_WINDOW` only) and commits the best fit —
- * least wasted shelf height among those that fit — or, failing that, opens
- * a new shelf above the highest existing one. Returns false only if the
- * instance fits nowhere on this sheet at all (no existing shelf, and no
- * feasible new one within the sheet's remaining height/width).
+ * shelf, across every already-open column (every column — not windowed,
+ * since column count is bounded by sheet geometry, not instance count, see
+ * file header; shelves within each column are still windowed to
+ * `SHELF_WINDOW`), and commits the best fit — least wasted shelf height
+ * among those that fit — or, failing that, opens a new shelf in whichever
+ * column gives it the smallest height, above that column's own highest
+ * existing shelf. Returns false only if the instance fits nowhere on this
+ * sheet at all (no existing shelf in any column, and no feasible new shelf
+ * in any column within the sheet's remaining height or that column's
+ * width).
  */
 function tryPlaceOnSheet(state: SheetState, instance: Instance, sheet: SheetConfig): boolean {
   let best: Fit | null = null;
   let bestWaste = Infinity;
 
-  // Rotation is the outer loop, shelf the inner one — the rotated hull only
-  // depends on rotationDeg, not on which shelf is being tried, so computing
-  // it once per rotation (not once per shelf-times-rotation pair) avoids
-  // redundant convexHull/rotate work that otherwise scales with shelf count
-  // for no benefit; this alone cut a 1600-instance stress case from ~13s
-  // back down near the pre-shelf-rewrite baseline.
-  const shelvesToTry = state.shelves.length > SHELF_WINDOW ? state.shelves.slice(-SHELF_WINDOW) : state.shelves;
-  const shelfXCandidates = shelvesToTry.map((shelf) =>
-    generateShelfXCandidates(shelf.items, shelf.yStart, instance.hasBendLines, sheet.spacing, sheet.bendClearance),
-  );
+  // Rotation is the outer loop, (column, shelf) pairs the inner one — the
+  // rotated hull only depends on rotationDeg, not on which shelf is being
+  // tried, so computing it once per rotation (not once per shelf-times-
+  // rotation pair) avoids redundant convexHull/rotate work that otherwise
+  // scales with shelf count for no benefit; this alone cut a 1600-instance
+  // stress case from ~13s back down near the pre-shelf-rewrite baseline.
+  // Each shelf's x-candidates depend only on its own occupants, not on
+  // rotation, so they're precomputed once here too, flattened across every
+  // column.
+  const shelfCandidates: { column: Column; shelf: Shelf; xs: number[] }[] = [];
+  for (const column of state.columns) {
+    const shelvesToTry = column.shelves.length > SHELF_WINDOW ? column.shelves.slice(-SHELF_WINDOW) : column.shelves;
+    for (const shelf of shelvesToTry) {
+      const xs = generateShelfXCandidates(shelf.items, shelf.yStart, column.xStart, instance.hasBendLines, sheet.spacing, sheet.bendClearance);
+      shelfCandidates.push({ column, shelf, xs });
+    }
+  }
 
   for (const rotationDeg of instance.rotations) {
     const rotatedHull = convexHull(rotate(instance.outline, rotationDeg));
     const { width, height } = boundingBox(rotatedHull);
     const rotatedMin = boundingBoxMin(rotatedHull);
 
-    for (let i = 0; i < shelvesToTry.length; i++) {
-      const shelf = shelvesToTry[i];
+    for (const { column, shelf, xs } of shelfCandidates) {
       if (height > shelf.height) continue; // wouldn't fit this shelf's already-fixed height
       const waste = shelf.height - height;
       if (waste > bestWaste) continue; // can't beat the current best from this shelf
-      const x = findXOnShelf(shelfXCandidates[i], rotatedHull, instance.hasBendLines, rotatedMin, width, height, shelf.yStart, state.placed, sheet);
+      const x = findXOnShelf(xs, rotatedHull, instance.hasBendLines, rotatedMin, width, height, shelf.yStart, column.xStart, column.xStart + column.width, state.placed, sheet);
       if (x === null) continue;
       if (waste < bestWaste || (best && x < best.x)) {
         bestWaste = waste;
-        best = { x, y: shelf.yStart, rotationDeg, width, height, rotatedHull, rotatedMin };
+        best = { x, y: shelf.yStart, rotationDeg, width, height, rotatedHull, rotatedMin, column };
       }
     }
   }
 
   let openedShelf: Shelf | null = null;
   if (!best) {
-    const last = state.shelves[state.shelves.length - 1];
-    // The gap above the last shelf needs to be bend-aware too, not just the
-    // base kerf — checked against whether *any* of that shelf's occupants
-    // have a bend line, since the new instance could end up placed right
-    // above one of them at x=0. This is only the starting point, not the
-    // sole guarantee of correctness: the real collision check below (not
-    // skipped, unlike an earlier version of this function that assumed a
-    // brand-new empty shelf can never collide with anything — true for the
-    // base kerf gap alone, but not once bend clearance can widen the
-    // required gap beyond it) is what actually proves this placement safe.
-    const lastShelfHasBendLines = last?.items.some((item) => item.hasBendLines) ?? false;
-    const gap = effectiveSpacing(instance.hasBendLines, lastShelfHasBendLines, sheet.spacing, sheet.bendClearance);
-    const nextY = last ? last.yStart + last.height + gap : 0;
-    let smallestHeight = Infinity;
-    for (const rotationDeg of instance.rotations) {
-      const rotatedHull = convexHull(rotate(instance.outline, rotationDeg));
-      const { width, height } = boundingBox(rotatedHull);
-      if (width > sheet.width || nextY + height > sheet.height) continue;
-      if (height > smallestHeight) continue;
-      const rotatedMin = boundingBoxMin(rotatedHull);
-      const dx = 0 - rotatedMin.x;
-      const dy = nextY - rotatedMin.y;
-      const candidateRect: PlacedRect = { x: 0, y: nextY, width, height };
-      if (candidateCollides(rotatedHull, instance.hasBendLines, dx, dy, candidateRect, state.placed, sheet.spacing, sheet.bendClearance)) continue;
-      smallestHeight = height;
-      best = { x: 0, y: nextY, rotationDeg, width, height, rotatedHull, rotatedMin };
+    // No existing shelf in any column fits — try opening a brand-new shelf.
+    // Columns are tried in ascending order of how much height they've
+    // already used, not by whichever gives the globally smallest new-shelf
+    // height: a column with a smaller fixed per-shelf height (e.g. this
+    // item lying flat) will always look better by that metric than a
+    // column needing a taller orientation (e.g. this item standing on its
+    // narrow end) — so "always take the smallest absolute height" would
+    // keep extending the first column indefinitely and never touch a
+    // sibling column that genuinely needs the taller orientation to be
+    // used at all. Least-used-height-first balances load across columns
+    // instead. Within whichever column is chosen, the
+    // smallest-height-among-fitting-rotations rule still applies, to keep
+    // minimizing local waste.
+    const columnsByUsedHeight = state.columns
+      .map((column) => {
+        const last = column.shelves[column.shelves.length - 1];
+        const usedHeight = last ? last.yStart + last.height : 0;
+        return { column, last, usedHeight };
+      })
+      .sort((a, b) => a.usedHeight - b.usedHeight);
+
+    for (const { column, last } of columnsByUsedHeight) {
+      // The gap above the last shelf needs to be bend-aware too, not just the
+      // base kerf — checked against whether *any* of that shelf's occupants
+      // have a bend line, since the new instance could end up placed right
+      // above one of them at this column's left edge. This is only the
+      // starting point, not the sole guarantee of correctness: the real
+      // collision check below (not skipped, unlike an earlier version of
+      // this function that assumed a brand-new empty shelf can never
+      // collide with anything — true for the base kerf gap alone, but not
+      // once bend clearance can widen the required gap beyond it) is what
+      // actually proves this placement safe.
+      const lastShelfHasBendLines = last?.items.some((item) => item.hasBendLines) ?? false;
+      const gap = effectiveSpacing(instance.hasBendLines, lastShelfHasBendLines, sheet.spacing, sheet.bendClearance);
+      const nextY = last ? last.yStart + last.height + gap : 0;
+      let bestHeightInColumn = Infinity;
+      let columnFit: Fit | null = null;
+      for (const rotationDeg of instance.rotations) {
+        const rotatedHull = convexHull(rotate(instance.outline, rotationDeg));
+        const { width, height } = boundingBox(rotatedHull);
+        if (width > column.width || nextY + height > sheet.height) continue;
+        if (height > bestHeightInColumn) continue;
+        const rotatedMin = boundingBoxMin(rotatedHull);
+        const dx = column.xStart - rotatedMin.x;
+        const dy = nextY - rotatedMin.y;
+        const candidateRect: PlacedRect = { x: column.xStart, y: nextY, width, height };
+        if (candidateCollides(rotatedHull, instance.hasBendLines, dx, dy, candidateRect, state.placed, sheet.spacing, sheet.bendClearance)) continue;
+        bestHeightInColumn = height;
+        columnFit = { x: column.xStart, y: nextY, rotationDeg, width, height, rotatedHull, rotatedMin, column };
+      }
+      if (columnFit) {
+        best = columnFit;
+        break; // least-used column that can fit this instance at all — stop here
+      }
     }
     if (best) openedShelf = { yStart: best.y, height: best.height, items: [] };
   }
 
   if (!best) return false;
+  // `best` is narrowed non-null here by the early return above, but that
+  // narrowing doesn't carry into the `.find()` closure below (TS can't
+  // prove a `let` hasn't changed by the time a closure actually runs) —
+  // capturing it in a `const` makes the non-null guarantee visible inside
+  // closures too, without a `best!` force-unwrap that would silently throw
+  // if the shelf lookup ever failed to match instead.
+  const resolvedBest = best;
 
-  const dx = best.x - best.rotatedMin.x;
-  const dy = best.y - best.rotatedMin.y;
+  const dx = resolvedBest.x - resolvedBest.rotatedMin.x;
+  const dy = resolvedBest.y - resolvedBest.rotatedMin.y;
+  const rotatedOutline = rotate(instance.outline, resolvedBest.rotationDeg);
   const placedInstance: PlacedInstance = {
-    rect: { x: best.x, y: best.y, width: best.width, height: best.height },
-    hull: translate(best.rotatedHull, dx, dy),
+    rect: { x: resolvedBest.x, y: resolvedBest.y, width: resolvedBest.width, height: resolvedBest.height },
+    hull: translate(resolvedBest.rotatedHull, dx, dy),
+    outline: translate(rotatedOutline, dx, dy),
     hasBendLines: instance.hasBendLines,
   };
 
+  const column = resolvedBest.column;
+  const isFirstShelfInColumn = column.shelves.length === 0;
+
   if (openedShelf) {
     openedShelf.items.push(placedInstance);
-    state.shelves.push(openedShelf);
+    column.shelves.push(openedShelf);
   } else {
-    const shelf = state.shelves.find((s) => Math.abs(s.yStart - best!.y) < Y_EPSILON)!;
+    const shelf = column.shelves.find((s) => Math.abs(s.yStart - resolvedBest.y) < FLOAT_EPSILON_MM);
+    if (!shelf) throw new Error('tryPlaceOnSheet: no shelf found at the y this instance was just placed on — column/shelf bookkeeping is inconsistent');
     shelf.items.push(placedInstance);
   }
   state.placed.push(placedInstance);
-  state.placements.push({ partId: instance.partId, x: dx, y: dy, rotationDeg: best.rotationDeg });
+  state.placements.push({ partId: instance.partId, x: dx, y: dy, rotationDeg: resolvedBest.rotationDeg });
+
+  // Column splitting — see file header. Only ever attempted once per
+  // column, right after its first shelf is placed. Gated on whether a
+  // *second* copy of the item just placed could share this same shelf
+  // (`wouldPairFit`), not merely on whether there's leftover width: if a
+  // same-size neighbor would fit, the existing shelf x-candidate search
+  // (`generateShelfXCandidates`/`findXOnShelf`, unchanged) already finds it
+  // on its own, so splitting here would only narrow the column down to one
+  // item's footprint before that search gets the chance — splitting is
+  // reserved for the case this was actually built for: a column whose
+  // width can never be shared by two of what was just placed, no matter
+  // how it's positioned.
+  if (isFirstShelfInColumn && !column.splitAttempted) {
+    column.splitAttempted = true;
+    // The gap on both sides of the split boundary (this item's right edge,
+    // and the sibling column's own left edge) must be bend-aware, same as
+    // every other spacing decision in this file. A self-pairing estimate
+    // (this item against itself) is the right conservative choice: it's
+    // the actual required gap if the sibling column ends up holding more
+    // of this same part, and erring generous only costs a little
+    // reclaimable width — whereas using the base kerf alone here would
+    // under-space a bend-bearing part's sibling column, and the real
+    // collision check would then reject everything placed against that
+    // boundary.
+    const splitSpacing = effectiveSpacing(instance.hasBendLines, instance.hasBendLines, sheet.spacing, sheet.bendClearance);
+    const wouldPairFit = 2 * resolvedBest.width + splitSpacing <= column.width;
+    const leftover = column.width - resolvedBest.width - splitSpacing;
+    if (!wouldPairFit && leftover >= MIN_COLUMN_SPLIT_WIDTH_MM) {
+      const siblingXStart = column.xStart + resolvedBest.width + splitSpacing;
+      column.width = resolvedBest.width + splitSpacing;
+      state.columns.push({ xStart: siblingXStart, width: leftover, shelves: [], splitAttempted: false });
+    }
+  }
+
   return true;
 }
 
@@ -455,8 +612,15 @@ function partFitsSheetInSomeRotation(part: Part, sheet: SheetConfig): boolean {
  * it's filtered once per item, up front, rather than rescanning every settled
  * item at every single step. Every neighbor that could actually collide is
  * still checked at every step; nothing correctness-relevant is skipped.
+ *
+ * Collision here checks each item's real `outline`, not its `hull` (unlike
+ * the placement search above) — this pass runs once per sheet, not once per
+ * candidate position, so the exact check is affordable, and it matters: a
+ * concave part (a tab/notch) has a hull that's measurably bigger than its
+ * real shape, which was silently capping how far a part could settle and
+ * leaving a visible, avoidable gap above it on a real job.
  */
-function compactSheetPlacementsDownward(state: SheetState, sheet: SheetConfig): void {
+export function compactSheetPlacementsDownward(state: SheetState, sheet: SheetConfig): void {
   if (state.placed.length <= 1) return;
 
   // Order indices by current rect.y ascending so lower items settle first
@@ -482,11 +646,11 @@ function compactSheetPlacementsDownward(state: SheetState, sheet: SheetConfig): 
       while (targetY >= 0) {
         const dy = targetY - initialY;
         const testRect: PlacedRect = { ...item.rect, y: targetY };
-        const testHull = translate(item.hull, 0, dy);
+        const testOutline = translate(item.outline, 0, dy);
 
         let collides = false;
         for (const { other, spacing } of xOverlapping) {
-          if (rectsOverlap(testRect, other.rect, spacing) && polygonsCollide(testHull, other.hull, spacing)) {
+          if (rectsOverlap(testRect, other.rect, spacing) && polygonsCollide(testOutline, other.outline, spacing)) {
             collides = true;
             break;
           }
@@ -501,6 +665,7 @@ function compactSheetPlacementsDownward(state: SheetState, sheet: SheetConfig): 
       const totalDy = bestY - initialY;
       item.rect.y = bestY;
       item.hull = translate(item.hull, 0, totalDy);
+      item.outline = translate(item.outline, 0, totalDy);
       state.placements[idx].y += totalDy;
     }
     settledIndices.push(idx);
@@ -538,26 +703,76 @@ export function nestBLF(parts: Part[], sheet: SheetConfig): NestResult {
   const maxSheets = Math.max(1, sheet.sheetCount);
   const instances = expandInstances(parts);
   const sheetsState: SheetState[] = [];
+  // Instances the main shelf/column pass couldn't place anywhere at all —
+  // handed to the hole sub-nesting pass below as the only candidates it's
+  // allowed to try (it never reconsiders something the main pass already
+  // placed, see holeSubNest.ts's header).
+  const unplacedInstances: Instance[] = [];
 
   for (const instance of instances) {
     const placedOnExisting = sheetsState.some((state) => tryPlaceOnSheet(state, instance, usableSheet));
     if (placedOnExisting) continue;
 
+    let placedOnNewSheet = false;
     if (sheetsState.length < maxSheets) {
-      const newSheet: SheetState = { placed: [], placements: [], shelves: [] };
+      const newSheet: SheetState = {
+        placed: [],
+        placements: [],
+        columns: [{ xStart: 0, width: usableSheet.width, shelves: [], splitAttempted: false }],
+      };
       // Only count this sheet as "opened" if the instance actually fits on it —
       // an empty sheet from a too-big part shouldn't consume the sheet-count
       // budget or show up as a blank sheet in the result.
       if (tryPlaceOnSheet(newSheet, instance, usableSheet)) {
         sheetsState.push(newSheet);
+        placedOnNewSheet = true;
       }
     }
-    // else: sheet budget exhausted — instance stays unplaced, reflected in requested vs. placed
+    // Sheet budget exhausted, or this instance doesn't fit even a brand-new
+    // sheet — either way it's unplaced by the main pass, reflected in
+    // requested vs. placed unless hole sub-nesting below rescues it.
+    if (!placedOnNewSheet) unplacedInstances.push(instance);
   }
 
   // Automatically settle each sheet downward to eliminate artificial shelf gaps
   for (const state of sheetsState) {
     compactSheetPlacementsDownward(state, usableSheet);
+  }
+
+  // Hole sub-nesting: try to place whatever's still unplaced into the
+  // interior holes of instances the main pass already placed. Runs after
+  // compaction (holes move with their host) and processes sheets in order —
+  // `unplacedInstances` is a shared pool that shrinks as instances succeed,
+  // so an instance already rescued on sheet 1 is never attempted again on
+  // sheet 2.
+  for (const state of sheetsState) {
+    if (unplacedInstances.length === 0) break;
+    const subNestResults = subNestIntoHoles(state.placements, parts, unplacedInstances, usableSheet);
+    if (subNestResults.length === 0) continue;
+
+    const insertionsByHost = new Map<Placement, typeof subNestResults>();
+    for (const result of subNestResults) {
+      const list = insertionsByHost.get(result.insertBeforeHost);
+      if (list) list.push(result);
+      else insertionsByHost.set(result.insertBeforeHost, [result]);
+    }
+
+    // Rebuild both parallel arrays in one pass, splicing each sub-nested
+    // entry immediately before its host — the cut-order guarantee
+    // writer.ts/svgWriter.ts rely on (see holeSubNest.ts's header).
+    const newPlaced: PlacedInstance[] = [];
+    const newPlacements: Placement[] = [];
+    for (let i = 0; i < state.placements.length; i++) {
+      const hostPlacement = state.placements[i];
+      for (const result of insertionsByHost.get(hostPlacement) ?? []) {
+        newPlaced.push(result.placed);
+        newPlacements.push(result.placement);
+      }
+      newPlaced.push(state.placed[i]);
+      newPlacements.push(hostPlacement);
+    }
+    state.placed = newPlaced;
+    state.placements = newPlacements;
   }
 
   const sheets: NestSheet[] = sheetsState.map((state) => ({

@@ -6,17 +6,18 @@
  * remain on standard cut layers.
  */
 import type { Point, Polygon } from '../types';
+import { FLOAT_EPSILON_MM } from '../geometry/polygon';
 import type { CommonCutSegment } from './commonCut';
-
-export interface DecomposedSegment {
-  start: Point;
-  end: Point;
-  isCommon: boolean;
-}
 
 function pointDistance(a: Point, b: Point): number {
   return Math.hypot(b.x - a.x, b.y - a.y);
 }
+
+/** Below this length (mm), an edge or a would-be remaining sub-segment is treated as degenerate noise, not real geometry worth keeping as its own entity. */
+const DEGENERATE_LENGTH_MM = 0.1;
+
+/** Below this length (mm), a candidate covered interval (or the gap between two covered intervals) is too small to be a real common-cut seam — collapses float-noise-sized slivers instead of emitting them as separate tiny entities. */
+const MIN_SIGNIFICANT_LENGTH_MM = 0.5;
 
 /**
  * Splits an edge (p1, p2) by subtracting any shared common cut sub-segments.
@@ -29,7 +30,7 @@ export function subtractCommonIntervals(
   tolerance = 0.05,
 ): { start: Point; end: Point }[] {
   const edgeLen = pointDistance(p1, p2);
-  if (edgeLen < 0.1) return [];
+  if (edgeLen < DEGENERATE_LENGTH_MM) return [];
 
   const ux = (p2.x - p1.x) / edgeLen;
   const uy = (p2.y - p1.y) / edgeLen;
@@ -50,7 +51,7 @@ export function subtractCommonIntervals(
     const minT = Math.max(0, Math.min(tS, tE));
     const maxT = Math.min(edgeLen, Math.max(tS, tE));
 
-    if (maxT - minT > 0.5) {
+    if (maxT - minT > MIN_SIGNIFICANT_LENGTH_MM) {
       coveredIntervals.push({ t0: minT, t1: maxT });
     }
   }
@@ -67,7 +68,7 @@ export function subtractCommonIntervals(
       merged.push(iv);
     } else {
       const last = merged[merged.length - 1];
-      if (iv.t0 <= last.t1 + 0.1) {
+      if (iv.t0 <= last.t1 + DEGENERATE_LENGTH_MM) {
         last.t1 = Math.max(last.t1, iv.t1);
       } else {
         merged.push(iv);
@@ -80,7 +81,7 @@ export function subtractCommonIntervals(
   let currentT = 0;
 
   for (const iv of merged) {
-    if (iv.t0 > currentT + 0.5) {
+    if (iv.t0 > currentT + MIN_SIGNIFICANT_LENGTH_MM) {
       remaining.push({
         start: { x: p1.x + currentT * ux, y: p1.y + currentT * uy },
         end: { x: p1.x + iv.t0 * ux, y: p1.y + iv.t0 * uy },
@@ -89,7 +90,7 @@ export function subtractCommonIntervals(
     currentT = Math.max(currentT, iv.t1);
   }
 
-  if (currentT < edgeLen - 0.5) {
+  if (currentT < edgeLen - MIN_SIGNIFICANT_LENGTH_MM) {
     remaining.push({
       start: { x: p1.x + currentT * ux, y: p1.y + currentT * uy },
       end: p2,
@@ -99,10 +100,8 @@ export function subtractCommonIntervals(
   return remaining;
 }
 
-const JOIN_EPSILON = 1e-6;
-
 function pointsCoincide(a: Point, b: Point): boolean {
-  return Math.abs(a.x - b.x) < JOIN_EPSILON && Math.abs(a.y - b.y) < JOIN_EPSILON;
+  return Math.abs(a.x - b.x) < FLOAT_EPSILON_MM && Math.abs(a.y - b.y) < FLOAT_EPSILON_MM;
 }
 
 /**

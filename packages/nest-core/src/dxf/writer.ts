@@ -41,8 +41,8 @@ import type { NestResult, Part, Point, Polygon } from '../types';
 import { applyTabs, centroid, rotateAbout, translate } from '../geometry/polygon';
 import { findSheetCommonCuts, type CommonCutSegment } from '../common-cut/commonCut';
 import { decomposePolygonOuterSegments } from '../common-cut/commonCutWriter';
+import { formatCoord, writeDxfHeader } from './dxfCommon';
 
-const INSUNITS_MILLIMETERS = 4;
 const BEND_LAYER_NAME = 'BEND';
 export const COMMON_CUT_LAYER_NAME = 'COMMON_CUT';
 export const OUTER_LAYER_NAME = 'OUTER_PROFILES';
@@ -61,10 +61,6 @@ export interface TabConfig {
 export interface DxfWriterOptions {
   tabConfig?: TabConfig;
   commonLineCutting?: boolean;
-}
-
-function formatCoord(n: number): string {
-  return n.toFixed(6);
 }
 
 function writeLwPolyline(lines: string[], outline: readonly Point[], closed: boolean, layer = OUTER_LAYER_NAME): void {
@@ -119,28 +115,19 @@ export function writeDXF(
   result: NestResult,
   parts: Part[],
   sheetIndex: number,
-  optionsOrTabConfig?: TabConfig | DxfWriterOptions,
+  options: DxfWriterOptions = {},
 ): string {
   const sheet = result.sheets[sheetIndex];
   if (!sheet) {
     throw new Error(`writeDXF: sheet index ${sheetIndex} out of range (result has ${result.sheets.length} sheet(s))`);
   }
 
-  // Normalize options
-  const options: DxfWriterOptions =
-    optionsOrTabConfig && 'enabled' in optionsOrTabConfig
-      ? { tabConfig: optionsOrTabConfig }
-      : (optionsOrTabConfig ?? {});
-
   const { tabConfig, commonLineCutting = false } = options;
 
   const partsById = new Map(parts.map((p) => [p.id, p]));
   const lines: string[] = [];
 
-  lines.push('0', 'SECTION', '2', 'HEADER');
-  lines.push('9', '$ACADVER', '1', 'AC1015'); // AutoCAD 2000 — the version LWPOLYLINE became standard
-  lines.push('9', '$INSUNITS', '70', String(INSUNITS_MILLIMETERS));
-  lines.push('0', 'ENDSEC');
+  writeDxfHeader(lines);
 
   lines.push('0', 'SECTION', '2', 'TABLES');
   // LTYPE table — LAYER entries below reference "DASHED" and "CONTINUOUS" by

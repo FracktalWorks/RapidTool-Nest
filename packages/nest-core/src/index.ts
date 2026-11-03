@@ -9,7 +9,15 @@ export * from './geometry/polygon';
 export * from './dxf/parser';
 export * from './dxf/writer';
 export * from './export/svgWriter';
-export * from './algorithms/nestBLF';
+// Explicit (not `export *`) — `nestBLF.ts` also exports its own internal
+// shelf/column bookkeeping types (`PlacedInstance`, `SheetState`, etc.),
+// needed only for `holeSubNest.ts`'s direct file import, not for any real
+// consumer of this package. `SheetState` in particular collides by name
+// with the unrelated app-level `SheetState` in `src/stores/sheetStore.ts`
+// (sheet *config*, not nest-core's placement bookkeeping) — keeping this
+// barrel narrow avoids that landmine for anyone importing both.
+export { nestBLF, DEFAULT_BEND_CLEARANCE_MM } from './algorithms/nestBLF';
+export * from './algorithms/holeSubNest';
 export * from './remnant/remnant';
 export * from './common-cut/commonCut';
 export * from './common-cut/commonCutWriter';

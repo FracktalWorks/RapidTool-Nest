@@ -30,6 +30,7 @@ import {
   translate,
   polygonsCollide,
   polygonMinDistance,
+  polygonContainsPolygon,
   boundingBox,
   boundingBoxMin,
   findSheetCommonCuts,
@@ -57,6 +58,19 @@ function assert(condition: boolean, message: string) {
   }
   console.log(`  PASS: ${message}`);
   testsPassed++;
+}
+
+/**
+ * Invariant 2 (root CLAUDE.md): every part added to the store must have a
+ * paired geometryCache/holesCache/bendLinesCache entry. This repeated,
+ * near-identically, across several suites below — pulled out once rather
+ * than left to drift (holes/bendLines are each independently optional on a
+ * `Part`, easy to forget one in a hand-written copy).
+ */
+function populatePartCaches(part: Part): void {
+  geometryCache.set(part.id, part.outline);
+  if (part.holes) holesCache.set(part.id, part.holes);
+  if (part.bendLines) bendLinesCache.set(part.id, part.bendLines);
 }
 
 /** Reconstructs the real world placed outline for collision & extents checks */
@@ -120,17 +134,9 @@ async function runEndToEndTests() {
   assert(z1.bendLines !== undefined && z1.bendLines.length > 0, 'Z_Frame 1 has bend lines identified');
 
   // Populate Invariant 2 Caches
-  geometryCache.set(topPlate.id, topPlate.outline);
-  if (topPlate.holes) holesCache.set(topPlate.id, topPlate.holes);
-  if (topPlate.bendLines) bendLinesCache.set(topPlate.id, topPlate.bendLines);
-
-  geometryCache.set(z1.id, z1.outline);
-  if (z1.holes) holesCache.set(z1.id, z1.holes);
-  if (z1.bendLines) bendLinesCache.set(z1.id, z1.bendLines);
-
-  geometryCache.set(z2.id, z2.outline);
-  if (z2.holes) holesCache.set(z2.id, z2.holes);
-  if (z2.bendLines) bendLinesCache.set(z2.id, z2.bendLines);
+  populatePartCaches(topPlate);
+  populatePartCaches(z1);
+  populatePartCaches(z2);
 
   // Quantities: 2x Top Plate, 2x Z1, 2x Z2 (Total 6 large sheet metal parts)
   topPlate.quantity = 2;
@@ -238,7 +244,7 @@ async function runEndToEndTests() {
   assert(tightMaxY <= standardMaxY, `Configurable clearance and compaction reduce vertical footprint: ${tightMaxY.toFixed(1)} <= ${standardMaxY.toFixed(1)} mm`);
 
   // Metrics & Yield Calculation
-  const metrics = calculateJobMetrics(nestResult, standardSheetConfig, sheetMetalParts);
+  const metrics = calculateJobMetrics(nestResult, standardSheetConfig);
   assert(metrics !== null, 'Job metrics calculated successfully');
   assert(metrics!.overallGrossYieldPct > 0, `Gross material yield calculated: ${metrics!.overallGrossYieldPct.toFixed(2)}%`);
   assert(metrics!.overallUsableYieldPct > metrics!.overallGrossYieldPct, `Usable material yield (${metrics!.overallUsableYieldPct.toFixed(2)}%) accounts for border margin`);
@@ -306,7 +312,7 @@ async function runEndToEndTests() {
   for (const p of parsedMosaic.parts) {
     p.quantity = 1;
     p.rotationAllowed = 'free';
-    geometryCache.set(p.id, p.outline);
+    populatePartCaches(p);
     const box = boundingBox(p.outline);
     assert(box.width > 0 && box.height > 0, `Part ${p.id} has positive non-zero dimensions (${box.width.toFixed(1)} x ${box.height.toFixed(1)} mm)`);
   }
@@ -433,6 +439,234 @@ async function runEndToEndTests() {
   const tinySheet: SheetConfig = { width: 200, height: 200, spacing: 3, borderGap: 5, sheetCount: 1 };
   const failedResult = nestBLF([topPlate], tinySheet);
   assert(failedResult.placed === 0 && failedResult.failureReason === 'plate_too_small', 'Algorithm reports failureReason: "plate_too_small" when sheet cannot fit largest part');
+
+  // ---------------------------------------------------------------------------
+  // SUITE 5: Guillotine Column Splitting (Z_Frame Sheet-Overflow Fix)
+  // ---------------------------------------------------------------------------
+  // Regression test for a real user-reported job: 4 Z_Frame part types, all
+  // ~603.2mm wide, qty 5 each, on a sheet with only ~1209mm usable width.
+  // No two of these parts can ever share a shelf (603.2 + 3mm spacing +
+  // 603.2 = 1209.4mm > 1209mm usable), so before column splitting every
+  // shelf wasted ~603mm of width for its entire height, the sheet ran out
+  // of vertical room, and only 16/20 parts placed (forcing a 2nd sheet for
+  // the stranded 2). This asserts the fix: the reclaimed leftover width
+  // becomes its own column, rotated parts pack into it, and all 20 fit on
+  // one sheet.
+  console.log('\n--- SUITE 5: Guillotine Column Splitting (Z_Frame Sheet-Overflow Fix) ---');
+
+  const zFrame3DxfStr = fs.readFileSync(path.join(FIXTURES_DIR, 'Z_Frame_3_T_1.2mm.dxf'), 'utf-8');
+  const zFrame4DxfStr = fs.readFileSync(path.join(FIXTURES_DIR, 'Z_Frame_4_T_1.2mm.dxf'), 'utf-8');
+  const z3 = parseDXF(zFrame3DxfStr).parts[0];
+  const z4 = parseDXF(zFrame4DxfStr).parts[0];
+
+  // Fresh instances of z1/z2 — SUITE 1 already mutated the originals' quantity/rotation.
+  const zFrame1Fresh = parseDXF(zFrame1DxfStr).parts[0];
+  const zFrame2Fresh = parseDXF(zFrame2DxfStr).parts[0];
+  for (const p of [zFrame1Fresh, zFrame2Fresh, z3, z4]) {
+    p.quantity = 5;
+  }
+  const columnTestParts: Part[] = [z4, zFrame2Fresh, z3, zFrame1Fresh];
+
+  const columnTestSheet: SheetConfig = { width: 1219, height: 2438, spacing: 3, borderGap: 5, sheetCount: 1 };
+  const columnT0 = performance.now();
+  const columnResult = nestBLF(columnTestParts, columnTestSheet);
+  const columnDurationMs = performance.now() - columnT0;
+
+  console.log(`  [Performance] Nesting 20 Z_Frame instances (column splitting) completed in ${columnDurationMs.toFixed(1)} ms`);
+  assert(columnDurationMs < 500, `Column-splitting nest completes well under 500ms budget: got ${columnDurationMs.toFixed(1)} ms`);
+  assert(columnResult.placed === 20 && columnResult.requested === 20, `All 20 Z_Frame instances placed (placed: ${columnResult.placed}/${columnResult.requested}) — was 16/20 before column splitting`);
+  assert(columnResult.sheets.length === 1, `All 20 parts fit on a single sheet (got ${columnResult.sheets.length} sheets) — previously needed 2`);
+
+  const columnById = new Map(columnTestParts.map(p => [p.id, p]));
+  const columnPlacedOutlines = columnResult.sheets[0].placements.map(pl => {
+    const part = columnById.get(pl.partId)!;
+    return reconstructPlacedOutline(part, pl);
+  });
+
+  let columnCollisionCount = 0;
+  for (let i = 0; i < columnPlacedOutlines.length; i++) {
+    for (let j = i + 1; j < columnPlacedOutlines.length; j++) {
+      if (polygonsCollide(columnPlacedOutlines[i], columnPlacedOutlines[j], DEFAULT_BEND_CLEARANCE_MM)) {
+        columnCollisionCount++;
+      }
+    }
+  }
+  assert(columnCollisionCount === 0, `Zero polygon collisions at full ${DEFAULT_BEND_CLEARANCE_MM}mm bend clearance across all 190 pairwise checks (all Z_Frame parts have bend lines)`);
+
+  // Sanity: more than one rotation appears — proves the reclaimed column is
+  // actually being used (rotated parts), not just one lucky wide shelf.
+  const columnRotations = new Set(columnResult.sheets[0].placements.map(pl => pl.rotationDeg));
+  assert(columnRotations.size > 1, `Multiple rotations used across placements (${[...columnRotations].join(', ')}), confirming the reclaimed side column is actually in use`);
+
+  // ---------------------------------------------------------------------------
+  // SUITE 6: Hole Sub-Nesting (small parts placed inside another part's hole)
+  // ---------------------------------------------------------------------------
+  // Synthetic rather than a real fixture, so the hole is guaranteed to be the
+  // right size to actually exercise this: a 200x200mm host with one 100x100mm
+  // interior hole, plus 4 small 30x30mm parts, on a sheet sized to exactly
+  // match the host's bbox (zero leftover shelf space) — the small parts can
+  // ONLY place by being sub-nested inside the host's hole, not via the normal
+  // shelf/column pass.
+  console.log('\n--- SUITE 6: Hole Sub-Nesting ---');
+
+  const subNestHostOutline: Polygon = [
+    { x: 0, y: 0 }, { x: 200, y: 0 }, { x: 200, y: 200 }, { x: 0, y: 200 },
+  ];
+  const subNestHole: Polygon = [
+    { x: 50, y: 50 }, { x: 150, y: 50 }, { x: 150, y: 150 }, { x: 50, y: 150 },
+  ];
+  const subNestHostPart: Part = {
+    id: 'subnest-host',
+    sourceFileName: 'Host.dxf',
+    outline: subNestHostOutline,
+    holes: [subNestHole],
+    bbox: { width: 200, height: 200 },
+    quantity: 1,
+    rotationAllowed: [0],
+  };
+  const subNestSmallOutline: Polygon = [
+    { x: 0, y: 0 }, { x: 30, y: 0 }, { x: 30, y: 30 }, { x: 0, y: 30 },
+  ];
+  const subNestSmallPart: Part = {
+    id: 'subnest-small',
+    sourceFileName: 'Small.dxf',
+    outline: subNestSmallOutline,
+    bbox: { width: 30, height: 30 },
+    quantity: 4,
+    rotationAllowed: [0],
+  };
+  const subNestSheetConfig: SheetConfig = { width: 210, height: 210, spacing: 3, borderGap: 5, sheetCount: 1 };
+
+  const subNestResult = nestBLF([subNestHostPart, subNestSmallPart], subNestSheetConfig);
+  assert(subNestResult.placed === 5 && subNestResult.requested === 5, `Host + all 4 small parts placed via hole sub-nesting (placed: ${subNestResult.placed}/${subNestResult.requested})`);
+  assert(subNestResult.sheets.length === 1, 'Everything fit on a single sheet');
+
+  const subNestSheet = subNestResult.sheets[0];
+  const subNestById = new Map<string, Part>([[subNestHostPart.id, subNestHostPart], [subNestSmallPart.id, subNestSmallPart]]);
+
+  const hostPlacementIndex = subNestSheet.placements.findIndex((p) => p.partId === subNestHostPart.id);
+  assert(hostPlacementIndex !== -1, 'Host placement found on the sheet');
+  const nestedPlacements = subNestSheet.placements.filter((p) => p.nestedInHoleOfPartId === subNestHostPart.id);
+  assert(nestedPlacements.length === 4, `All 4 small parts are tagged as sub-nested inside the host's hole (got ${nestedPlacements.length})`);
+
+  // Cut-order invariant: every sub-nested placement must precede its host in array order.
+  let subNestOrderOk = true;
+  subNestSheet.placements.forEach((p, i) => {
+    if (p.nestedInHoleOfPartId && i > hostPlacementIndex) subNestOrderOk = false;
+  });
+  assert(subNestOrderOk, 'Cut-order invariant holds: every sub-nested instance precedes its host in placement array order');
+
+  const hostPlacement = subNestSheet.placements[hostPlacementIndex];
+  const placedHolePolygon = translate(rotateAbout(subNestHole, hostPlacement.rotationDeg, centroid(subNestHostOutline)), hostPlacement.x, hostPlacement.y);
+
+  let containmentOk = true;
+  let clearanceOk = true;
+  for (const pl of nestedPlacements) {
+    const part = subNestById.get(pl.partId)!;
+    const placedOutline = reconstructPlacedOutline(part, pl);
+    if (!polygonContainsPolygon(placedHolePolygon, placedOutline)) containmentOk = false;
+    if (polygonMinDistance(placedOutline, placedHolePolygon) < subNestSheetConfig.spacing - 1e-4) clearanceOk = false;
+  }
+  assert(containmentOk, 'Every sub-nested part is fully contained within the host\'s real (placed) hole polygon');
+  assert(clearanceOk, `Every sub-nested part maintains at least ${subNestSheetConfig.spacing}mm clearance from the hole boundary`);
+
+  // Zero real collisions across the sheet, excluding host<->own-sub-nested-child
+  // pairs (those are *expected* to sit inside the host's outer outline — that's
+  // the whole point — so a bare-outline collision check would always flag them;
+  // their safety is what the containment+clearance checks above already proved).
+  const subNestOutlines = subNestSheet.placements.map((pl) => ({
+    partId: pl.partId,
+    nested: pl.nestedInHoleOfPartId,
+    outline: reconstructPlacedOutline(subNestById.get(pl.partId)!, pl),
+  }));
+  let subNestCollisionCount = 0;
+  for (let i = 0; i < subNestOutlines.length; i++) {
+    for (let j = i + 1; j < subNestOutlines.length; j++) {
+      const a = subNestOutlines[i];
+      const b = subNestOutlines[j];
+      const isHostChildPair = (a.nested === b.partId && b.partId === subNestHostPart.id) || (b.nested === a.partId && a.partId === subNestHostPart.id);
+      if (isHostChildPair) continue;
+      if (polygonsCollide(a.outline, b.outline, subNestSheetConfig.spacing)) subNestCollisionCount++;
+    }
+  }
+  assert(subNestCollisionCount === 0, 'Zero real collisions on the sheet, excluding expected host<->own-child containment pairs');
+
+  // ---------------------------------------------------------------------------
+  // SUITE 7: Hole Sub-Nesting Against Real DXF Geometry + Bend Clearance
+  // ---------------------------------------------------------------------------
+  // Regression test for a real bug SUITE 6's synthetic rectangles didn't catch:
+  // the hole-boundary clearance check used a strict `<` compare against an
+  // unrounded `polygonMinDistance` result, but every candidate is deliberately
+  // generated to sit *exactly* at the required clearance distance — on real
+  // DXF-derived coordinates (non-integer vertices, centroid-based rotation
+  // pivots), float accumulation landed that distance a hair under the true
+  // value and rejected every single candidate, every time, with zero
+  // sub-nesting ever occurring. Made much worse by bend clearance (20mm
+  // instead of 3mm) specifically, since Top_Plate has real bend lines and
+  // `effectiveSpacing` widens the hole-boundary requirement accordingly. This
+  // uses the real Top_Plate (a genuine 440x340mm central cutout) and the real
+  // 85-part Bauhaus mosaic, on a sheet sized so only Top_Plate fits normally —
+  // every Bauhaus instance that places at all can only do so via sub-nesting.
+  console.log('\n--- SUITE 7: Hole Sub-Nesting Against Real DXF Geometry + Bend Clearance ---');
+
+  const realSubNestTopPlate = parseDXF(topPlateDxfStr).parts[0];
+  realSubNestTopPlate.quantity = 1;
+  realSubNestTopPlate.rotationAllowed = 'free';
+  const realSubNestBauhausParts = parseDXF(mosaicDxfStr).parts;
+  for (const p of realSubNestBauhausParts) {
+    p.quantity = 3;
+    p.rotationAllowed = 'free';
+  }
+  const realSubNestSheet: SheetConfig = { width: 590, height: 495, spacing: 3, borderGap: 5, sheetCount: 1 };
+  const realSubNestAllParts = [realSubNestTopPlate, ...realSubNestBauhausParts];
+  const realSubNestResult = nestBLF(realSubNestAllParts, realSubNestSheet);
+
+  const realSubNested = realSubNestResult.sheets[0]?.placements.filter((p) => p.nestedInHoleOfPartId) ?? [];
+  assert(realSubNested.length > 0, `At least one real Bauhaus part got sub-nested into Top_Plate's real hole (got ${realSubNested.length}) — was 0 before the clearance-epsilon fix`);
+
+  const realSubNestById = new Map(realSubNestAllParts.map((p) => [p.id, p]));
+  const realHostIndex = realSubNestResult.sheets[0].placements.findIndex((p) => p.partId === realSubNestTopPlate.id);
+  let realOrderOk = true;
+  realSubNestResult.sheets[0].placements.forEach((p, i) => { if (p.nestedInHoleOfPartId && i > realHostIndex) realOrderOk = false; });
+  assert(realOrderOk, 'Cut-order invariant holds against real DXF geometry too');
+
+  const realHostPlacement = realSubNestResult.sheets[0].placements[realHostIndex];
+  const realHostPivot = centroid(realSubNestTopPlate.outline);
+  let realBigHolePlaced: Polygon | null = null;
+  for (const h of realSubNestTopPlate.holes ?? []) {
+    const placedHole = translate(rotateAbout(h, realHostPlacement.rotationDeg, realHostPivot), realHostPlacement.x, realHostPlacement.y);
+    const hBbox = boundingBox(placedHole);
+    if (hBbox.width > 100 && hBbox.height > 100) realBigHolePlaced = placedHole;
+  }
+  assert(realBigHolePlaced !== null, "Top_Plate's real large central cutout (~440x340mm) found in its placed position");
+
+  let realContainmentOk = true;
+  let realClearanceOk = true;
+  for (const pl of realSubNested) {
+    const part = realSubNestById.get(pl.partId)!;
+    const outline = reconstructPlacedOutline(part, pl);
+    if (!polygonContainsPolygon(realBigHolePlaced!, outline)) realContainmentOk = false;
+    if (polygonMinDistance(outline, realBigHolePlaced!) < realSubNestSheet.spacing - 1e-4) realClearanceOk = false;
+  }
+  assert(realContainmentOk, 'Every real sub-nested part is fully contained within the real hole polygon');
+  assert(realClearanceOk, 'Every real sub-nested part maintains real clearance from the hole boundary');
+
+  const realAllOutlines = realSubNestResult.sheets[0].placements.map((pl) => ({
+    partId: pl.partId,
+    nested: pl.nestedInHoleOfPartId,
+    outline: reconstructPlacedOutline(realSubNestById.get(pl.partId)!, pl),
+  }));
+  let realSheetCollisions = 0;
+  for (let i = 0; i < realAllOutlines.length; i++) {
+    for (let j = i + 1; j < realAllOutlines.length; j++) {
+      const a = realAllOutlines[i];
+      const b = realAllOutlines[j];
+      const isHostChildPair = (a.nested === realSubNestTopPlate.id && b.partId === realSubNestTopPlate.id) || (b.nested === realSubNestTopPlate.id && a.partId === realSubNestTopPlate.id);
+      if (isHostChildPair) continue;
+      if (polygonsCollide(a.outline, b.outline, realSubNestSheet.spacing)) realSheetCollisions++;
+    }
+  }
+  assert(realSheetCollisions === 0, 'Zero real collisions across the whole sheet (real geometry), excluding expected host<->own-child pairs');
 
   // ---------------------------------------------------------------------------
   // SUMMARY

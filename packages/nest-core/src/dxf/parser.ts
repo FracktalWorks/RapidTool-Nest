@@ -149,7 +149,17 @@ const MIN_LOOP_AREA_MM2 = 1e-4;
  */
 const MAX_HOLES_PER_PART = 20;
 
-/** Inspects all unique layers and entity counts from a DXF string before or during import. */
+/**
+ * Inspects all unique layers and entity counts from a DXF string before or
+ * during import. Deliberately swallows parse errors and returns `[]`
+ * instead of throwing — unlike `parseDXF`, which is the authoritative
+ * "did this file actually parse" signal and does throw with real error
+ * detail. This function's only consumer merges layer info across
+ * potentially many files for a best-effort UI hint (which layers exist,
+ * what role they're likely to play); one corrupt file among several
+ * shouldn't abort that merge for every other file, and the user already
+ * gets a real, detailed error from `parseDXF` for the corrupt file itself.
+ */
 export function inspectDXFLayers(fileContents: string): DxfLayerInfo[] {
   try {
     const helper = new Helper(fileContents);
