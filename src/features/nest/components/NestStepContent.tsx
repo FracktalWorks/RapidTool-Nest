@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { Button, Card, Badge } from '@rapidtool/cad-ui';
 import { AlertTriangle, CheckCircle2, Sparkles, Plus, Layers } from 'lucide-react';
 import { useNestStore } from '@/stores/nestStore';
@@ -10,7 +11,19 @@ export function NestStepContent() {
   const { status, error, generate, cancel } = useNest();
   const result = useNestStore((s) => s.result);
   const parts = useNestStore((s) => s.parts);
-  const sheet = useSheetStore();
+  // Selector (config fields only, not the store's action functions) instead
+  // of a whole-store subscription — re-renders only when a value this
+  // component actually reads changes, not on every store update.
+  const sheet = useSheetStore(
+    useShallow((s) => ({
+      width: s.width,
+      height: s.height,
+      spacing: s.spacing,
+      borderGap: s.borderGap,
+      sheetCount: s.sheetCount,
+      bendClearance: s.bendClearance,
+    })),
+  );
 
   const totalRequested = useMemo(
     () => parts.reduce((sum, p) => sum + Math.max(0, p.quantity), 0),

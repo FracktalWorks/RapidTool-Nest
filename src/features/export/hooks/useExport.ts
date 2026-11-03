@@ -71,7 +71,12 @@ export function useExport() {
       .filter((entry) => entry.remnant?.isUsable && entry.remnant.primaryRemnant);
   }, [result, currentSheetConfig]);
 
-  const hasRemnants = getRemnantsForSheets().length > 0;
+  // `getRemnantsForSheets` is itself a stable useCallback reference, but
+  // calling it directly here re-runs its real work (a calculateSheetRemnant
+  // pass per sheet) on every render of this hook's consumer, not just when
+  // result/currentSheetConfig actually change — memoize the call, not just
+  // the function.
+  const hasRemnants = useMemo(() => getRemnantsForSheets().length > 0, [getRemnantsForSheets]);
 
   const exportFiles = useCallback(async () => {
     if (!result || result.placed === 0) {

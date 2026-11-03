@@ -7,7 +7,6 @@
  */
 import { area, perimeterLength, calculateSheetRemnant, findSheetCommonCuts } from '@rapidtool/nest-core';
 import type { NestResult, NestSheet, Polygon, SheetConfig, SheetRemnant, CommonCutSegment } from '@rapidtool/nest-core';
-import type { PartMeta } from '@/stores/nestStore';
 import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
 
@@ -130,7 +129,6 @@ export function calculateSheetMetrics(
 export function calculateJobMetrics(
   result: NestResult | null,
   sheetConfig: SheetConfig,
-  _parts?: PartMeta[],
 ): JobYieldMetrics | null {
   if (!result || result.sheets.length === 0) return null;
 

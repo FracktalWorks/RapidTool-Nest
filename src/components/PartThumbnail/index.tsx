@@ -12,6 +12,7 @@
  */
 import type { Point, Polygon } from '@rapidtool/nest-core';
 import { boundingBox, boundingBoxMin } from '@rapidtool/nest-core';
+import { ringToPathD } from '@/utils/svgPath';
 
 export interface PartThumbnailProps {
   outline: Polygon;
@@ -21,12 +22,6 @@ export interface PartThumbnailProps {
   bendLines?: { start: Point; end: Point }[];
   size?: number;
   className?: string;
-}
-
-function ringToPathD(ring: Polygon): string {
-  if (ring.length === 0) return '';
-  const [first, ...rest] = ring;
-  return `M ${first.x},${first.y} ${rest.map((p) => `L ${p.x},${p.y}`).join(' ')} Z`;
 }
 
 export function PartThumbnail({ outline, holes, bendLines, size = 32, className }: PartThumbnailProps) {

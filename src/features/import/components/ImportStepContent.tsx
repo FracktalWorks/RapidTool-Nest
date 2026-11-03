@@ -16,6 +16,7 @@ import { dxfFileCache, useLayerOverridesStore } from '@/stores/dxfFileCache';
 import { PartThumbnail } from '@/components/PartThumbnail';
 import { LayerMappingCard } from './LayerMappingCard';
 import { SAMPLE_SHEET_METAL_FIXTURES, type SampleFixture } from '../sampleFixtures';
+import { ingestParsedParts } from '../utils/ingestParsedParts';
 
 /** docs/PRD.md §10 — starting bar borrowed from nest2d, revisit once real usage data exists. */
 const MAX_FILES = 20;
@@ -86,25 +87,9 @@ export function ImportStepContent() {
           dxfFileCache.set(file.name, contents);
 
           const { parts: extractedParts, warnings: fileWarnings } = parseDXF(contents, file.name, overrides);
-          for (const part of extractedParts) {
-            addPart(
-              {
-                id: part.id,
-                sourceFileName: part.sourceFileName,
-                bbox: part.bbox,
-                quantity: part.quantity,
-                rotationAllowed: part.rotationAllowed,
-              },
-              part.outline,
-              part.holes,
-              part.bendLines,
-            );
-          }
-          if (extractedParts.length === 0 && fileWarnings.length > 0) {
-            newErrors.push(...fileWarnings.map((w) => `${file.name}: ${w}`));
-          } else {
-            newWarnings.push(...fileWarnings.map((w) => `${file.name}: ${w}`));
-          }
+          const { errors: fileErrors, warnings: classifiedWarnings } = ingestParsedParts(file.name, extractedParts, fileWarnings, addPart);
+          newErrors.push(...fileErrors);
+          newWarnings.push(...classifiedWarnings);
         } catch (err) {
           newErrors.push(err instanceof Error ? err.message : String(err));
         }
@@ -137,27 +122,15 @@ export function ImportStepContent() {
       try {
         const { parts: extractedParts, warnings: fileWarnings } = parseDXF(contents, fileName, overrides);
         const savedConfig = currentSettings.get(fileName);
-
-        for (const part of extractedParts) {
-          addPart(
-            {
-              id: part.id,
-              sourceFileName: part.sourceFileName,
-              bbox: part.bbox,
-              quantity: savedConfig?.quantity ?? part.quantity,
-              rotationAllowed: savedConfig?.rotationAllowed ?? part.rotationAllowed,
-            },
-            part.outline,
-            part.holes,
-            part.bendLines,
-          );
-        }
-
-        if (extractedParts.length === 0 && fileWarnings.length > 0) {
-          newErrors.push(...fileWarnings.map((w) => `${fileName}: ${w}`));
-        } else {
-          newWarnings.push(...fileWarnings.map((w) => `${fileName}: ${w}`));
-        }
+        const { errors: fileErrors, warnings: classifiedWarnings } = ingestParsedParts(
+          fileName,
+          extractedParts,
+          fileWarnings,
+          addPart,
+          savedConfig ? () => savedConfig : undefined,
+        );
+        newErrors.push(...fileErrors);
+        newWarnings.push(...classifiedWarnings);
       } catch (err) {
         newErrors.push(err instanceof Error ? err.message : String(err));
       }
@@ -203,25 +176,9 @@ export function ImportStepContent() {
       try {
         dxfFileCache.set(file.name, file.content);
         const { parts: extractedParts, warnings: fileWarnings } = parseDXF(file.content, file.name, overrides);
-        for (const part of extractedParts) {
-          addPart(
-            {
-              id: part.id,
-              sourceFileName: part.sourceFileName,
-              bbox: part.bbox,
-              quantity: part.quantity,
-              rotationAllowed: part.rotationAllowed,
-            },
-            part.outline,
-            part.holes,
-            part.bendLines,
-          );
-        }
-        if (extractedParts.length === 0 && fileWarnings.length > 0) {
-          newErrors.push(...fileWarnings.map((w) => `${file.name}: ${w}`));
-        } else {
-          newWarnings.push(...fileWarnings.map((w) => `${file.name}: ${w}`));
-        }
+        const { errors: fileErrors, warnings: classifiedWarnings } = ingestParsedParts(file.name, extractedParts, fileWarnings, addPart);
+        newErrors.push(...fileErrors);
+        newWarnings.push(...classifiedWarnings);
       } catch (err) {
         newErrors.push(err instanceof Error ? err.message : String(err));
       }

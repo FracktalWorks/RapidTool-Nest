@@ -4,6 +4,7 @@
  * total cut length, sheets used, and an interactive per-part placement manifest.
  */
 import { useMemo } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { Layers, Scissors, CheckCircle2, AlertTriangle, XCircle, Gauge, Download, Sparkles } from 'lucide-react';
 import { Badge, Card, Button } from '@rapidtool/cad-ui';
 import { writeRemnantDXF } from '@rapidtool/nest-core';
@@ -24,7 +25,17 @@ import { useNest } from '@/features/nest/hooks/useNest';
 export function ReviewStepContent() {
   const result = useNestStore((s) => s.result);
   const parts = useNestStore((s) => s.parts);
-  const sheet = useSheetStore();
+  // Selector, not a whole-store subscription — see the identical note in NestStepContent.tsx.
+  const sheet = useSheetStore(
+    useShallow((s) => ({
+      width: s.width,
+      height: s.height,
+      spacing: s.spacing,
+      borderGap: s.borderGap,
+      sheetCount: s.sheetCount,
+      bendClearance: s.bendClearance,
+    })),
+  );
   const { generate, status: nestStatus } = useNest();
 
   const estimatedSheets = useMemo(
@@ -38,8 +49,8 @@ export function ReviewStepContent() {
   const saveRemnantItem = useRemnantStore((s) => s.saveRemnantItem);
 
   const metrics = useMemo(
-    () => calculateJobMetrics(result, sheet, parts),
-    [result, sheet, parts],
+    () => calculateJobMetrics(result, sheet),
+    [result, sheet],
   );
 
   const placedCountsByPartId = useMemo(() => {

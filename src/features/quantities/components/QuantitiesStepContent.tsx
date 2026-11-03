@@ -5,28 +5,18 @@
  * `candidateRotations`).
  */
 import { NumberInput, Card, Button } from '@rapidtool/cad-ui';
-import { useNestStore } from '@/stores/nestStore';
 import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
 import { bendLinesCache } from '@/stores/bendLinesCache';
 import { PartThumbnail } from '@/components/PartThumbnail';
-
-const ALL_RIGHT_ANGLES = [0, 90, 180, 270];
+import { ALL_RIGHT_ANGLES, isRotationEnabled, useQuantities } from '../hooks/useQuantities';
 
 export function QuantitiesStepContent() {
-  const parts = useNestStore((s) => s.parts);
-  const setQuantity = useNestStore((s) => s.setQuantity);
-  const setRotationAllowed = useNestStore((s) => s.setRotationAllowed);
-  const setAllQuantities = useNestStore((s) => s.setAllQuantities);
-  const setAllRotationAllowed = useNestStore((s) => s.setAllRotationAllowed);
+  const { parts, setQuantity, setRotationAllowed, setAllQuantities, setAllRotationAllowed, allCanRotate } = useQuantities();
 
   if (parts.length === 0) {
     return <div className="p-4 text-sm text-muted-foreground">Import a part first.</div>;
   }
-
-  const allCanRotate = parts.every(
-    (p) => p.rotationAllowed === 'free' || p.rotationAllowed.length > 1,
-  );
 
   return (
     <div className="p-4 space-y-3">
@@ -84,8 +74,7 @@ export function QuantitiesStepContent() {
       {/* Part List */}
       <div className="space-y-2">
         {parts.map((part) => {
-          const rotationEnabled =
-            part.rotationAllowed === 'free' || part.rotationAllowed.length > 1;
+          const rotationEnabled = isRotationEnabled(part.rotationAllowed);
           const outline = geometryCache.get(part.id) ?? [];
           const holes = holesCache.get(part.id);
           const bendLines = bendLinesCache.get(part.id);

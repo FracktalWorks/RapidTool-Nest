@@ -139,7 +139,12 @@ export function Viewport2D() {
     });
   }, [currentSheet, sheetIndex, sheet]);
 
-  const { showRemnantOverlay, setShowRemnantOverlay } = useRemnantStore();
+  // Selector, not a whole-store subscription — `useRemnantStore` also holds
+  // `savedRemnants` (unused here), which changes independently of overlay
+  // visibility and would otherwise re-render this whole (heavy) viewport on
+  // every remnant save/remove.
+  const showRemnantOverlay = useRemnantStore((s) => s.showRemnantOverlay);
+  const setShowRemnantOverlay = useRemnantStore((s) => s.setShowRemnantOverlay);
   const [showCommonCutOverlay, setShowCommonCutOverlay] = useState(true);
 
   const previewPlacements = useMemo(

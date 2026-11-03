@@ -7,31 +7,17 @@ import { useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Printer, X, FileText, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { Button } from '@rapidtool/cad-ui';
-import { centroid, rotateAbout, translate } from '@rapidtool/nest-core';
-import type { Placement, Polygon } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
 import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
 import { bendLinesCache } from '@/stores/bendLinesCache';
 import { calculateSheetMetrics } from '@/utils/nestMetrics';
+import { placementToPathD } from '@/utils/svgPath';
 
 interface CutTicketModalProps {
   isOpen: boolean;
   onClose: () => void;
-}
-
-function ringToPathD(ring: Polygon): string {
-  if (ring.length === 0) return '';
-  const [first, ...rest] = ring;
-  return `M ${first.x},${first.y} ${rest.map((p) => `L ${p.x},${p.y}`).join(' ')} Z`;
-}
-
-function placementToPathD(outline: Polygon, holes: Polygon[], placement: Placement): string {
-  const pivot = centroid(outline);
-  const placedOutline = translate(rotateAbout(outline, placement.rotationDeg, pivot), placement.x, placement.y);
-  const placedHoles = holes.map((h) => translate(rotateAbout(h, placement.rotationDeg, pivot), placement.x, placement.y));
-  return [ringToPathD(placedOutline), ...placedHoles.map(ringToPathD)].join(' ');
 }
 
 export function CutTicketModal({ isOpen, onClose }: CutTicketModalProps) {
@@ -224,51 +210,59 @@ export function CutTicketModal({ isOpen, onClose }: CutTicketModalProps) {
                 className="max-w-full max-h-64"
                 style={{ width: 'auto', height: 'auto', aspectRatio: `${sheetWidth} / ${sheetHeight}` }}
               >
-                {/* Sheet Boundary */}
-                <rect
-                  x={0}
-                  y={0}
-                  width={sheetWidth}
-                  height={sheetHeight}
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="0.5"
-                  vectorEffect="non-scaling-stroke"
-                  className="text-muted-foreground/40 print:text-gray-300"
-                />
-                {/* Border Margin */}
-                {sheetBorderGap > 0 && (
+                {/* Flip Y: domain is bottom-left-origin/Y-up (root CLAUDE.md), SVG is
+                    top-left/Y-down — same convention Viewport2D already uses. Without
+                    this, a job whose real packed content sits low in sheet-space (near
+                    y=0, i.e. the bottom) renders squeezed into the TOP of this box
+                    instead, with the actual (correctly-sized, post the earlier box-CSS
+                    fix) empty space below it looking like a rendering bug. */}
+                <g transform={`matrix(1,0,0,-1,0,${sheetHeight})`}>
+                  {/* Sheet Boundary */}
                   <rect
-                    x={sheetBorderGap}
-                    y={sheetBorderGap}
-                    width={sheetWidth - 2 * sheetBorderGap}
-                    height={sheetHeight - 2 * sheetBorderGap}
+                    x={0}
+                    y={0}
+                    width={sheetWidth}
+                    height={sheetHeight}
                     fill="none"
                     stroke="currentColor"
-                    strokeWidth="0.3"
-                    strokeDasharray="4 4"
+                    strokeWidth="0.5"
                     vectorEffect="non-scaling-stroke"
-                    className="text-muted-foreground/30 print:text-gray-200"
+                    className="text-muted-foreground/40 print:text-gray-300"
                   />
-                )}
-                {/* Placements */}
-                {currentSheet?.placements.map((placement, i) => {
-                  const part = fullParts.find((p) => p.id === placement.partId);
-                  if (!part) return null;
-                  return (
-                    <g key={i}>
-                      <path
-                        d={placementToPathD(part.outline, part.holes, placement)}
-                        fill="currentColor"
-                        stroke="currentColor"
-                        strokeWidth="0.5"
-                        vectorEffect="non-scaling-stroke"
-                        fillRule="evenodd"
-                        className="text-primary/40 hover:text-primary/60 stroke-primary print:text-gray-300 print:stroke-black"
-                      />
-                    </g>
-                  );
-                })}
+                  {/* Border Margin */}
+                  {sheetBorderGap > 0 && (
+                    <rect
+                      x={sheetBorderGap}
+                      y={sheetBorderGap}
+                      width={sheetWidth - 2 * sheetBorderGap}
+                      height={sheetHeight - 2 * sheetBorderGap}
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="0.3"
+                      strokeDasharray="4 4"
+                      vectorEffect="non-scaling-stroke"
+                      className="text-muted-foreground/30 print:text-gray-200"
+                    />
+                  )}
+                  {/* Placements */}
+                  {currentSheet?.placements.map((placement, i) => {
+                    const part = fullParts.find((p) => p.id === placement.partId);
+                    if (!part) return null;
+                    return (
+                      <g key={i}>
+                        <path
+                          d={placementToPathD(part.outline, part.holes, placement)}
+                          fill="currentColor"
+                          stroke="currentColor"
+                          strokeWidth="0.5"
+                          vectorEffect="non-scaling-stroke"
+                          fillRule="evenodd"
+                          className="text-primary/40 hover:text-primary/60 stroke-primary print:text-gray-300 print:stroke-black"
+                        />
+                      </g>
+                    );
+                  })}
+                </g>
               </svg>
             </div>
           </div>

@@ -11,47 +11,8 @@
  * stroke-width change, the geometry math is skipped entirely.
  */
 import { memo, useMemo } from 'react';
-import { centroid, rotateAbout, translate } from '@rapidtool/nest-core';
 import type { Placement, Point, Polygon } from '@rapidtool/nest-core';
-
-function ringToPathD(ring: Polygon): string {
-  if (ring.length === 0) return '';
-  const [first, ...rest] = ring;
-  return `M ${first.x},${first.y} ${rest.map((p) => `L ${p.x},${p.y}`).join(' ')} Z`;
-}
-
-/**
- * Outline + any holes, both transformed identically, as one evenodd-fill
- * path — real cutouts, not a solid shape. Holes must rotate about the
- * *outline's* centroid, not their own — a hole is usually off-center
- * within its part (a bolt hole near one corner, say), and `rotate()`
- * derives its pivot from whatever points it's given, so rotating a hole
- * standalone would pivot it around its own small centroid instead of the
- * part's actual rotation center, landing it far from where the part's own
- * rotation actually puts it. `rotateAbout` with an explicit shared pivot
- * (the outline's own centroid) is what makes holes and bend lines rotate
- * in lockstep with the outline instead of independently drifting.
- */
-function placementToPathD(outline: Polygon, holes: Polygon[] | undefined, placement: Placement): string {
-  const pivot = centroid(outline);
-  const placedOutline = translate(rotateAbout(outline, placement.rotationDeg, pivot), placement.x, placement.y);
-  const placedHoles = (holes ?? []).map((h) => translate(rotateAbout(h, placement.rotationDeg, pivot), placement.x, placement.y));
-  return [ringToPathD(placedOutline), ...placedHoles.map(ringToPathD)].join(' ');
-}
-
-/** Same shared-pivot requirement as holes above — a bend line's two endpoints must rotate about the outline's centroid, not their own midpoint. */
-function placementToBendLines(
-  bendLines: { start: Point; end: Point }[],
-  outline: Polygon,
-  placement: Placement,
-): { start: Point; end: Point }[] {
-  const pivot = centroid(outline);
-  return bendLines.map((line) => {
-    const rotated = rotateAbout([line.start, line.end], placement.rotationDeg, pivot);
-    const [start, end] = translate(rotated, placement.x, placement.y);
-    return { start, end };
-  });
-}
+import { placementToBendLines, placementToPathD } from '@/utils/svgPath';
 
 interface PlacedPartProps {
   placement: Placement;
