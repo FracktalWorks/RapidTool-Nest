@@ -1,10 +1,9 @@
 import { test, expect } from '@playwright/test';
+import { loadIndustrialFixture } from './fixturePaths';
 
 test.describe('Import step — click-to-view part detail modal', () => {
   test.beforeEach(async ({ page }) => {
-    await page.goto('/');
-    await page.getByRole('button', { name: /Industrial Sheet Metal/ }).click();
-    await expect(page.getByText('5 imported parts')).toBeVisible();
+    await loadIndustrialFixture(page);
   });
 
   function firstCard(page: import('@playwright/test').Page) {

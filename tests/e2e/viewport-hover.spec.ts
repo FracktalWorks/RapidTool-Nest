@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { loadIndustrialFixture } from './fixturePaths';
 
 // Regression test for the Viewport2D memoization refactor (PlacedPart.tsx):
 // hovering one part must still highlight it and dim every other placement.
@@ -6,9 +7,7 @@ import { test, expect } from '@playwright/test';
 // geometry on a hover event — this proves the *visible* hover behavior is
 // unchanged by that internal restructuring.
 test('nested parts highlight on hover and dim the rest', async ({ page }) => {
-  await page.goto('/');
-  await page.getByRole('button', { name: /Industrial Sheet Metal/ }).click();
-  await expect(page.getByText('5 imported parts')).toBeVisible();
+  await loadIndustrialFixture(page);
 
   // Import -> Quantities -> Sheet Setup -> Nest: three clicks.
   await page.getByRole('button', { name: 'Next' }).click();
@@ -27,7 +26,11 @@ test('nested parts highlight on hover and dim the rest', async ({ page }) => {
 
   const legendButtons = page.locator('div.border-t.border-border.bg-card\\/60 button');
   await legendButtons.first().hover();
-  await page.waitForTimeout(150);
+  // Assertion-based wait, not an arbitrary sleep — polls until the hover
+  // state has actually propagated (at least one path reached the
+  // highlighted fill-opacity), so this can't flake on a slow run and can't
+  // waste time on a fast one either.
+  await expect(page.locator('svg g.pointer-events-auto path[fill-opacity="0.9"]').first()).toBeVisible();
 
   const opacities: number[] = [];
   for (let i = 0; i < count; i++) {
