@@ -7,7 +7,7 @@
  * @module @rapidtool/cad-ui/primitives
  */
 
-import React, { useCallback } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { cn } from '../utils/utils';
 
 export type AxisColor = 'x' | 'y' | 'z' | 'none';
@@ -108,16 +108,47 @@ export const NumberInput: React.FC<NumberInputProps> = ({
   unit,
   disabled = false,
 }) => {
+  // Deriving the displayed string straight from `value.toFixed(decimals)` on
+  // every render made typing feel "strict" — the input is fully controlled,
+  // so React force-sets `input.value` to that freshly-rounded string after
+  // every keystroke, and browsers reset the caret to the end whenever the
+  // assigned value differs from what's currently there. Since `toFixed`
+  // *rounds* (not truncates), it very often does differ mid-type — typing
+  // "10.25" with `decimals=1` snaps to "10.3" the instant the "5" lands,
+  // throwing the cursor to the far right exactly as reported. Keeping the
+  // editable text as local state — synced from `value` only while the input
+  // isn't focused, and only reformatted to canonical precision on blur —
+  // means what's on screen while typing is always exactly what was typed,
+  // never a reformatted stand-in.
+  const [text, setText] = useState(() => value.toFixed(decimals));
+  const isFocused = useRef(false);
+
+  useEffect(() => {
+    if (!isFocused.current) setText(value.toFixed(decimals));
+  }, [value, decimals]);
+
   const handleChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
-      const parsed = parseFloat(e.target.value);
-      const numValue = Number.isNaN(parsed) ? 0 : parsed;
-      onChange(numValue);
+      const raw = e.target.value;
+      setText(raw);
+      const parsed = parseFloat(raw);
+      if (!Number.isNaN(parsed)) onChange(parsed);
     },
-    [onChange]
+    [onChange],
   );
 
-  const displayValue = value.toFixed(decimals);
+  const handleFocus = useCallback(() => {
+    isFocused.current = true;
+  }, []);
+
+  const handleBlur = useCallback(() => {
+    isFocused.current = false;
+    const parsed = parseFloat(text);
+    const numValue = Number.isNaN(parsed) ? 0 : parsed;
+    setText(numValue.toFixed(decimals));
+    onChange(numValue);
+  }, [text, decimals, onChange]);
+
   const labelColor = AXIS_COLORS[axis];
 
   return (
@@ -130,8 +161,10 @@ export const NumberInput: React.FC<NumberInputProps> = ({
       <div style={styles.inputWrapper}>
         <input
           type="number"
-          value={displayValue}
+          value={text}
           onChange={handleChange}
+          onFocus={handleFocus}
+          onBlur={handleBlur}
           style={unit ? { ...styles.input, paddingRight: '32px' } : styles.input}
           step={step}
           min={min}
