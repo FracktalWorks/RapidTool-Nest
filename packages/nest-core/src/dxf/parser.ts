@@ -479,14 +479,29 @@ function groupLoopsIntoParts(
     result.push({ outline: loops[i], holes: holeIndices.map((j) => loops[j]) });
   }
 
-  // An 'interior'-tagged loop with no enclosing solid loop anywhere above it
-  // (requires its whole ancestor chain up to the root to also be mistagged —
-  // rare) is kept as its own part rather than silently dropped.
+  // An 'interior'-tagged loop with no enclosing solid loop anywhere above it.
+  // This used to be resurrected as its own independent part ("rather than
+  // silently dropped") on the assumption that it's rare and caused by a
+  // mistagged external file — but a self-exported tabbed DXF (holding
+  // tabs/micro-joints, writer.ts's `TabConfig`) hits this constantly and
+  // isn't rare at all: tabs deliberately leave the outer boundary open (the
+  // gap is the point — a machine operator snaps the part free after
+  // cutting), so that boundary correctly fails to chain into a closed loop
+  // and never makes it into `loops[]` as a container, orphaning every one of
+  // its holes. A hole-shaped loop is never valid nestable content regardless
+  // of why it's orphaned, so it's reported — not imported as a fake part —
+  // in both cases now. Position/size included (matching
+  // `formatHoleBailoutWarning`'s style) so a genuinely mistagged real part
+  // can still be found and fixed in the source file instead of vanishing
+  // into an unlabeled count.
   for (const i of order) {
     if (resolvedState[i] === 'hole' && attachTo[i] === null) {
-      result.push({ outline: loops[i], holes: [] });
+      const min = boundingBoxMin(loops[i]);
+      const { width, height } = boundingBox(loops[i]);
       warnings.push(
-        'A loop tagged as an interior/cutout layer had no enclosing outer boundary and was kept as an independent part — check its layer and nesting.',
+        `An interior/cutout-layer loop near (${min.x.toFixed(2)}, ${min.y.toFixed(2)}), ${width.toFixed(2)}×${height.toFixed(2)}mm, had no enclosing outer boundary and was skipped (not imported as a part — a hole has no material of its own to cut). ` +
+          'If this came from a DXF exported with holding tabs enabled, that file is a ready-to-cut cut path, not a round-trippable source — re-export without tabs if you need to re-import it. ' +
+          'Otherwise, check this loop’s layer and nesting in the source file.',
       );
     }
   }
