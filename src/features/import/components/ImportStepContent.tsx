@@ -12,7 +12,7 @@ import { useNestStore } from '@/stores/nestStore';
 import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
 import { bendLinesCache } from '@/stores/bendLinesCache';
-import { dxfFileCache, useLayerOverridesStore } from '@/stores/dxfFileCache';
+import { dxfFileCache, dxfLayerInfoCache, useLayerOverridesStore } from '@/stores/dxfFileCache';
 import { PartThumbnail } from '@/components/PartThumbnail';
 import { LayerMappingCard } from './LayerMappingCard';
 import { SAMPLE_SHEET_METAL_FIXTURES, type SampleFixture } from '../sampleFixtures';
@@ -22,10 +22,10 @@ import { ingestParsedParts } from '../utils/ingestParsedParts';
 const MAX_FILES = 20;
 const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024;
 
-function extractUniqueLayers(filesMap: Map<string, string>): DxfLayerInfo[] {
+/** Merges each file's already-computed layer summary — cheap, no DXF re-parse (see `dxfLayerInfoCache`'s own comment for why that matters). */
+function extractUniqueLayers(perFileLayers: Map<string, DxfLayerInfo[]>): DxfLayerInfo[] {
   const mergedMap = new Map<string, { count: number; detectedRole: LayerRoleOverride }>();
-  for (const contents of filesMap.values()) {
-    const layers = inspectDXFLayers(contents);
+  for (const layers of perFileLayers.values()) {
     for (const l of layers) {
       const existing = mergedMap.get(l.name);
       if (existing) {
@@ -85,6 +85,7 @@ export function ImportStepContent() {
         try {
           const contents = await file.text();
           dxfFileCache.set(file.name, contents);
+          dxfLayerInfoCache.set(file.name, inspectDXFLayers(contents));
 
           const { parts: extractedParts, warnings: fileWarnings } = parseDXF(contents, file.name, overrides);
           const { errors: fileErrors, warnings: classifiedWarnings } = ingestParsedParts(file.name, extractedParts, fileWarnings, addPart);
@@ -95,7 +96,7 @@ export function ImportStepContent() {
         }
       }
 
-      setDetectedLayers(extractUniqueLayers(dxfFileCache));
+      setDetectedLayers(extractUniqueLayers(dxfLayerInfoCache));
       setErrors(newErrors);
       setWarnings(newWarnings);
       setIsImporting(false);
@@ -136,7 +137,11 @@ export function ImportStepContent() {
       }
     }
 
-    setDetectedLayers(extractUniqueLayers(dxfFileCache));
+    // Layer detection itself doesn't depend on `overrides` (see
+    // `dxfLayerInfoCache`'s own comment), so the cache built up across
+    // earlier imports is still valid here — no need to re-run
+    // `inspectDXFLayers` just because the role overrides changed.
+    setDetectedLayers(extractUniqueLayers(dxfLayerInfoCache));
     setErrors(newErrors);
     setWarnings(newWarnings);
     setIsImporting(false);
@@ -147,13 +152,15 @@ export function ImportStepContent() {
     const remainingPartsForFile = parts.filter((p) => p.id !== id && p.sourceFileName === fileName);
     if (remainingPartsForFile.length === 0) {
       dxfFileCache.delete(fileName);
-      setDetectedLayers(extractUniqueLayers(dxfFileCache));
+      dxfLayerInfoCache.delete(fileName);
+      setDetectedLayers(extractUniqueLayers(dxfLayerInfoCache));
     }
   };
 
   const handleClearAll = () => {
     resetStore();
     dxfFileCache.clear();
+    dxfLayerInfoCache.clear();
     resetOverrides();
     setErrors([]);
     setWarnings([]);
@@ -170,11 +177,13 @@ export function ImportStepContent() {
     // Rules" silently re-parses that stale leftover alongside the new set.
     resetStore();
     dxfFileCache.clear();
+    dxfLayerInfoCache.clear();
     resetOverrides();
 
     for (const file of fixtures) {
       try {
         dxfFileCache.set(file.name, file.content);
+        dxfLayerInfoCache.set(file.name, inspectDXFLayers(file.content));
         const { parts: extractedParts, warnings: fileWarnings } = parseDXF(file.content, file.name, overrides);
         const { errors: fileErrors, warnings: classifiedWarnings } = ingestParsedParts(file.name, extractedParts, fileWarnings, addPart);
         newErrors.push(...fileErrors);
@@ -184,7 +193,7 @@ export function ImportStepContent() {
       }
     }
 
-    setDetectedLayers(extractUniqueLayers(dxfFileCache));
+    setDetectedLayers(extractUniqueLayers(dxfLayerInfoCache));
     setErrors(newErrors);
     setWarnings(newWarnings);
     setIsImporting(false);

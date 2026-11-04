@@ -24,7 +24,7 @@ import { ThemeToggle } from '@/components/ThemeToggle';
 import { useNestStore } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
 import { useRemnantStore } from '@/stores/remnantStore';
-import { dxfFileCache, useLayerOverridesStore } from '@/stores/dxfFileCache';
+import { dxfFileCache, dxfLayerInfoCache, useLayerOverridesStore } from '@/stores/dxfFileCache';
 import { useProjectSession } from '@/hooks/useProjectSession';
 
 const iconButtonClass = 'h-8 w-8 text-muted-foreground';
@@ -45,8 +45,10 @@ export function AppHeader() {
     // accumulates every file ever uploaded, keyed by filename, independent
     // of nestStore.parts), just never applied to Reset: without this,
     // "Apply Layer Rules" after a confirmed Reset silently resurrects every
-    // part that reset was supposed to clear.
+    // part that reset was supposed to clear. dxfLayerInfoCache mirrors
+    // dxfFileCache 1:1 (see its own comment) and needs the same treatment.
     dxfFileCache.clear();
+    dxfLayerInfoCache.clear();
     useLayerOverridesStore.getState().resetOverrides();
     await clearHistoryAndFile();
   };
@@ -60,6 +62,7 @@ export function AppHeader() {
     useRemnantStore.getState().clearSavedRemnants();
     useWorkflowStore.getState().reset();
     dxfFileCache.clear();
+    dxfLayerInfoCache.clear();
     useLayerOverridesStore.getState().resetOverrides();
     await clearHistoryAndFile();
     await fileSession.newFile();

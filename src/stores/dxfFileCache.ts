@@ -8,6 +8,23 @@ import type { DxfLayerInfo, LayerRoleOverride } from '@rapidtool/nest-core';
 
 export const dxfFileCache = new Map<string, string>();
 
+/**
+ * Per-file layer summary (`inspectDXFLayers`'s result), keyed the same as
+ * `dxfFileCache` above and always kept in sync with it (same set/delete/clear
+ * call sites). `inspectDXFLayers` does a full DXF parse (`Helper.toPolylines`)
+ * — exactly as expensive as `parseDXF` itself — and its output depends only
+ * on a file's raw content, never on layer-role `overrides` (confirmed by its
+ * own signature: no overrides param). Without this cache, every import batch
+ * re-ran that full parse against *every already-imported file*, not just the
+ * new ones, to rebuild the merged "detected layers" list — real O(already-
+ * imported-files) cost paid on every subsequent import, which is why
+ * importing felt fine at first and got laggier the more files had already
+ * been loaded. Caching the per-file result once (computed only when that
+ * file is first read) turns each import batch back into O(new files in this
+ * batch).
+ */
+export const dxfLayerInfoCache = new Map<string, DxfLayerInfo[]>();
+
 interface LayerOverridesState {
   overrides: Record<string, LayerRoleOverride>;
   detectedLayers: DxfLayerInfo[];
