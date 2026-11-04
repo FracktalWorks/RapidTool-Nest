@@ -1,7 +1,8 @@
 /**
  * Bottom-left-fill nesting — the v1 baseline algorithm (docs/PRD.md §9.2).
- * Shelf-based row packing, polygon-accurate collision, 0/90/180/270deg
- * rotation.
+ * Shelf-based row packing, polygon-accurate collision (real outline for
+ * concave parts, convex hull otherwise), 0/90/180/270deg rotation (8 angles
+ * for `rotationAllowed: 'free'`), multi-start placement-order search.
  *
  * This is the function both the client-worker adapter and the
  * RapidTool-Backend NEST_LAYOUT job runner call — same isomorphism
@@ -28,11 +29,13 @@
  * longer suits what's left to place, instead of every item competing for
  * the single lowest available y on the whole sheet.
  *
- * Instances are placed largest-area-first (rotation-invariant, unlike bbox
- * area). For each instance: try every already-open shelf (most-recent
- * `SHELF_WINDOW` only, see below) at every allowed rotation, and take the
- * shelf+rotation with the least wasted height (best-fit) among those that
- * actually fit width-wise; only if none do, open a new shelf directly above
+ * Instances are expanded once, then placed in one of a few candidate orders
+ * (`ORDERING_STRATEGIES` below — area-descending is the default/v1 original,
+ * rotation-invariant unlike bbox area). For each instance: try every
+ * already-open shelf (most-recent `SHELF_WINDOW` only, see below) at every
+ * allowed rotation, and take the shelf+rotation with the least wasted
+ * height (best-fit) among those that actually fit width-wise; only if none
+ * do, open a new shelf directly above
  * the highest existing one, picking whichever allowed rotation gives the
  * new shelf the smallest height (leaves the most room for further shelves
  * above it). Within one shelf, items sit side by side along a fixed floor
@@ -129,21 +132,73 @@
  * and column-agnostic, so a bookkeeping mistake here could waste placement
  * opportunities but can never let a real overlap through.
  *
- * Still short of true no-fit-polygon nesting (`nestNFP`, docs/PRD.md
- * §9.2's v1.1 upgrade) in the ways already documented before this shelf
- * rewrite: vertex-based candidates approximate the touching positions NFP
- * would compute exactly, hull-based collision can't discover a fit tucked
- * into a *concave* part's own notch, and `rotationAllowed: 'free'` is still
- * approximated with the same four right-angle rotations. Shelf packing adds
- * one more: an item's bottom always sits flush on its shelf's floor, so it
- * can't nestle vertically within its own row the way true NFP could —
- * within-row tightness now comes only from the x-axis hull-vertex search.
+ * Still short of true no-fit-polygon nesting (`nestNFP`, docs/PRD.md §9.2's
+ * still-open v1.1 upgrade — see the PRD's reconsideration of whether NFP is
+ * even the right next algorithm family, not assumed) in the ways already
+ * documented before this shelf rewrite: vertex-based candidates approximate
+ * the touching positions NFP would compute exactly, and shelf packing means
+ * an item's bottom always sits flush on its shelf's floor, so it can't
+ * nestle vertically within its own row the way true NFP could — within-row
+ * tightness now comes only from the x-axis hull-vertex search. Two remaining
+ * gaps are, however, real, bounded mitigations rather than open gaps:
+ * collision uses each concave part's *real outline*, not its hull, once its
+ * hull is more than `CONCAVITY_AREA_RATIO` bigger than its true area — so a
+ * Z-bracket/notched part's neighbors can tuck as close as the real geometry
+ * allows, not just during the downward-compaction pass (which already used
+ * real outlines) but during the placement search itself. And
+ * `rotationAllowed: 'free'` searches 8 angles (`FREE_ROTATIONS`), not 4.
+ * Neither is NFP-exact (NFP finds the single best-fitting point and angle;
+ * this still only tries a fixed, discrete candidate/angle set), but both
+ * close a real gap between this algorithm and what it claims to do.
+ * Multi-start ordering (`ORDERING_STRATEGIES`, `nestBLF` below) is the other
+ * half of this round's improvement — not a collision/rotation fix, but
+ * borrowed directly from how SVGnest/Deepnest search placement order,
+ * bounded to a few fixed heuristics instead of a full genetic algorithm.
  */
 import type { NestResult, NestSheet, Part, Placement, Point, Polygon, SheetConfig } from '../types';
-import { area, boundingBox, boundingBoxMin, convexHull, FLOAT_EPSILON_MM, polygonsCollide, rotate, translate } from '../geometry/polygon';
+import { area, boundingBox, boundingBoxMin, convexHull, FLOAT_EPSILON_MM, perimeterLength, polygonsCollide, rotate, translate } from '../geometry/polygon';
 import { subNestIntoHoles } from './holeSubNest';
 
-const DEFAULT_ROTATIONS = [0, 90, 180, 270];
+/**
+ * `rotationAllowed: 'free'` means any angle, so collapsing it to the same 4
+ * cardinal angles as a *fixed* 4-way part silently throws that away. True
+ * continuous rotation is NFP territory (this is still a bbox/shelf-based
+ * search, which only needs an axis-aligned bbox per candidate angle — it
+ * doesn't require the angle itself to be cardinal), so a coarser middle
+ * ground: 8 angles at 45° instead of 4 at 90°. This doubles the
+ * rotation-loop cost for 'free' parts only (fixed-rotation parts are
+ * untouched — `candidateRotations` still returns exactly
+ * `part.rotationAllowed` for those), which is the right place to spend
+ * extra search budget since those parts have no other constraint narrowing
+ * their orientation.
+ */
+const FREE_ROTATIONS = Array.from({ length: 8 }, (_, i) => i * 45);
+
+/**
+ * How much bigger a part's convex hull is allowed to be than its real
+ * outline area before the placement search switches from hull-vs-hull to
+ * outline-vs-outline collision for that part. Below this ratio the hull is
+ * essentially the same shape (a tessellated circle/arc is already convex,
+ * so its hull has ~the same area as its outline) and hull collision stays
+ * exact *and* cheap — no reason to pay for the pricier outline check. Above
+ * it, the part has a real concavity (a notch, a Z-bracket's inside corner)
+ * that hull padding was forcing extra, unnecessary clearance around — see
+ * `polygon.ts`'s own `polygonsCollide` comment on why hull was chosen as the
+ * default proxy in the first place, and the file-header paragraph above on
+ * why this targeted exception doesn't reintroduce that cost broadly.
+ */
+const CONCAVITY_AREA_RATIO = 1.03;
+
+/**
+ * Multi-start only pays for itself on jobs small enough that tripling the
+ * whole placement+compaction+hole-sub-nest pipeline is still fast — past
+ * this many requested instances, a large job's latency matters more than
+ * the (typically smaller, proportionally) quality gain, so `nestBLF` falls
+ * back to the single, original area-descending ordering. This mirrors the
+ * file's existing windowing philosophy: bound every cost dimension that
+ * could otherwise scale with job size, not just the ones already bounded.
+ */
+const MULTI_START_INSTANCE_LIMIT = 300;
 
 /**
  * A part with a bend line needs more room from its neighbors than plain
@@ -181,6 +236,14 @@ export interface PlacedInstance {
    */
   outline: Polygon;
   hasBendLines: boolean;
+  /**
+   * Optional (not every caller constructs this via `nestBLF`'s own search —
+   * `holeSubNest.ts` builds its own `PlacedInstance` literals for instances
+   * it places, which are never re-examined by this file's placement search
+   * once hole sub-nesting runs, so they can safely default to "use hull").
+   * See `CONCAVITY_AREA_RATIO` above.
+   */
+  collisionIsConcave?: boolean;
 }
 
 /**
@@ -237,25 +300,56 @@ export interface Instance {
   areaValue: number;
   rotations: number[];
   hasBendLines: boolean;
+  /** See `CONCAVITY_AREA_RATIO` above — precomputed once per part, not per candidate, since it only depends on the unrotated outline. */
+  collisionIsConcave: boolean;
 }
 
 function candidateRotations(part: Part): number[] {
-  if (part.rotationAllowed === 'free') return DEFAULT_ROTATIONS;
+  if (part.rotationAllowed === 'free') return FREE_ROTATIONS;
   return part.rotationAllowed.length > 0 ? part.rotationAllowed : [0];
 }
 
-function expandInstances(parts: Part[]): Instance[] {
+/** Every requested instance, unsorted — the common expansion every ordering strategy below sorts differently. */
+function expandInstancesRaw(parts: Part[]): Instance[] {
   const instances: Instance[] = [];
   for (const part of parts) {
     if (part.quantity <= 0) continue;
     const areaValue = Math.abs(area(part.outline));
     const rotations = candidateRotations(part);
     const hasBendLines = (part.bendLines?.length ?? 0) > 0;
+    const hullArea = Math.abs(area(convexHull(part.outline)));
+    const collisionIsConcave = hullArea > areaValue * CONCAVITY_AREA_RATIO;
     for (let i = 0; i < part.quantity; i++) {
-      instances.push({ partId: part.id, outline: part.outline, areaValue, rotations, hasBendLines });
+      instances.push({ partId: part.id, outline: part.outline, areaValue, rotations, hasBendLines, collisionIsConcave });
     }
   }
-  return instances.sort((a, b) => b.areaValue - a.areaValue);
+  return instances;
+}
+
+/**
+ * Multi-start ordering (the SVGnest/Deepnest family's own placement-order
+ * search, bounded to a few fixed heuristics instead of a full genetic
+ * algorithm — see `nestBLF` below for the "run each, keep the best" loop).
+ * Largest-area-first (the original v1 default) is usually right, but isn't
+ * always: a long, thin part can have a small area yet dominate shelf height
+ * or sheet width if placed late, so trying it first sometimes packs tighter.
+ * Three cheap, distinct heuristics — not an attempt to approximate a true
+ * search — chosen to be maximally different from each other rather than
+ * minor variations of the same idea.
+ */
+const ORDERING_STRATEGIES: Array<(a: Instance, b: Instance) => number> = [
+  (a, b) => b.areaValue - a.areaValue,
+  (a, b) => perimeterLength(b.outline) - perimeterLength(a.outline),
+  (a, b) => {
+    const am = boundingBox(a.outline);
+    const bm = boundingBox(b.outline);
+    return Math.max(bm.width, bm.height) - Math.max(am.width, am.height);
+  },
+];
+
+function buildInstanceOrderings(parts: Part[]): Instance[][] {
+  const raw = expandInstancesRaw(parts);
+  return ORDERING_STRATEGIES.map((cmp) => [...raw].sort(cmp));
 }
 
 /**
@@ -319,7 +413,7 @@ const MIN_COLUMN_SPLIT_WIDTH_MM = 50;
  * don't overlap even though their boxes do.
  */
 function candidateCollides(
-  rotatedHull: Polygon,
+  candidateShape: Polygon,
   instanceHasBendLines: boolean,
   dx: number,
   dy: number,
@@ -332,8 +426,9 @@ function candidateCollides(
   for (const p of placed) {
     const spacing = effectiveSpacing(instanceHasBendLines, p.hasBendLines, baseSpacing, bendClearance);
     if (!rectsOverlap(candidateRect, p.rect, spacing)) continue;
-    if (!translated) translated = translate(rotatedHull, dx, dy);
-    if (polygonsCollide(translated, p.hull, spacing)) return true;
+    if (!translated) translated = translate(candidateShape, dx, dy);
+    const otherShape = p.collisionIsConcave ? p.outline : p.hull;
+    if (polygonsCollide(translated, otherShape, spacing)) return true;
   }
   return false;
 }
@@ -370,10 +465,10 @@ function generateShelfXCandidates(
   return Array.from(xs).sort((a, b) => a - b);
 }
 
-/** Lowest-x fitting, collision-free position for a rotated hull sitting on shelf floor `shelfY`, within `[columnXStart, columnRight)`, or null if none fit. */
+/** Lowest-x fitting, collision-free position for a rotated candidate sitting on shelf floor `shelfY`, within `[columnXStart, columnRight)`, or null if none fit. `candidateShape` is the instance's rotated hull, or its rotated outline for a concave part (see `CONCAVITY_AREA_RATIO`) — the caller decides which. */
 function findXOnShelf(
   xs: number[],
-  rotatedHull: Polygon,
+  candidateShape: Polygon,
   instanceHasBendLines: boolean,
   rotatedMin: Point,
   width: number,
@@ -389,7 +484,7 @@ function findXOnShelf(
     const candidateRect: PlacedRect = { x, y: shelfY, width, height };
     const dx = x - rotatedMin.x;
     const dy = shelfY - rotatedMin.y;
-    if (candidateCollides(rotatedHull, instanceHasBendLines, dx, dy, candidateRect, placed, sheet.spacing, sheet.bendClearance)) continue;
+    if (candidateCollides(candidateShape, instanceHasBendLines, dx, dy, candidateRect, placed, sheet.spacing, sheet.bendClearance)) continue;
     return x;
   }
   return null;
@@ -443,15 +538,21 @@ function tryPlaceOnSheet(state: SheetState, instance: Instance, sheet: SheetConf
   }
 
   for (const rotationDeg of instance.rotations) {
-    const rotatedHull = convexHull(rotate(instance.outline, rotationDeg));
+    // Always derive the hull from the rotated outline (not a separate
+    // `rotate()` call) — one rotate per rotation either way, concave or
+    // not, so the concavity branch below costs nothing extra over the
+    // original hull-only path.
+    const rotatedOutline = rotate(instance.outline, rotationDeg);
+    const rotatedHull = convexHull(rotatedOutline);
     const { width, height } = boundingBox(rotatedHull);
     const rotatedMin = boundingBoxMin(rotatedHull);
+    const collisionShape = instance.collisionIsConcave ? rotatedOutline : rotatedHull;
 
     for (const { column, shelf, xs } of shelfCandidates) {
       if (height > shelf.height) continue; // wouldn't fit this shelf's already-fixed height
       const waste = shelf.height - height;
       if (waste > bestWaste) continue; // can't beat the current best from this shelf
-      const x = findXOnShelf(xs, rotatedHull, instance.hasBendLines, rotatedMin, width, height, shelf.yStart, column.xStart, column.xStart + column.width, state.placed, sheet);
+      const x = findXOnShelf(xs, collisionShape, instance.hasBendLines, rotatedMin, width, height, shelf.yStart, column.xStart, column.xStart + column.width, state.placed, sheet);
       if (x === null) continue;
       if (waste < bestWaste || (best && x < best.x)) {
         bestWaste = waste;
@@ -500,7 +601,8 @@ function tryPlaceOnSheet(state: SheetState, instance: Instance, sheet: SheetConf
       let bestHeightInColumn = Infinity;
       let columnFit: Fit | null = null;
       for (const rotationDeg of instance.rotations) {
-        const rotatedHull = convexHull(rotate(instance.outline, rotationDeg));
+        const rotatedOutline = rotate(instance.outline, rotationDeg);
+        const rotatedHull = convexHull(rotatedOutline);
         const { width, height } = boundingBox(rotatedHull);
         if (width > column.width || nextY + height > sheet.height) continue;
         if (height > bestHeightInColumn) continue;
@@ -508,7 +610,8 @@ function tryPlaceOnSheet(state: SheetState, instance: Instance, sheet: SheetConf
         const dx = column.xStart - rotatedMin.x;
         const dy = nextY - rotatedMin.y;
         const candidateRect: PlacedRect = { x: column.xStart, y: nextY, width, height };
-        if (candidateCollides(rotatedHull, instance.hasBendLines, dx, dy, candidateRect, state.placed, sheet.spacing, sheet.bendClearance)) continue;
+        const collisionShape = instance.collisionIsConcave ? rotatedOutline : rotatedHull;
+        if (candidateCollides(collisionShape, instance.hasBendLines, dx, dy, candidateRect, state.placed, sheet.spacing, sheet.bendClearance)) continue;
         bestHeightInColumn = height;
         columnFit = { x: column.xStart, y: nextY, rotationDeg, width, height, rotatedHull, rotatedMin, column };
       }
@@ -537,6 +640,7 @@ function tryPlaceOnSheet(state: SheetState, instance: Instance, sheet: SheetConf
     hull: translate(resolvedBest.rotatedHull, dx, dy),
     outline: translate(rotatedOutline, dx, dy),
     hasBendLines: instance.hasBendLines,
+    collisionIsConcave: instance.collisionIsConcave,
   };
 
   const column = resolvedBest.column;
@@ -692,16 +796,14 @@ function usableSheetConfig(sheet: SheetConfig): SheetConfig {
   };
 }
 
-export function nestBLF(parts: Part[], sheet: SheetConfig): NestResult {
-  const requested = parts.reduce((sum, p) => sum + Math.max(0, p.quantity), 0);
-  if (requested === 0) {
-    return { sheets: [], requested: 0, placed: 0, failureReason: 'no_solution' };
-  }
-
-  const borderGap = Math.max(0, sheet.borderGap);
-  const usableSheet = usableSheetConfig(sheet);
-  const maxSheets = Math.max(1, sheet.sheetCount);
-  const instances = expandInstances(parts);
+/**
+ * One full placement+compaction+hole-sub-nest run against a single,
+ * already-ordered `instances` array — everything `nestBLF` used to do
+ * directly before multi-start ordering wrapped it in a "run each candidate
+ * ordering, keep the best" loop. Pulled out verbatim so the orderings loop
+ * below can call it once per strategy without duplicating this logic.
+ */
+function runWithInstances(instances: Instance[], parts: Part[], usableSheet: SheetConfig, maxSheets: number): SheetState[] {
   const sheetsState: SheetState[] = [];
   // Instances the main shelf/column pass couldn't place anywhere at all —
   // handed to the hole sub-nesting pass below as the only candidates it's
@@ -775,10 +877,71 @@ export function nestBLF(parts: Part[], sheet: SheetConfig): NestResult {
     state.placements = newPlacements;
   }
 
+  return sheetsState;
+}
+
+/** Sum, across every sheet, of the tallest occupied y-extent — a cheap compactness proxy used only to break ties between orderings that place the same count on the same number of sheets (see `nestBLF` below). Not area-based (summing real part areas would need a part lookup per placement) and not meant to be a general yield metric — `src/utils/nestMetrics.ts` owns that. */
+function usedHeightSum(sheetsState: SheetState[]): number {
+  let total = 0;
+  for (const state of sheetsState) {
+    let maxY = 0;
+    for (const p of state.placed) maxY = Math.max(maxY, p.rect.y + p.rect.height);
+    total += maxY;
+  }
+  return total;
+}
+
+export function nestBLF(parts: Part[], sheet: SheetConfig): NestResult {
+  const requested = parts.reduce((sum, p) => sum + Math.max(0, p.quantity), 0);
+  if (requested === 0) {
+    return { sheets: [], requested: 0, placed: 0, failureReason: 'no_solution' };
+  }
+
+  const borderGap = Math.max(0, sheet.borderGap);
+  const usableSheet = usableSheetConfig(sheet);
+  const maxSheets = Math.max(1, sheet.sheetCount);
+
+  // Multi-start ordering (see `ORDERING_STRATEGIES` above): run the full
+  // pipeline once per candidate ordering and keep whichever placed the most
+  // instances, using fewest sheets and least vertical extent as tiebreakers
+  // — the same fitness priority SVGnest's own GA uses (fewest unplaceable,
+  // then fewest bins, then narrowest/most-compact result), just searched
+  // over a few fixed heuristics instead of a genetic algorithm. Bounded by
+  // `MULTI_START_INSTANCE_LIMIT` so a large job's latency doesn't triple for
+  // a proportionally smaller quality gain.
+  const orderings = requested <= MULTI_START_INSTANCE_LIMIT
+    ? buildInstanceOrderings(parts)
+    : [expandInstancesRaw(parts).sort(ORDERING_STRATEGIES[0])];
+
+  let bestSheetsState: SheetState[] | null = null;
+  let bestPlaced = -1;
+  let bestSheetCount = Infinity;
+  let bestUsedHeight = Infinity;
+
+  for (const instances of orderings) {
+    const sheetsState = runWithInstances(instances, parts, usableSheet, maxSheets);
+    const placedCount = sheetsState.reduce((sum, s) => sum + s.placed.length, 0);
+    const sheetCount = sheetsState.length;
+    const height = usedHeightSum(sheetsState);
+    const better =
+      placedCount > bestPlaced ||
+      (placedCount === bestPlaced && sheetCount < bestSheetCount) ||
+      (placedCount === bestPlaced && sheetCount === bestSheetCount && height < bestUsedHeight);
+    if (better) {
+      bestSheetsState = sheetsState;
+      bestPlaced = placedCount;
+      bestSheetCount = sheetCount;
+      bestUsedHeight = height;
+    }
+  }
+
+  // `orderings` always has at least one entry, so `bestSheetsState` is
+  // always assigned by the loop above.
+  const sheetsState = bestSheetsState as SheetState[];
   const sheets: NestSheet[] = sheetsState.map((state) => ({
     placements: state.placements.map((p) => ({ ...p, x: p.x + borderGap, y: p.y + borderGap })),
   }));
-  const placed = sheets.reduce((sum, s) => sum + s.placements.length, 0);
+  const placed = bestPlaced;
 
   let failureReason: NestResult['failureReason'] = null;
   if (placed === 0) {
