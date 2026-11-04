@@ -10,7 +10,7 @@
  */
 import type { NestSheet, Point, Polygon, SheetConfig } from '../types';
 import { centroid, rotateAbout, translate } from '../geometry/polygon';
-import { formatCoord, writeDxfHeader } from '../dxf/dxfCommon';
+import { formatCoord, joinDxfLines, writeDxfHeader } from '../dxf/dxfCommon';
 
 export interface RemnantRect {
   x: number;
@@ -248,5 +248,5 @@ export function writeRemnantDXF(
   lines.push('0', 'ENDSEC');
   lines.push('0', 'EOF');
 
-  return lines.join('\n');
+  return joinDxfLines(lines);
 }

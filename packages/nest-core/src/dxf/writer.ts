@@ -41,7 +41,7 @@ import type { NestResult, Part, Point, Polygon } from '../types';
 import { applyTabs, centroid, rotateAbout, translate } from '../geometry/polygon';
 import { findSheetCommonCuts, type CommonCutSegment } from '../common-cut/commonCut';
 import { decomposePolygonOuterSegments } from '../common-cut/commonCutWriter';
-import { formatCoord, writeDxfHeader } from './dxfCommon';
+import { formatCoord, joinDxfLines, writeDxfHeader } from './dxfCommon';
 
 const BEND_LAYER_NAME = 'BEND';
 export const COMMON_CUT_LAYER_NAME = 'COMMON_CUT';
@@ -211,5 +211,5 @@ export function writeDXF(
 
   lines.push('0', 'EOF');
 
-  return lines.join('\n');
+  return joinDxfLines(lines);
 }

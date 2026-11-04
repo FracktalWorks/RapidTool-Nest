@@ -24,3 +24,21 @@ export function writeDxfHeader(lines: string[]): void {
   lines.push('9', '$INSUNITS', '70', String(INSUNITS_MILLIMETERS));
   lines.push('0', 'ENDSEC');
 }
+
+/**
+ * Joins a DXF writer's flat group-code/value line array into the final file
+ * text. The DXF ASCII spec, and every AutoCAD-lineage file in practice, uses
+ * CRLF line termination — a bare-LF export is still structurally valid group
+ * code pairs, so a lenient/modern reader (including this package's own
+ * `parseDXF`) opens it fine, but several real shop CAM/laser-cutter DXF
+ * importers (this app's actual target audience, not just other CAD apps)
+ * are far stricter about it and can fail to open, or silently misparse, an
+ * LF-only file. Centralized here — both `writer.ts` and `remnant/remnant.ts`
+ * must use it, not re-join with `'\n'` directly, for the same reason
+ * `formatCoord`/`writeDxfHeader` are centralized: this exact kind of
+ * per-writer drift is what caused this package's coordinate-precision bug
+ * before it was pulled out here.
+ */
+export function joinDxfLines(lines: string[]): string {
+  return lines.join('\r\n');
+}
