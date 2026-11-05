@@ -157,7 +157,7 @@
  */
 import type { NestResult, NestSheet, Part, Placement, Point, Polygon, SheetConfig } from '../types';
 import { area, boundingBox, boundingBoxMin, convexHull, FLOAT_EPSILON_MM, perimeterLength, polygonsCollide, rotate, translate } from '../geometry/polygon';
-import { subNestIntoHoles } from './holeSubNest';
+import { subNestIntoHoles, type SubNestResult } from './holeSubNest';
 
 /**
  * `rotationAllowed: 'free'` means any angle, so collapsing it to the same 4
@@ -309,21 +309,85 @@ function candidateRotations(part: Part): number[] {
   return part.rotationAllowed.length > 0 ? part.rotationAllowed : [0];
 }
 
+/**
+ * The per-part fields of an `Instance` that don't depend on which specific
+ * copy (quantity index, or — for `instancesFromPlacements` below — which
+ * already-placed Placement) is being built. Shared by `expandInstancesRaw`
+ * (fresh, not-yet-placed instances) and `instancesFromPlacements` (the hole
+ * backfill pass's candidate pool, built from instances already placed
+ * elsewhere) so the area/rotation/concavity derivation can't drift between
+ * the two call sites.
+ */
+function instanceTemplateForPart(part: Part): Pick<Instance, 'areaValue' | 'rotations' | 'hasBendLines' | 'collisionIsConcave'> {
+  const areaValue = Math.abs(area(part.outline));
+  const rotations = candidateRotations(part);
+  const hasBendLines = (part.bendLines?.length ?? 0) > 0;
+  const hullArea = Math.abs(area(convexHull(part.outline)));
+  const collisionIsConcave = hullArea > areaValue * CONCAVITY_AREA_RATIO;
+  return { areaValue, rotations, hasBendLines, collisionIsConcave };
+}
+
 /** Every requested instance, unsorted — the common expansion every ordering strategy below sorts differently. */
 function expandInstancesRaw(parts: Part[]): Instance[] {
   const instances: Instance[] = [];
   for (const part of parts) {
     if (part.quantity <= 0) continue;
-    const areaValue = Math.abs(area(part.outline));
-    const rotations = candidateRotations(part);
-    const hasBendLines = (part.bendLines?.length ?? 0) > 0;
-    const hullArea = Math.abs(area(convexHull(part.outline)));
-    const collisionIsConcave = hullArea > areaValue * CONCAVITY_AREA_RATIO;
+    const template = instanceTemplateForPart(part);
     for (let i = 0; i < part.quantity; i++) {
-      instances.push({ partId: part.id, outline: part.outline, areaValue, rotations, hasBendLines, collisionIsConcave });
+      instances.push({ partId: part.id, outline: part.outline, ...template });
     }
   }
   return instances;
+}
+
+/**
+ * Turns already-placed *regular* instances (not hosts, not already
+ * hole-nested) into an `Instance[]` candidate pool — the hole backfill pass
+ * below's equivalent of `expandInstancesRaw`, except the source is "already
+ * placed somewhere ordinary" rather than "not yet placed at all". Lets
+ * `subNestIntoHoles` (unmodified) be reused as-is for backfill: it doesn't
+ * care whether a candidate instance is fresh or a relocation, only that it's
+ * a valid `Instance`.
+ */
+function instancesFromPlacements(placements: Placement[], parts: Part[]): Instance[] {
+  const partsById = new Map(parts.map((p) => [p.id, p]));
+  const instances: Instance[] = [];
+  for (const placement of placements) {
+    const part = partsById.get(placement.partId);
+    if (!part) continue;
+    instances.push({ partId: part.id, outline: part.outline, ...instanceTemplateForPart(part) });
+  }
+  return instances;
+}
+
+/**
+ * Splices each hole-sub-nest result into `state.placed`/`state.placements`
+ * immediately before its host — the cut-order guarantee writer.ts/
+ * svgWriter.ts rely on (see holeSubNest.ts's header). Shared by the rescue
+ * pass and the backfill pass in `runWithInstances` below, since both produce
+ * the same `SubNestResult[]` shape and need the identical splice.
+ */
+function spliceSubNestResultsBeforeHosts(state: SheetState, results: SubNestResult[]): void {
+  const insertionsByHost = new Map<Placement, SubNestResult[]>();
+  for (const result of results) {
+    const list = insertionsByHost.get(result.insertBeforeHost);
+    if (list) list.push(result);
+    else insertionsByHost.set(result.insertBeforeHost, [result]);
+  }
+
+  const newPlaced: PlacedInstance[] = [];
+  const newPlacements: Placement[] = [];
+  for (let i = 0; i < state.placements.length; i++) {
+    const hostPlacement = state.placements[i];
+    for (const result of insertionsByHost.get(hostPlacement) ?? []) {
+      newPlaced.push(result.placed);
+      newPlacements.push(result.placement);
+    }
+    newPlaced.push(state.placed[i]);
+    newPlacements.push(hostPlacement);
+  }
+  state.placed = newPlaced;
+  state.placements = newPlacements;
 }
 
 /**
@@ -841,40 +905,127 @@ function runWithInstances(instances: Instance[], parts: Part[], usableSheet: She
     compactSheetPlacementsDownward(state, usableSheet);
   }
 
-  // Hole sub-nesting: try to place whatever's still unplaced into the
-  // interior holes of instances the main pass already placed. Runs after
-  // compaction (holes move with their host) and processes sheets in order —
-  // `unplacedInstances` is a shared pool that shrinks as instances succeed,
-  // so an instance already rescued on sheet 1 is never attempted again on
-  // sheet 2.
+  // Hole sub-nesting (rescue): try to place whatever's still unplaced into
+  // the interior holes of instances the main pass already placed. Runs
+  // after compaction (holes move with their host) and processes sheets in
+  // order — `unplacedInstances` is a shared pool that shrinks as instances
+  // succeed, so an instance already rescued on sheet 1 is never attempted
+  // again on sheet 2. `hostsUsedByRescue` records which host each sheet's
+  // results went into (by the exact `insertBeforeHost` reference
+  // `subNestIntoHoles` already returns — not `Placement.nestedInHoleOfPartId`,
+  // which that field's own doc comment says isn't reliable for
+  // disambiguating *which* same-part host when a sheet has more than one),
+  // consulted by the backfill pass below so it never recomputes capacity
+  // this pass already partially consumed.
+  const hostsUsedByRescue = new Map<SheetState, Set<Placement>>();
   for (const state of sheetsState) {
     if (unplacedInstances.length === 0) break;
     const subNestResults = subNestIntoHoles(state.placements, parts, unplacedInstances, usableSheet);
     if (subNestResults.length === 0) continue;
+    hostsUsedByRescue.set(state, new Set(subNestResults.map((r) => r.insertBeforeHost)));
+    spliceSubNestResultsBeforeHosts(state, subNestResults);
+  }
 
-    const insertionsByHost = new Map<Placement, typeof subNestResults>();
-    for (const result of subNestResults) {
-      const list = insertionsByHost.get(result.insertBeforeHost);
-      if (list) list.push(result);
-      else insertionsByHost.set(result.insertBeforeHost, [result]);
-    }
+  // Hole backfill: unlike the rescue pass above (which only ever considers
+  // instances the main pass couldn't place anywhere), this proactively
+  // relocates already-placed *regular* instances into hole capacity the
+  // rescue pass didn't touch — even when nothing failed to place at all,
+  // which is the common case the rescue pass structurally can't help with
+  // (a roomy sheet where everything succeeds outside a hole never reaches
+  // the rescue pass, even when the hole is sitting empty). Deliberately a
+  // single bounded pass per sheet, not an iterative optimizer — same
+  // "Scope (v1)" philosophy as holeSubNest.ts's own rescue pass, one level
+  // up.
+  const partsById = new Map(parts.map((part) => [part.id, part]));
+  const isHost = (placement: Placement) => (partsById.get(placement.partId)?.holes?.length ?? 0) > 0;
 
-    // Rebuild both parallel arrays in one pass, splicing each sub-nested
-    // entry immediately before its host — the cut-order guarantee
-    // writer.ts/svgWriter.ts rely on (see holeSubNest.ts's header).
-    const newPlaced: PlacedInstance[] = [];
-    const newPlacements: Placement[] = [];
-    for (let i = 0; i < state.placements.length; i++) {
-      const hostPlacement = state.placements[i];
-      for (const result of insertionsByHost.get(hostPlacement) ?? []) {
-        newPlaced.push(result.placed);
-        newPlacements.push(result.placement);
+  for (const state of sheetsState) {
+    const usedByRescue = hostsUsedByRescue.get(state);
+    const backfillHosts = state.placements.filter(
+      (p) => isHost(p) && !p.nestedInHoleOfPartId && !usedByRescue?.has(p),
+    );
+    const regularPlacements = state.placements.filter((p) => !isHost(p) && !p.nestedInHoleOfPartId);
+    if (backfillHosts.length === 0 || regularPlacements.length === 0) continue;
+
+    const backfillCandidates = instancesFromPlacements(regularPlacements, parts);
+    const backfillResults = subNestIntoHoles(backfillHosts, parts, backfillCandidates, usableSheet);
+    if (backfillResults.length === 0) continue;
+
+    // Remove exactly one matching-partId regular placement per relocated
+    // instance — any one; they're geometrically interchangeable (same part,
+    // same rotation options). Walk from the end so the most-recently-placed
+    // copy is preferred, without needing to compute which one is spatially
+    // furthest out.
+    for (const result of backfillResults) {
+      for (let i = state.placements.length - 1; i >= 0; i--) {
+        const placement = state.placements[i];
+        if (placement.partId === result.placement.partId && !isHost(placement) && !placement.nestedInHoleOfPartId) {
+          state.placements.splice(i, 1);
+          state.placed.splice(i, 1);
+          break;
+        }
       }
-      newPlaced.push(state.placed[i]);
-      newPlacements.push(hostPlacement);
     }
-    state.placed = newPlaced;
-    state.placements = newPlacements;
+
+    spliceSubNestResultsBeforeHosts(state, backfillResults);
+
+    // Hole-nested children are excluded from the compactable view (compaction
+    // has no concept of their hole-boundary constraint). Hosts-with-children
+    // stay IN the view, though — a host's full outline (holes included;
+    // Part.outline never subtracts them) is what keeps every *other* regular
+    // item from sliding into the space it occupies, same as the main pass.
+    // So a host is left free to move if genuinely unblocked, and if it does,
+    // its children are translated by the identical delta afterward (below) —
+    // otherwise their position would silently stop matching the hole they
+    // were validated against. "Which children belong to which host" is
+    // array-order adjacency (the contiguous hole-nested run immediately
+    // preceding a host — see `spliceSubNestResultsBeforeHosts`), not
+    // `Placement.nestedInHoleOfPartId` partId-matching, which that field's
+    // own doc comment says is unreliable when a sheet has more than one
+    // instance of the same host part.
+    const hostsWithChildren = new Set<Placement>();
+    for (let i = 0; i < state.placements.length; i++) {
+      if (!state.placements[i].nestedInHoleOfPartId) continue;
+      for (let j = i + 1; j < state.placements.length; j++) {
+        if (!state.placements[j].nestedInHoleOfPartId) {
+          hostsWithChildren.add(state.placements[j]);
+          break;
+        }
+      }
+    }
+    const yBeforeByHost = new Map<Placement, number>([...hostsWithChildren].map((h) => [h, h.y]));
+
+    // `compactSheetPlacementsDownward` mutates placement/placed objects in
+    // place rather than replacing or reordering them, and this temporary
+    // view shares those exact object references with `state`, so the
+    // mutation is already reflected in `state.placed`/`state.placements`
+    // once this call returns; no re-merge step is needed.
+    const regularEntries = state.placements
+      .map((placement, i) => ({ placement, placed: state.placed[i] }))
+      .filter((e) => !e.placement.nestedInHoleOfPartId);
+    compactSheetPlacementsDownward(
+      {
+        placed: regularEntries.map((e) => e.placed),
+        placements: regularEntries.map((e) => e.placement),
+        columns: state.columns,
+      },
+      usableSheet,
+    );
+
+    // Propagate each moved host's vertical delta to its children (compaction
+    // only ever translates vertically, never horizontally — see that
+    // function's own body).
+    for (const host of hostsWithChildren) {
+      const dy = host.y - (yBeforeByHost.get(host) ?? host.y);
+      if (dy === 0) continue;
+      const hostIdx = state.placements.indexOf(host);
+      for (let i = hostIdx - 1; i >= 0 && state.placements[i].nestedInHoleOfPartId; i--) {
+        state.placements[i].y += dy;
+        state.placed[i].rect.y += dy;
+        state.placed[i].outline = translate(state.placed[i].outline, 0, dy);
+        state.placed[i].hull = translate(state.placed[i].hull, 0, dy);
+      }
+    }
   }
 
   return sheetsState;
