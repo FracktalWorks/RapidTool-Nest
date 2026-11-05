@@ -2,18 +2,19 @@
  * AuthGate — RapidTool cross-tool SSO entry guard.
  *
  * On mount it validates the shared .appliedadditive.com session cookie via
- * `fetchCurrentUser()`. While checking → splash. If no session → show our own
- * sign-in (which also offers the Portal hop). When VITE_DISABLE_AUTH is true
- * (local dev) it's a transparent pass-through using a mock user.
- *
- * Ported from RapidTool-ShadowBox — same pattern, same backend.
+ * `fetchCurrentUser()`. While checking → splash. If no session → redirect to
+ * Portal's canonical sign-in (Portal owns account creation for the whole
+ * suite — see RapidTool-Portal's `/auth/login`/`/auth/register`), carrying a
+ * `returnTo` back to this app so Portal sends the user right back here after
+ * signing in. When VITE_DISABLE_AUTH is true (local dev) it's a transparent
+ * pass-through using a mock user.
  */
 import { useEffect, type ReactNode } from 'react';
 import { LoadingOverlay } from '@rapidtool/cad-ui';
 import { useAuthStore } from '@/stores/authStore';
-import { LoginPage } from './LoginPage';
 
 const AUTH_DISABLED = import.meta.env.VITE_DISABLE_AUTH === 'true';
+const PORTAL_URL = import.meta.env.VITE_PORTAL_URL || 'https://portal.appliedadditive.com';
 
 export function AuthGate({ children }: { children: ReactNode }) {
   const { isLoading, isAuthenticated, fetchCurrentUser } = useAuthStore();
@@ -22,20 +23,21 @@ export function AuthGate({ children }: { children: ReactNode }) {
     fetchCurrentUser();
   }, [fetchCurrentUser]);
 
+  useEffect(() => {
+    if (AUTH_DISABLED || isLoading || isAuthenticated) return;
+    const returnTo = encodeURIComponent(window.location.href);
+    window.location.replace(`${PORTAL_URL}/auth/login?returnTo=${returnTo}`);
+  }, [isLoading, isAuthenticated]);
+
   if (AUTH_DISABLED) return <>{children}</>;
 
-  if (isLoading) {
+  if (isLoading || !isAuthenticated) {
     return (
       <div className="fixed inset-0 z-50 bg-background">
-        <LoadingOverlay isVisible message="Checking your session…" type="generic" />
+        <LoadingOverlay isVisible message="Redirecting to sign in…" type="generic" />
       </div>
     );
   }
-
-  // No shared session → show our own sign-in. If the user is already logged
-  // into Portal/Fixture/ShadowBox, fetchCurrentUser above will have
-  // authenticated them via the shared cookie and we never reach here.
-  if (!isAuthenticated) return <LoginPage />;
 
   return <>{children}</>;
 }

@@ -4,7 +4,7 @@
  * AccountSettings.tsx (itself ported from Fixture) for family parity;
  * raw hsl(var(--x)) inline styles converted to this app's Tailwind
  * utility-class tokens, same conversion already applied to
- * AuthGate.tsx/LoginPage.tsx (see cad-ui/CLAUDE.md's "Forbidden imports").
+ * AuthGate.tsx (see cad-ui/CLAUDE.md's "Forbidden imports").
  */
 import type { ReactNode } from 'react';
 import { User, Mail, Calendar, Shield, LogOut, CheckCircle2, AlertCircle, X } from 'lucide-react';
