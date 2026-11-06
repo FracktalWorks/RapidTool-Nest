@@ -11,7 +11,7 @@ import { useCallback, useRef, useState } from 'react';
 import type { PartMeta } from '@/stores/nestStore';
 import { useNestStore } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
-import { geometryCache } from '@/stores/geometryCache';
+import { buildFullParts } from '@/stores/buildFullParts';
 import { fitsSheetInSomeRotation, largestByMaxDimension } from '@/utils/sheetFit';
 import { runNestInWorker } from '../worker/runNestInWorker';
 
@@ -66,10 +66,7 @@ export function useNest() {
     setStatus('running');
     setError(null);
     try {
-      const fullParts = parts.map((meta) => ({
-        ...meta,
-        outline: geometryCache.get(meta.id) ?? [],
-      }));
+      const fullParts = buildFullParts(parts);
       const sheetConfig = {
         width: currentSheet.width,
         height: currentSheet.height,
