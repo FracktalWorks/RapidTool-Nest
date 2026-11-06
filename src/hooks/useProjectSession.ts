@@ -35,6 +35,7 @@ import type { SheetState } from '@/stores/sheetStore';
 import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
 import { bendLinesCache } from '@/stores/bendLinesCache';
+import { dxfFileCache, dxfLayerInfoCache, useLayerOverridesStore, useImportMessagesStore } from '@/stores/dxfFileCache';
 
 const HISTORY_DEBOUNCE_MS = 500;
 
@@ -158,6 +159,20 @@ export function useProjectSession() {
       isRestoringRef.current = true;
       restoreSnapshot(fileToSnapshot(file));
       isRestoringRef.current = false;
+      // A saved project file doesn't carry raw DXF content or import
+      // warnings (restoreSnapshot's own doc comment: parts/outlines/holes/
+      // bendLines/sheet only) — so without this, opening a different
+      // project left whatever the Import step was showing before (stale
+      // warnings, a now-irrelevant dxfFileCache/layer-override state) on
+      // screen, same bug class AppHeader.tsx's Reset/New-file actions
+      // already guard against for exactly this reason. Deliberately not
+      // inside restoreSnapshot itself — undo/redo also calls that, and
+      // undoing an unrelated quantity/sheet edit should not wipe an
+      // import warning that's still accurate.
+      dxfFileCache.clear();
+      dxfLayerInfoCache.clear();
+      useLayerOverridesStore.getState().resetOverrides();
+      useImportMessagesStore.getState().clearMessages();
       history.reset(takeSnapshot());
       refreshFlags();
     },

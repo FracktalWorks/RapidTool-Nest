@@ -12,7 +12,7 @@ import { useNestStore } from '@/stores/nestStore';
 import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
 import { bendLinesCache } from '@/stores/bendLinesCache';
-import { dxfFileCache, dxfLayerInfoCache, useLayerOverridesStore } from '@/stores/dxfFileCache';
+import { dxfFileCache, dxfLayerInfoCache, useLayerOverridesStore, useImportMessagesStore } from '@/stores/dxfFileCache';
 import { PartThumbnail } from '@/components/PartThumbnail';
 import { LayerMappingCard } from './LayerMappingCard';
 import { SAMPLE_SHEET_METAL_FIXTURES, type SampleFixture } from '../sampleFixtures';
@@ -58,8 +58,13 @@ export function ImportStepContent() {
   const resetOverrides = useLayerOverridesStore((s) => s.resetOverrides);
   const collapseAmbiguousArtwork = useLayerOverridesStore((s) => s.collapseAmbiguousArtwork);
 
-  const [errors, setErrors] = useState<string[]>([]);
-  const [warnings, setWarnings] = useState<string[]>([]);
+  // Not local useState — AppHeader's Reset/New-file actions need to clear
+  // this from outside this component tree (see useImportMessagesStore's own
+  // comment for the bug this fixes).
+  const errors = useImportMessagesStore((s) => s.errors);
+  const setErrors = useImportMessagesStore((s) => s.setErrors);
+  const warnings = useImportMessagesStore((s) => s.warnings);
+  const setWarnings = useImportMessagesStore((s) => s.setWarnings);
   const [isImporting, setIsImporting] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 

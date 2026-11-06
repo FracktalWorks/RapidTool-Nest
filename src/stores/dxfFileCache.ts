@@ -70,3 +70,30 @@ export const useLayerOverridesStore = create<LayerOverridesState>((set) => ({
       collapseAmbiguousArtwork: false,
     })),
 }));
+
+/**
+ * Import-step error/warning messages — moved out of `ImportStepContent`'s
+ * local `useState` into a store for the same reason `dxfFileCache`/
+ * `dxfLayerInfoCache`/`useLayerOverridesStore` live here rather than as
+ * component state: `AppHeader.tsx`'s Reset/New-file actions need to be able
+ * to clear this on their own, from a completely different component tree,
+ * and local state is invisible to them. Before this, a confirmed Reset
+ * correctly cleared every imported part but left the *previous* import's
+ * warning banner on screen — "0 imported parts" next to a stale "85 nested
+ * loops" warning from the file that was just cleared.
+ */
+interface ImportMessagesState {
+  errors: string[];
+  warnings: string[];
+  setErrors: (errors: string[]) => void;
+  setWarnings: (warnings: string[]) => void;
+  clearMessages: () => void;
+}
+
+export const useImportMessagesStore = create<ImportMessagesState>((set) => ({
+  errors: [],
+  warnings: [],
+  setErrors: (errors) => set({ errors }),
+  setWarnings: (warnings) => set({ warnings }),
+  clearMessages: () => set({ errors: [], warnings: [] }),
+}));
