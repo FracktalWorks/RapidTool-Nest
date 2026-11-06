@@ -9,9 +9,7 @@ import { Printer, X, FileText, CheckCircle2, AlertTriangle } from 'lucide-react'
 import { Button } from '@rapidtool/cad-ui';
 import { useNestStore } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
-import { geometryCache } from '@/stores/geometryCache';
-import { holesCache } from '@/stores/holesCache';
-import { bendLinesCache } from '@/stores/bendLinesCache';
+import { buildFullParts } from '@/stores/buildFullParts';
 import { calculateSheetMetrics } from '@/utils/nestMetrics';
 import { placementToPathD } from '@/utils/svgPath';
 
@@ -30,14 +28,7 @@ export function CutTicketModal({ isOpen, onClose }: CutTicketModalProps) {
   const sheetCount = useSheetStore((s) => s.sheetCount);
   const [activeSheetIndex, setActiveSheetIndex] = useState(0);
 
-  const fullParts = useMemo(() => {
-    return parts.map((p) => ({
-      ...p,
-      outline: geometryCache.get(p.id) ?? [],
-      holes: holesCache.get(p.id) ?? [],
-      bendLines: bendLinesCache.get(p.id) ?? [],
-    }));
-  }, [parts]);
+  const fullParts = useMemo(() => buildFullParts(parts), [parts]);
 
   const currentSheet = result?.sheets[activeSheetIndex];
   const sheetMetrics = useMemo(() => {

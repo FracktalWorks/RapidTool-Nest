@@ -14,8 +14,7 @@ import { useNestStore } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
 import { useRemnantStore } from '@/stores/remnantStore';
 import { geometryCache } from '@/stores/geometryCache';
-import { holesCache } from '@/stores/holesCache';
-import { bendLinesCache } from '@/stores/bendLinesCache';
+import { buildFullParts } from '@/stores/buildFullParts';
 
 type Status = 'idle' | 'exporting' | 'error';
 export type ExportFormat = 'dxf' | 'svg';
@@ -88,12 +87,7 @@ export function useExport() {
     setStatus('exporting');
     setError(null);
     try {
-      const fullParts = parts.map((meta) => ({
-        ...meta,
-        outline: geometryCache.get(meta.id) ?? [],
-        holes: holesCache.get(meta.id),
-        bendLines: bendLinesCache.get(meta.id),
-      }));
+      const fullParts = buildFullParts(parts);
       const tabConfig: TabConfig = { enabled: tabsEnabled, tabCount, tabWidthMM };
       const dxfOptions = { tabConfig, commonLineCutting };
       const remnants = getRemnantsForSheets();

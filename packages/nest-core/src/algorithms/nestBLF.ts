@@ -953,18 +953,36 @@ function runWithInstances(instances: Instance[], parts: Part[], usableSheet: She
 
     // Remove exactly one matching-partId regular placement per relocated
     // instance — any one; they're geometrically interchangeable (same part,
-    // same rotation options). Walk from the end so the most-recently-placed
-    // copy is preferred, without needing to compute which one is spatially
-    // furthest out.
+    // same rotation options). A job can legitimately have hundreds to low
+    // thousands of instances (this file's own windowing philosophy already
+    // exists because of a real 1600-instance job), and `backfillResults` can
+    // be a large fraction of that — so this is an indexed-pool lookup plus a
+    // single rebuild pass (both O(N) once), not a per-result rescan of
+    // `state.placements` followed by a per-result `.splice()` (each
+    // `.splice()` alone is O(N), making the naive version O(results × N)).
+    const indicesByPartId = new Map<string, number[]>();
+    for (let i = 0; i < state.placements.length; i++) {
+      const placement = state.placements[i];
+      if (isHost(placement) || placement.nestedInHoleOfPartId) continue;
+      const pool = indicesByPartId.get(placement.partId);
+      if (pool) pool.push(i);
+      else indicesByPartId.set(placement.partId, [i]);
+    }
+    const indicesToRemove = new Set<number>();
     for (const result of backfillResults) {
-      for (let i = state.placements.length - 1; i >= 0; i--) {
-        const placement = state.placements[i];
-        if (placement.partId === result.placement.partId && !isHost(placement) && !placement.nestedInHoleOfPartId) {
-          state.placements.splice(i, 1);
-          state.placed.splice(i, 1);
-          break;
-        }
+      const idx = indicesByPartId.get(result.placement.partId)?.pop();
+      if (idx !== undefined) indicesToRemove.add(idx);
+    }
+    if (indicesToRemove.size > 0) {
+      const newPlacements: Placement[] = [];
+      const newPlaced: PlacedInstance[] = [];
+      for (let i = 0; i < state.placements.length; i++) {
+        if (indicesToRemove.has(i)) continue;
+        newPlacements.push(state.placements[i]);
+        newPlaced.push(state.placed[i]);
       }
+      state.placements = newPlacements;
+      state.placed = newPlaced;
     }
 
     spliceSubNestResultsBeforeHosts(state, backfillResults);
@@ -1014,11 +1032,13 @@ function runWithInstances(instances: Instance[], parts: Part[], usableSheet: She
 
     // Propagate each moved host's vertical delta to its children (compaction
     // only ever translates vertically, never horizontally — see that
-    // function's own body).
+    // function's own body). Index map built once rather than an `.indexOf()`
+    // per host — same reasoning as the removal step above.
+    const placementIndex = new Map<Placement, number>(state.placements.map((p, i) => [p, i]));
     for (const host of hostsWithChildren) {
       const dy = host.y - (yBeforeByHost.get(host) ?? host.y);
       if (dy === 0) continue;
-      const hostIdx = state.placements.indexOf(host);
+      const hostIdx = placementIndex.get(host)!;
       for (let i = hostIdx - 1; i >= 0 && state.placements[i].nestedInHoleOfPartId; i--) {
         state.placements[i].y += dy;
         state.placed[i].rect.y += dy;
