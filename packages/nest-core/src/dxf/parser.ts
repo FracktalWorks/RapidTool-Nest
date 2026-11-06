@@ -392,6 +392,7 @@ function loopFullyInside(inner: Polygon, outer: Polygon): boolean {
  */
 function groupLoopsIntoParts(
   loopEntries: { polygon: Polygon; role: LayerRole }[],
+  collapseAmbiguousArtwork = false,
 ): { parts: { outline: Polygon; holes: Polygon[] }[]; warnings: string[] } {
   const loops = loopEntries.map((e) => e.polygon);
   const roles = loopEntries.map((e) => e.role);
@@ -470,6 +471,22 @@ function groupLoopsIntoParts(
       // attached even while bailing on the untagged ones; only the
       // uncertain loops get peeled into independent parts. Unlike before,
       // this is never silent.
+      //
+      // `collapseAmbiguousArtwork` is the user-opt-in alternative resolution
+      // for this same ambiguous case: discard the uncertain loops entirely
+      // instead of peeling them into parts, for files that are one
+      // decorative/artwork panel rather than many real parts. Deliberately
+      // never automatic — a legitimate perforated/mesh panel can have the
+      // same "many nested loops, large combined area" signature as artwork,
+      // and auto-collapsing would silently discard its real holes, which is
+      // worse than today's noisy-but-safe default. Only this explicit flag
+      // (threaded from a user-controlled toggle, see dxfFileCache.ts) picks
+      // this branch.
+      if (collapseAmbiguousArtwork) {
+        result.push({ outline: loops[i], holes: certainHoleIdx.map((j) => loops[j]) });
+        warnings.push(formatDecorativeCollapseWarning(loops[i], uncertainHoleIdx, areas));
+        continue;
+      }
       result.push({ outline: loops[i], holes: certainHoleIdx.map((j) => loops[j]) });
       for (const j of uncertainHoleIdx) result.push({ outline: loops[j], holes: [] });
       warnings.push(formatHoleBailoutWarning(loops[i], uncertainHoleIdx.length));
@@ -517,6 +534,22 @@ function formatHoleBailoutWarning(containerLoop: Polygon, uncertainHoleCount: nu
     `contains ${uncertainHoleCount} nested loops with no "outer"/"interior" layer signal to disambiguate — more than the ` +
     `${MAX_HOLES_PER_PART}-hole safety threshold, so each was treated as an independent part instead of a hole. If these ` +
     `should be holes, tag the container's DXF layer with "outer" (or the holes' layers with "interior") to force correct grouping.`
+  );
+}
+
+function formatDecorativeCollapseWarning(containerLoop: Polygon, uncertainHoleIdx: number[], loopAreas: number[]): string {
+  const min = boundingBoxMin(containerLoop);
+  const { width, height } = boundingBox(containerLoop);
+  const containerArea = Math.abs(area(containerLoop));
+  const uncertainAreaSum = uncertainHoleIdx.reduce((sum, j) => sum + loopAreas[j], 0);
+  const coveragePct = containerArea > 0 ? (100 * uncertainAreaSum) / containerArea : 0;
+  return (
+    `A loop near (${min.x.toFixed(2)}, ${min.y.toFixed(2)}), ${width.toFixed(2)}×${height.toFixed(2)}mm, geometrically ` +
+    `contains ${uncertainHoleIdx.length} nested loops (covering ${coveragePct.toFixed(0)}% of its area) with no ` +
+    `"outer"/"interior" layer signal to disambiguate. "Treat ambiguous decorative/artwork panels as one part" is ` +
+    `on, so this was imported as one part and the ${uncertainHoleIdx.length} nested loops were discarded as ` +
+    `non-functional interior artwork, not imported as separate parts or holes. If this container actually has real ` +
+    `holes or real separate parts nested inside it, turn that setting off and re-import.`
   );
 }
 
@@ -571,6 +604,7 @@ export function parseDXF(
   fileContents: string,
   sourceFileName: string,
   layerOverrides?: LayerOverrides,
+  collapseAmbiguousArtwork?: boolean,
 ): ParsedDXF {
   let polylines: { vertices: [number, number][]; layer?: DxfLayer }[];
   let scale: number;
@@ -632,7 +666,7 @@ export function parseDXF(
   const significantLoops = closedLoops.filter((entry) => Math.abs(area(entry.polygon)) >= MIN_LOOP_AREA_MM2);
   const degenerateCount = closedLoops.length - significantLoops.length;
 
-  const { parts: groupedParts, warnings: holeGroupingWarnings } = groupLoopsIntoParts(significantLoops);
+  const { parts: groupedParts, warnings: holeGroupingWarnings } = groupLoopsIntoParts(significantLoops, collapseAmbiguousArtwork);
   const bendLinesByPart = assignBendLinesToParts(
     rawBendLines,
     groupedParts.map((p) => p.outline),
