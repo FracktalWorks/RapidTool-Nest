@@ -24,7 +24,7 @@ import { ThemeToggle } from '@/components/ThemeToggle';
 import { useNestStore } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
 import { useRemnantStore } from '@/stores/remnantStore';
-import { dxfFileCache, dxfLayerInfoCache, useLayerOverridesStore } from '@/stores/dxfFileCache';
+import { dxfFileCache, dxfLayerInfoCache, useLayerOverridesStore, useImportMessagesStore } from '@/stores/dxfFileCache';
 import { useProjectSession } from '@/hooks/useProjectSession';
 
 const iconButtonClass = 'h-8 w-8 text-muted-foreground';
@@ -50,6 +50,12 @@ export function AppHeader() {
     dxfFileCache.clear();
     dxfLayerInfoCache.clear();
     useLayerOverridesStore.getState().resetOverrides();
+    // Same bug class, one more casualty: the Import step's error/warning
+    // banner is driven by this store specifically so Reset can reach it —
+    // local component state would leave "0 imported parts" sitting next to
+    // the previous import's stale warning text (see that store's own
+    // comment).
+    useImportMessagesStore.getState().clearMessages();
     await clearHistoryAndFile();
   };
 
@@ -64,6 +70,7 @@ export function AppHeader() {
     dxfFileCache.clear();
     dxfLayerInfoCache.clear();
     useLayerOverridesStore.getState().resetOverrides();
+    useImportMessagesStore.getState().clearMessages();
     await clearHistoryAndFile();
     await fileSession.newFile();
   };

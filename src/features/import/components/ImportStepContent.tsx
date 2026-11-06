@@ -12,7 +12,7 @@ import { useNestStore } from '@/stores/nestStore';
 import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
 import { bendLinesCache } from '@/stores/bendLinesCache';
-import { dxfFileCache, dxfLayerInfoCache, useLayerOverridesStore } from '@/stores/dxfFileCache';
+import { dxfFileCache, dxfLayerInfoCache, useLayerOverridesStore, useImportMessagesStore } from '@/stores/dxfFileCache';
 import { PartThumbnail } from '@/components/PartThumbnail';
 import { LayerMappingCard } from './LayerMappingCard';
 import { SAMPLE_SHEET_METAL_FIXTURES, type SampleFixture } from '../sampleFixtures';
@@ -56,9 +56,15 @@ export function ImportStepContent() {
   const overrides = useLayerOverridesStore((s) => s.overrides);
   const setDetectedLayers = useLayerOverridesStore((s) => s.setDetectedLayers);
   const resetOverrides = useLayerOverridesStore((s) => s.resetOverrides);
+  const collapseAmbiguousArtwork = useLayerOverridesStore((s) => s.collapseAmbiguousArtwork);
 
-  const [errors, setErrors] = useState<string[]>([]);
-  const [warnings, setWarnings] = useState<string[]>([]);
+  // Not local useState — AppHeader's Reset/New-file actions need to clear
+  // this from outside this component tree (see useImportMessagesStore's own
+  // comment for the bug this fixes).
+  const errors = useImportMessagesStore((s) => s.errors);
+  const setErrors = useImportMessagesStore((s) => s.setErrors);
+  const warnings = useImportMessagesStore((s) => s.warnings);
+  const setWarnings = useImportMessagesStore((s) => s.setWarnings);
   const [isImporting, setIsImporting] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -87,7 +93,7 @@ export function ImportStepContent() {
           dxfFileCache.set(file.name, contents);
           dxfLayerInfoCache.set(file.name, inspectDXFLayers(contents));
 
-          const { parts: extractedParts, warnings: fileWarnings } = parseDXF(contents, file.name, overrides);
+          const { parts: extractedParts, warnings: fileWarnings } = parseDXF(contents, file.name, overrides, collapseAmbiguousArtwork);
           const { errors: fileErrors, warnings: classifiedWarnings } = ingestParsedParts(file.name, extractedParts, fileWarnings, addPart);
           newErrors.push(...fileErrors);
           newWarnings.push(...classifiedWarnings);
@@ -102,7 +108,7 @@ export function ImportStepContent() {
       setIsImporting(false);
       if (inputRef.current) inputRef.current.value = '';
     },
-    [addPart, overrides, setDetectedLayers],
+    [addPart, overrides, collapseAmbiguousArtwork, setDetectedLayers],
   );
 
   const reparseAllFiles = useCallback(() => {
@@ -119,9 +125,20 @@ export function ImportStepContent() {
 
     resetStore();
 
+    // Live store read, not the closure-captured `overrides`/
+    // `collapseAmbiguousArtwork` hook values above: `LayerMappingCard` calls
+    // this via a `setTimeout(() => onReparse(), 0)` indirection (to let its
+    // own state-setting call land first), which means the `onReparse`
+    // reference it invokes was captured at ITS last render — i.e. from
+    // *before* the very store update that triggered this call. Reading the
+    // store directly here is what actually guarantees this reparse sees the
+    // change that triggered it, independent of how many renders have or
+    // haven't happened yet.
+    const { overrides: currentOverrides, collapseAmbiguousArtwork: currentCollapseArtwork } = useLayerOverridesStore.getState();
+
     for (const [fileName, contents] of dxfFileCache.entries()) {
       try {
-        const { parts: extractedParts, warnings: fileWarnings } = parseDXF(contents, fileName, overrides);
+        const { parts: extractedParts, warnings: fileWarnings } = parseDXF(contents, fileName, currentOverrides, currentCollapseArtwork);
         const savedConfig = currentSettings.get(fileName);
         const { errors: fileErrors, warnings: classifiedWarnings } = ingestParsedParts(
           fileName,
@@ -145,7 +162,7 @@ export function ImportStepContent() {
     setErrors(newErrors);
     setWarnings(newWarnings);
     setIsImporting(false);
-  }, [parts, resetStore, addPart, overrides, setDetectedLayers]);
+  }, [parts, resetStore, addPart, setDetectedLayers]);
 
   const handleRemovePart = (id: string, fileName: string) => {
     removePart(id);
@@ -184,7 +201,12 @@ export function ImportStepContent() {
       try {
         dxfFileCache.set(file.name, file.content);
         dxfLayerInfoCache.set(file.name, inspectDXFLayers(file.content));
-        const { parts: extractedParts, warnings: fileWarnings } = parseDXF(file.content, file.name, overrides);
+        // resetOverrides() above always clears collapseAmbiguousArtwork to
+        // false (a Quick-Load is always a clean workspace) — pass false
+        // directly rather than the pre-reset `collapseAmbiguousArtwork`
+        // closure value, which a React state update wouldn't have flushed
+        // synchronously within this same call.
+        const { parts: extractedParts, warnings: fileWarnings } = parseDXF(file.content, file.name, overrides, false);
         const { errors: fileErrors, warnings: classifiedWarnings } = ingestParsedParts(file.name, extractedParts, fileWarnings, addPart);
         newErrors.push(...fileErrors);
         newWarnings.push(...classifiedWarnings);

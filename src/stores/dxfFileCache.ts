@@ -28,14 +28,25 @@ export const dxfLayerInfoCache = new Map<string, DxfLayerInfo[]>();
 interface LayerOverridesState {
   overrides: Record<string, LayerRoleOverride>;
   detectedLayers: DxfLayerInfo[];
+  /**
+   * User opt-in for parseDXF's `collapseAmbiguousArtwork` flag — never
+   * automatic (see that flag's own comment in parser.ts for why: a
+   * legitimate perforated/mesh panel can share the same "many nested loops,
+   * large combined area" signature as decorative artwork, so guessing this
+   * for the user risks silently discarding real holes). Defaults off,
+   * preserving today's safe bailout behavior until explicitly turned on.
+   */
+  collapseAmbiguousArtwork: boolean;
   setOverride: (layerName: string, role: LayerRoleOverride) => void;
   setDetectedLayers: (layers: DxfLayerInfo[]) => void;
+  setCollapseAmbiguousArtwork: (value: boolean) => void;
   resetOverrides: () => void;
 }
 
 export const useLayerOverridesStore = create<LayerOverridesState>((set) => ({
   overrides: {},
   detectedLayers: [],
+  collapseAmbiguousArtwork: false,
   setOverride: (layerName, role) =>
     set((state) => ({
       overrides: {
@@ -48,9 +59,41 @@ export const useLayerOverridesStore = create<LayerOverridesState>((set) => ({
     set(() => ({
       detectedLayers: layers,
     })),
+  setCollapseAmbiguousArtwork: (value) =>
+    set(() => ({
+      collapseAmbiguousArtwork: value,
+    })),
   resetOverrides: () =>
     set(() => ({
       overrides: {},
       detectedLayers: [],
+      collapseAmbiguousArtwork: false,
     })),
+}));
+
+/**
+ * Import-step error/warning messages — moved out of `ImportStepContent`'s
+ * local `useState` into a store for the same reason `dxfFileCache`/
+ * `dxfLayerInfoCache`/`useLayerOverridesStore` live here rather than as
+ * component state: `AppHeader.tsx`'s Reset/New-file actions need to be able
+ * to clear this on their own, from a completely different component tree,
+ * and local state is invisible to them. Before this, a confirmed Reset
+ * correctly cleared every imported part but left the *previous* import's
+ * warning banner on screen — "0 imported parts" next to a stale "85 nested
+ * loops" warning from the file that was just cleared.
+ */
+interface ImportMessagesState {
+  errors: string[];
+  warnings: string[];
+  setErrors: (errors: string[]) => void;
+  setWarnings: (warnings: string[]) => void;
+  clearMessages: () => void;
+}
+
+export const useImportMessagesStore = create<ImportMessagesState>((set) => ({
+  errors: [],
+  warnings: [],
+  setErrors: (errors) => set({ errors }),
+  setWarnings: (warnings) => set({ warnings }),
+  clearMessages: () => set({ errors: [], warnings: [] }),
 }));
