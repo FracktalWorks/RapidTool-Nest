@@ -27,8 +27,6 @@ export function LayerMappingCard({ onReparse, isReparsing }: LayerMappingCardPro
   const overrides = useLayerOverridesStore((s) => s.overrides);
   const setOverride = useLayerOverridesStore((s) => s.setOverride);
   const resetOverrides = useLayerOverridesStore((s) => s.resetOverrides);
-  const collapseAmbiguousArtwork = useLayerOverridesStore((s) => s.collapseAmbiguousArtwork);
-  const setCollapseAmbiguousArtwork = useLayerOverridesStore((s) => s.setCollapseAmbiguousArtwork);
 
   if (detectedLayers.length === 0) return null;
 
@@ -75,28 +73,6 @@ export function LayerMappingCard({ onReparse, isReparsing }: LayerMappingCardPro
       <p className="text-[11px] text-muted-foreground leading-tight">
         Classify CAD layers before nesting. Adjust roles if holes or bend lines were misidentified.
       </p>
-
-      <label className="flex items-start gap-1.5 text-[11px] cursor-pointer pt-1 border-t border-border/60">
-        <input
-          type="checkbox"
-          checked={collapseAmbiguousArtwork}
-          onChange={(e) => {
-            setCollapseAmbiguousArtwork(e.target.checked);
-            setTimeout(() => onReparse(), 0);
-          }}
-          disabled={isReparsing}
-          className="accent-primary mt-0.5"
-        />
-        <span>
-          <span className="font-medium text-foreground">Treat ambiguous decorative/artwork panels as one part</span>
-          <br />
-          <span className="text-muted-foreground">
-            A container with too many untagged nested loops to disambiguate is normally split into independent
-            parts (safe default). Turn this on only if those loops are really interior artwork/engraving, not real
-            holes or real separate parts — it discards them instead.
-          </span>
-        </span>
-      </label>
 
       <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
         {detectedLayers.map((layer) => {
