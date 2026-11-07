@@ -80,6 +80,31 @@ function reconstructPlacedOutline(part: Part, placement: Placement): Polygon {
   return translate(rotated, placement.x, placement.y);
 }
 
+/**
+ * Turns one real parsed Part (with its real holes) into N independent
+ * synthetic parts, one per loop — purely to get many real, geometrically
+ * complex, curved/irregular shapes for stress-testing the nesting engine's
+ * performance and collision robustness at scale (Suites 2 and 7 below).
+ * This deliberately bypasses the parser's own hole/part classification for
+ * this file — the import pipeline correctly resolves it to one part with 84
+ * real holes via the even-odd containment rule (see
+ * `tests/nestedArtworkContainment.test.ts`), which is the behavior a user
+ * actually sees. This helper exists only so the nesting-engine stress tests
+ * can keep exercising ~85 real complex shapes without that depending on, or
+ * asserting anything about, this file's correct part/hole classification.
+ */
+function explodeIntoIndividualLoopParts(part: Part): Part[] {
+  const loops = [part.outline, ...(part.holes ?? [])];
+  return loops.map((outline, i) => ({
+    id: `${part.id}-loop-${i}`,
+    sourceFileName: part.sourceFileName,
+    outline,
+    bbox: boundingBox(outline),
+    quantity: 1,
+    rotationAllowed: 'free' as const,
+  }));
+}
+
 async function runEndToEndTests() {
   console.log('\n===============================================================');
   console.log(' RapidTool-Nest: Real DXF End-to-End Pipeline & CAM Test Suite ');
@@ -295,23 +320,37 @@ async function runEndToEndTests() {
   assert(remnantDxf.includes('REMNANT_INFO') && remnantDxf.includes('SHEET_BOUNDARY'), 'Remnant DXF contains REMNANT_INFO and SHEET_BOUNDARY layers');
 
   // ---------------------------------------------------------------------------
-  // SUITE 2: High-Density Complex Irregular Shapes (Bauhaus Mosaic - 85 Parts)
+  // SUITE 2: High-Density Complex Irregular Shapes (Bauhaus Mosaic - 85 Loops)
   // ---------------------------------------------------------------------------
-  console.log('\n--- SUITE 2: High-Density Irregular Shapes (85 Mosaic Parts, Inches to MM) ---');
+  console.log('\n--- SUITE 2: High-Density Irregular Shapes (85 Mosaic Loops, Inches to MM) ---');
 
   const mosaicDxfStr = fs.readFileSync(path.join(FIXTURES_DIR, 'Abstract Geometric Mosaic Bauhaus Pattern--Geometric-Bauhaus-Abstract-Pattern-Vector.dxf'), 'utf-8');
   const parsedMosaic = parseDXF(mosaicDxfStr);
 
-  assert(parsedMosaic.parts.length === 85, `All 85 irregular parts parsed from Bauhaus mosaic DXF (got ${parsedMosaic.parts.length})`);
+  // The file is one composite artwork panel: a single outer boundary
+  // containing 84 densely nested decorative loops with no outer/interior
+  // layer signal to disambiguate them. The even-odd containment-depth rule
+  // (the same one every real nesting/CAM tool uses — Clipper's PolyTree,
+  // SVGnest/Deepnest's nesting tree) resolves that unconditionally to one
+  // part with 84 real holes, not 85 independent parts — see
+  // `tests/nestedArtworkContainment.test.ts` for the dedicated regression
+  // coverage of that rule itself.
+  assert(parsedMosaic.parts.length === 1, `Bauhaus mosaic DXF resolves to one composite part (got ${parsedMosaic.parts.length})`);
+  assert((parsedMosaic.parts[0].holes ?? []).length === 84, `Composite part carries all 84 nested loops as real holes (got ${(parsedMosaic.parts[0].holes ?? []).length})`);
+
+  // The rest of this suite stress-tests nestBLF's performance and collision
+  // robustness against many real, geometrically complex curved shapes —
+  // independent of this file's correct part/hole identity above — using
+  // each of the 85 individual loops as its own synthetic standalone part.
+  const mosaicLoopParts = explodeIntoIndividualLoopParts(parsedMosaic.parts[0]);
+  assert(mosaicLoopParts.length === 85, `85 individual loops extracted for the nesting-engine stress test (got ${mosaicLoopParts.length})`);
 
   // Clear & repopulate caches for Suite 2
   geometryCache.clear();
   holesCache.clear();
   bendLinesCache.clear();
 
-  for (const p of parsedMosaic.parts) {
-    p.quantity = 1;
-    p.rotationAllowed = 'free';
+  for (const p of mosaicLoopParts) {
     populatePartCaches(p);
     const box = boundingBox(p.outline);
     assert(box.width > 0 && box.height > 0, `Part ${p.id} has positive non-zero dimensions (${box.width.toFixed(1)} x ${box.height.toFixed(1)} mm)`);
@@ -319,7 +358,7 @@ async function runEndToEndTests() {
 
   // Unit Scaling Validation: Assert parts were converted from inches to mm
   // In the raw file extents were ~3.8 x 7.46 inches; parts should be 10-180mm, NOT 0.4-7mm
-  const largestMosaicPart = parsedMosaic.parts.reduce((max, p) => {
+  const largestMosaicPart = mosaicLoopParts.reduce((max, p) => {
     const b = boundingBox(p.outline);
     return Math.max(max, Math.max(b.width, b.height));
   }, 0);
@@ -334,24 +373,24 @@ async function runEndToEndTests() {
   };
 
   const t1 = performance.now();
-  const mosaicResult = nestBLF(parsedMosaic.parts, mosaicSheetConfig);
+  const mosaicResult = nestBLF(mosaicLoopParts, mosaicSheetConfig);
   const mosaicDurationMs = performance.now() - t1;
 
-  console.log(`  [Performance] Nesting 85 irregular mosaic parts completed in ${mosaicDurationMs.toFixed(1)} ms`);
-  assert(mosaicDurationMs < 1000, `Performance budget: 85 irregular parts with curves/splines nested in < 1s (got ${mosaicDurationMs.toFixed(1)} ms)`);
-  assert(mosaicResult.placed === 85, `100% placement rate: all 85 irregular parts placed on sheet (placed: ${mosaicResult.placed}/85)`);
-  assert(mosaicResult.sheets.length === 1, 'All 85 parts packed efficiently onto a single sheet');
+  console.log(`  [Performance] Nesting 85 irregular mosaic loops completed in ${mosaicDurationMs.toFixed(1)} ms`);
+  assert(mosaicDurationMs < 1000, `Performance budget: 85 irregular shapes with curves/splines nested in < 1s (got ${mosaicDurationMs.toFixed(1)} ms)`);
+  assert(mosaicResult.placed === 85, `100% placement rate: all 85 irregular shapes placed on sheet (placed: ${mosaicResult.placed}/85)`);
+  assert(mosaicResult.sheets.length === 1, 'All 85 shapes packed efficiently onto a single sheet');
 
   // Verify multi-shelf row distribution
   const yCoords = mosaicResult.sheets[0].placements.map(pl => pl.y);
   const minY = Math.min(...yCoords);
   const maxY = Math.max(...yCoords);
-  assert(maxY - minY > 50, `Shelf packing successfully stacked parts across height (Y spread: ${(maxY - minY).toFixed(1)} mm), avoiding single-row collapse`);
+  assert(maxY - minY > 50, `Shelf packing successfully stacked shapes across height (Y spread: ${(maxY - minY).toFixed(1)} mm), avoiding single-row collapse`);
 
-  // Verify Zero Collisions across 85 parts (3,570 pairwise checks)
-  console.log('  [Geometry Check] Checking 3,570 pairwise polygon collisions on 85 placed mosaic parts...');
+  // Verify Zero Collisions across 85 shapes (3,570 pairwise checks)
+  console.log('  [Geometry Check] Checking 3,570 pairwise polygon collisions on 85 placed mosaic loops...');
   const placedMosaicOutlines = mosaicResult.sheets[0].placements.map(pl => {
-    const part = parsedMosaic.parts.find(p => p.id === pl.partId)!;
+    const part = mosaicLoopParts.find(p => p.id === pl.partId)!;
     return reconstructPlacedOutline(part, pl);
   });
 
@@ -363,12 +402,12 @@ async function runEndToEndTests() {
       }
     }
   }
-  assert(mosaicCollisionCount === 0, 'Zero polygon collisions across all 3,570 pairwise checks on 85 irregular parts');
+  assert(mosaicCollisionCount === 0, 'Zero polygon collisions across all 3,570 pairwise checks on 85 irregular shapes');
 
-  // Round-trip DXF export check on 85 parts
-  const mosaicDxfExport = writeDXF(mosaicResult, parsedMosaic.parts, 0);
+  // Round-trip DXF export check on 85 shapes
+  const mosaicDxfExport = writeDXF(mosaicResult, mosaicLoopParts, 0);
   const reParsedMosaic = parseDXF(mosaicDxfExport);
-  assert(reParsedMosaic.parts.length === 85, `Round-trip CAM verification: exported 85-part DXF cleanly re-parsed to exactly 85 parts (got ${reParsedMosaic.parts.length})`);
+  assert(reParsedMosaic.parts.length === 85, `Round-trip CAM verification: exported 85-shape DXF cleanly re-parsed to exactly 85 parts (got ${reParsedMosaic.parts.length})`);
 
   // ---------------------------------------------------------------------------
   // SUITE 3: Common-Line Cutting (Shared Edges) Detection
@@ -604,18 +643,21 @@ async function runEndToEndTests() {
   // sub-nesting ever occurring. Made much worse by bend clearance (20mm
   // instead of 3mm) specifically, since Top_Plate has real bend lines and
   // `effectiveSpacing` widens the hole-boundary requirement accordingly. This
-  // uses the real Top_Plate (a genuine 440x340mm central cutout) and the real
-  // 85-part Bauhaus mosaic, on a sheet sized so only Top_Plate fits normally —
-  // every Bauhaus instance that places at all can only do so via sub-nesting.
+  // uses the real Top_Plate (a genuine 440x340mm central cutout) and 85 real,
+  // geometrically complex loops exploded out of the Bauhaus mosaic (see
+  // `explodeIntoIndividualLoopParts` — this suite needs many small shapes to
+  // stress sub-nesting, independent of the file's correct single-part
+  // identity, which Suite 2 already covers), on a sheet sized so only
+  // Top_Plate fits normally — every Bauhaus shape that places at all can only
+  // do so via sub-nesting.
   console.log('\n--- SUITE 7: Hole Sub-Nesting Against Real DXF Geometry + Bend Clearance ---');
 
   const realSubNestTopPlate = parseDXF(topPlateDxfStr).parts[0];
   realSubNestTopPlate.quantity = 1;
   realSubNestTopPlate.rotationAllowed = 'free';
-  const realSubNestBauhausParts = parseDXF(mosaicDxfStr).parts;
+  const realSubNestBauhausParts = explodeIntoIndividualLoopParts(parseDXF(mosaicDxfStr).parts[0]);
   for (const p of realSubNestBauhausParts) {
     p.quantity = 3;
-    p.rotationAllowed = 'free';
   }
   const realSubNestSheet: SheetConfig = { width: 590, height: 495, spacing: 3, borderGap: 5, sheetCount: 1 };
   const realSubNestAllParts = [realSubNestTopPlate, ...realSubNestBauhausParts];

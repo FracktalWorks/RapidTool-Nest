@@ -56,8 +56,6 @@ export function ImportStepContent() {
   const overrides = useLayerOverridesStore((s) => s.overrides);
   const setDetectedLayers = useLayerOverridesStore((s) => s.setDetectedLayers);
   const resetOverrides = useLayerOverridesStore((s) => s.resetOverrides);
-  const collapseAmbiguousArtwork = useLayerOverridesStore((s) => s.collapseAmbiguousArtwork);
-  const setCollapseAmbiguousArtwork = useLayerOverridesStore((s) => s.setCollapseAmbiguousArtwork);
 
   // Not local useState — AppHeader's Reset/New-file actions need to clear
   // this from outside this component tree (see useImportMessagesStore's own
@@ -94,7 +92,7 @@ export function ImportStepContent() {
           dxfFileCache.set(file.name, contents);
           dxfLayerInfoCache.set(file.name, inspectDXFLayers(contents));
 
-          const { parts: extractedParts, warnings: fileWarnings } = parseDXF(contents, file.name, overrides, collapseAmbiguousArtwork);
+          const { parts: extractedParts, warnings: fileWarnings } = parseDXF(contents, file.name, overrides);
           const { errors: fileErrors, warnings: classifiedWarnings } = ingestParsedParts(file.name, extractedParts, fileWarnings, addPart);
           newErrors.push(...fileErrors);
           newWarnings.push(...classifiedWarnings);
@@ -109,7 +107,7 @@ export function ImportStepContent() {
       setIsImporting(false);
       if (inputRef.current) inputRef.current.value = '';
     },
-    [addPart, overrides, collapseAmbiguousArtwork, setDetectedLayers],
+    [addPart, overrides, setDetectedLayers],
   );
 
   const reparseAllFiles = useCallback(() => {
@@ -126,20 +124,19 @@ export function ImportStepContent() {
 
     resetStore();
 
-    // Live store read, not the closure-captured `overrides`/
-    // `collapseAmbiguousArtwork` hook values above: `LayerMappingCard` calls
-    // this via a `setTimeout(() => onReparse(), 0)` indirection (to let its
-    // own state-setting call land first), which means the `onReparse`
-    // reference it invokes was captured at ITS last render — i.e. from
-    // *before* the very store update that triggered this call. Reading the
-    // store directly here is what actually guarantees this reparse sees the
-    // change that triggered it, independent of how many renders have or
-    // haven't happened yet.
-    const { overrides: currentOverrides, collapseAmbiguousArtwork: currentCollapseArtwork } = useLayerOverridesStore.getState();
+    // Live store read, not the closure-captured `overrides` hook value
+    // above: `LayerMappingCard` calls this via a `setTimeout(() =>
+    // onReparse(), 0)` indirection (to let its own state-setting call land
+    // first), which means the `onReparse` reference it invokes was captured
+    // at ITS last render — i.e. from *before* the very store update that
+    // triggered this call. Reading the store directly here is what actually
+    // guarantees this reparse sees the change that triggered it, independent
+    // of how many renders have or haven't happened yet.
+    const { overrides: currentOverrides } = useLayerOverridesStore.getState();
 
     for (const [fileName, contents] of dxfFileCache.entries()) {
       try {
-        const { parts: extractedParts, warnings: fileWarnings } = parseDXF(contents, fileName, currentOverrides, currentCollapseArtwork);
+        const { parts: extractedParts, warnings: fileWarnings } = parseDXF(contents, fileName, currentOverrides);
         const savedConfig = currentSettings.get(fileName);
         const { errors: fileErrors, warnings: classifiedWarnings } = ingestParsedParts(
           fileName,
@@ -202,12 +199,7 @@ export function ImportStepContent() {
       try {
         dxfFileCache.set(file.name, file.content);
         dxfLayerInfoCache.set(file.name, inspectDXFLayers(file.content));
-        // resetOverrides() above always clears collapseAmbiguousArtwork to
-        // false (a Quick-Load is always a clean workspace) — pass false
-        // directly rather than the pre-reset `collapseAmbiguousArtwork`
-        // closure value, which a React state update wouldn't have flushed
-        // synchronously within this same call.
-        const { parts: extractedParts, warnings: fileWarnings } = parseDXF(file.content, file.name, overrides, false);
+        const { parts: extractedParts, warnings: fileWarnings } = parseDXF(file.content, file.name, overrides);
         const { errors: fileErrors, warnings: classifiedWarnings } = ingestParsedParts(file.name, extractedParts, fileWarnings, addPart);
         newErrors.push(...fileErrors);
         newWarnings.push(...classifiedWarnings);
@@ -281,49 +273,11 @@ export function ImportStepContent() {
 
       {warnings.length > 0 && (
         <ul className="space-y-1.5 rounded-md border border-amber-500/30 bg-amber-500/5 p-2">
-          {warnings.map((message) => {
-            // Matches formatHoleBailoutWarning's own text (parser.ts) — the fix action lives on
-            // the warning itself, not a separate settings card, so it's where the user is already looking.
-            const isHoleBailoutWarning = !collapseAmbiguousArtwork && message.includes('hole safety threshold');
-            return (
-              <li key={message} className="text-xs text-amber-700 dark:text-amber-400 space-y-1">
-                <p>{message}</p>
-                {isHoleBailoutWarning && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={isImporting}
-                    onClick={() => {
-                      setCollapseAmbiguousArtwork(true);
-                      setTimeout(() => reparseAllFiles(), 0);
-                    }}
-                    className="h-6 px-2 text-[11px] border-amber-500/40 text-amber-800 dark:text-amber-300 hover:bg-amber-500/10"
-                  >
-                    This is decorative artwork, not holes — treat as one part
-                  </Button>
-                )}
-              </li>
-            );
-          })}
-          {collapseAmbiguousArtwork && (
-            <li className="text-xs text-amber-700 dark:text-amber-400 space-y-1 pt-1 border-t border-amber-500/20">
-              <p>Ambiguous decorative/artwork panels are being collapsed into one part each.</p>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={isImporting}
-                onClick={() => {
-                  setCollapseAmbiguousArtwork(false);
-                  setTimeout(() => reparseAllFiles(), 0);
-                }}
-                className="h-6 px-2 text-[11px] border-amber-500/40 text-amber-800 dark:text-amber-300 hover:bg-amber-500/10"
-              >
-                Undo — show these as separate parts again
-              </Button>
+          {warnings.map((message) => (
+            <li key={message} className="text-xs text-amber-700 dark:text-amber-400">
+              {message}
             </li>
-          )}
+          ))}
         </ul>
       )}
 
