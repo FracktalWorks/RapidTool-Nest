@@ -57,6 +57,7 @@ export function ImportStepContent() {
   const setDetectedLayers = useLayerOverridesStore((s) => s.setDetectedLayers);
   const resetOverrides = useLayerOverridesStore((s) => s.resetOverrides);
   const collapseAmbiguousArtwork = useLayerOverridesStore((s) => s.collapseAmbiguousArtwork);
+  const setCollapseAmbiguousArtwork = useLayerOverridesStore((s) => s.setCollapseAmbiguousArtwork);
 
   // Not local useState — AppHeader's Reset/New-file actions need to clear
   // this from outside this component tree (see useImportMessagesStore's own
@@ -279,12 +280,50 @@ export function ImportStepContent() {
       )}
 
       {warnings.length > 0 && (
-        <ul className="space-y-1 rounded-md border border-amber-500/30 bg-amber-500/5 p-2">
-          {warnings.map((message) => (
-            <li key={message} className="text-xs text-amber-700 dark:text-amber-400">
-              {message}
+        <ul className="space-y-1.5 rounded-md border border-amber-500/30 bg-amber-500/5 p-2">
+          {warnings.map((message) => {
+            // Matches formatHoleBailoutWarning's own text (parser.ts) — the fix action lives on
+            // the warning itself, not a separate settings card, so it's where the user is already looking.
+            const isHoleBailoutWarning = !collapseAmbiguousArtwork && message.includes('hole safety threshold');
+            return (
+              <li key={message} className="text-xs text-amber-700 dark:text-amber-400 space-y-1">
+                <p>{message}</p>
+                {isHoleBailoutWarning && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={isImporting}
+                    onClick={() => {
+                      setCollapseAmbiguousArtwork(true);
+                      setTimeout(() => reparseAllFiles(), 0);
+                    }}
+                    className="h-6 px-2 text-[11px] border-amber-500/40 text-amber-800 dark:text-amber-300 hover:bg-amber-500/10"
+                  >
+                    This is decorative artwork, not holes — treat as one part
+                  </Button>
+                )}
+              </li>
+            );
+          })}
+          {collapseAmbiguousArtwork && (
+            <li className="text-xs text-amber-700 dark:text-amber-400 space-y-1 pt-1 border-t border-amber-500/20">
+              <p>Ambiguous decorative/artwork panels are being collapsed into one part each.</p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={isImporting}
+                onClick={() => {
+                  setCollapseAmbiguousArtwork(false);
+                  setTimeout(() => reparseAllFiles(), 0);
+                }}
+                className="h-6 px-2 text-[11px] border-amber-500/40 text-amber-800 dark:text-amber-300 hover:bg-amber-500/10"
+              >
+                Undo — show these as separate parts again
+              </Button>
             </li>
-          ))}
+          )}
         </ul>
       )}
 
