@@ -112,8 +112,8 @@ export function ExportStepContent() {
             <p className="text-[10px] text-muted-foreground leading-tight">
               Adds gaps along part boundary to prevent parts tipping into the machine scrap tray.
             </p>
-            <p className="text-[10px] text-amber-600 dark:text-amber-400 leading-tight">
-              Ready-to-cut only — the gaps are intentional, so this file can&apos;t be re-imported as editable parts. Export without tabs if you need a round-trippable copy.
+            <p className="text-[10px] text-muted-foreground leading-tight">
+              The tab gaps are intentional and only affect the ready-to-cut layers — re-importing this file still recovers the original, untabbed parts cleanly.
             </p>
           </div>
         ) : (

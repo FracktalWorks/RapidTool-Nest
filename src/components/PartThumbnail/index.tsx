@@ -10,6 +10,7 @@
  * whose bbox doesn't start at the origin (Viewport2D's sheet always does;
  * an arbitrary DXF part's own coordinates usually don't).
  */
+import { memo } from 'react';
 import type { Point, Polygon } from '@rapidtool/nest-core';
 import { boundingBox, boundingBoxMin } from '@rapidtool/nest-core';
 import { ringToPathD } from '@/utils/svgPath';
@@ -24,7 +25,16 @@ export interface PartThumbnailProps {
   className?: string;
 }
 
-export function PartThumbnail({ outline, holes, bendLines, size = 32, className }: PartThumbnailProps) {
+/**
+ * Memoized: the part list this renders in re-renders on every store commit
+ * (quantity edits, importing more files, etc.), but `outline`/`holes`/
+ * `bendLines` are stable references from `geometryCache`/`holesCache`/
+ * `bendLinesCache` (Invariant 2, root CLAUDE.md) for any part that itself
+ * hasn't changed — skipping this component's SVG-path rebuild for those is
+ * what actually matters once a list holds dozens of parts, not just doing
+ * less work per unchanged item while still re-rendering every one of them.
+ */
+export const PartThumbnail = memo(function PartThumbnail({ outline, holes, bendLines, size = 32, className }: PartThumbnailProps) {
   if (outline.length === 0) return null;
 
   const { x: minX, y: minY } = boundingBoxMin(outline);
@@ -69,4 +79,4 @@ export function PartThumbnail({ outline, holes, bendLines, size = 32, className 
       </g>
     </svg>
   );
-}
+});

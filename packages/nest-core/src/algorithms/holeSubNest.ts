@@ -11,13 +11,21 @@
  * their holes) vertically, so sub-nesting against pre-compaction positions
  * would target stale hole locations.
  *
- * Scope (v1): only tries instances the main shelf/column pass couldn't
- * place anywhere at all — never uproots an already-placed instance to
- * reconsider putting it in a hole instead (a harder global-optimization
- * problem, not needed to deliver real value here). One level of nesting
- * only: a sub-nested instance's own holes, if it has any, are never
- * themselves further sub-nesting targets — only the holes of instances the
- * *main* pass placed are ever hosts.
+ * Scope (v1): this function itself never decides *which* instances to try —
+ * it just places whatever candidate pool it's handed into whatever hole
+ * capacity its host placements expose, and never uproots anything on its
+ * own initiative. `nestBLF.ts`'s `runWithInstances` calls it twice with two
+ * different pools: once for genuinely `unplacedInstances` (the "rescue"
+ * pass), and once more for already-placed *regular* (hole-less) instances
+ * that fit outside a hole just fine but are relocated into one anyway for
+ * yield (the "backfill" pass) — so "does this ever move an already-placed
+ * part into a hole" is a `nestBLF.ts`-level question, not a limitation of
+ * this file; check there, not here, before assuming it's rescue-only. One
+ * level of nesting only: a sub-nested instance's own holes, if it has any,
+ * are never themselves further sub-nesting targets — only the holes of
+ * instances the main pass placed are ever hosts, and a part that itself has
+ * holes is therefore never an eligible backfill *candidate* either, however
+ * small it is.
  *
  * Correctness argument for why this pass only needs to check a sub-nested
  * candidate against *other instances already sub-nested into the same

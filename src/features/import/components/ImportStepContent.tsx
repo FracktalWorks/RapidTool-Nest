@@ -7,7 +7,7 @@ import { useCallback, useRef, useState } from 'react';
 import { Upload, X, Trash2, Sparkles, Box } from 'lucide-react';
 import { Button, Card } from '@rapidtool/cad-ui';
 import { parseDXF, inspectDXFLayers } from '@rapidtool/nest-core';
-import type { DxfLayerInfo, LayerRoleOverride } from '@rapidtool/nest-core';
+import type { DxfLayerInfo, LayerRoleOverride, Polygon } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
 import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
@@ -16,11 +16,14 @@ import { dxfFileCache, dxfLayerInfoCache, useLayerOverridesStore, useImportMessa
 import { PartThumbnail } from '@/components/PartThumbnail';
 import { LayerMappingCard } from './LayerMappingCard';
 import { SAMPLE_SHEET_METAL_FIXTURES, type SampleFixture } from '../sampleFixtures';
-import { ingestParsedParts } from '../utils/ingestParsedParts';
+import { ingestParsedParts, type PartEntry } from '../utils/ingestParsedParts';
 
 /** docs/PRD.md §10 — starting bar borrowed from nest2d, revisit once real usage data exists. */
 const MAX_FILES = 20;
 const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024;
+
+/** Stable empty-array fallback — a fresh `[]` literal on every render would defeat `PartThumbnail`'s `React.memo`. */
+const EMPTY_OUTLINE: Polygon = [];
 
 /** Merges each file's already-computed layer summary — cheap, no DXF re-parse (see `dxfLayerInfoCache`'s own comment for why that matters). */
 function extractUniqueLayers(perFileLayers: Map<string, DxfLayerInfo[]>): DxfLayerInfo[] {
@@ -49,7 +52,7 @@ function extractUniqueLayers(perFileLayers: Map<string, DxfLayerInfo[]>): DxfLay
 
 export function ImportStepContent() {
   const parts = useNestStore((s) => s.parts);
-  const addPart = useNestStore((s) => s.addPart);
+  const addParts = useNestStore((s) => s.addParts);
   const removePart = useNestStore((s) => s.removePart);
   const resetStore = useNestStore((s) => s.reset);
 
@@ -81,33 +84,43 @@ export function ImportStepContent() {
       setIsImporting(true);
       const newErrors: string[] = [];
       const newWarnings: string[] = [];
+      const allEntries: PartEntry[] = [];
 
       for (const file of files) {
         if (file.size > MAX_FILE_SIZE_BYTES) {
           newErrors.push(`${file.name}: exceeds 5MB limit`);
           continue;
         }
+        let contents: string | undefined;
         try {
-          const contents = await file.text();
+          contents = await file.text();
           dxfFileCache.set(file.name, contents);
-          dxfLayerInfoCache.set(file.name, inspectDXFLayers(contents));
 
-          const { parts: extractedParts, warnings: fileWarnings } = parseDXF(contents, file.name, overrides);
-          const { errors: fileErrors, warnings: classifiedWarnings } = ingestParsedParts(file.name, extractedParts, fileWarnings, addPart);
+          const { parts: extractedParts, warnings: fileWarnings, layers } = parseDXF(contents, file.name, overrides);
+          dxfLayerInfoCache.set(file.name, layers);
+
+          const { errors: fileErrors, warnings: classifiedWarnings, entries } = ingestParsedParts(file.name, extractedParts, fileWarnings);
           newErrors.push(...fileErrors);
           newWarnings.push(...classifiedWarnings);
+          allEntries.push(...entries);
         } catch (err) {
           newErrors.push(err instanceof Error ? err.message : String(err));
+          // parseDXF throws before returning `layers` (e.g. "no closed part
+          // outlines found") — fall back to a standalone layer scan so this
+          // file still shows up in the Layer Mapping card instead of
+          // vanishing from it entirely just because it had zero parts.
+          if (contents !== undefined) dxfLayerInfoCache.set(file.name, inspectDXFLayers(contents));
         }
       }
 
+      addParts(allEntries);
       setDetectedLayers(extractUniqueLayers(dxfLayerInfoCache));
       setErrors(newErrors);
       setWarnings(newWarnings);
       setIsImporting(false);
       if (inputRef.current) inputRef.current.value = '';
     },
-    [addPart, overrides, setDetectedLayers],
+    [addParts, overrides, setDetectedLayers],
   );
 
   const reparseAllFiles = useCallback(() => {
@@ -115,6 +128,7 @@ export function ImportStepContent() {
     setIsImporting(true);
     const newErrors: string[] = [];
     const newWarnings: string[] = [];
+    const allEntries: PartEntry[] = [];
 
     // Snapshot existing quantities/rotations by sourceFileName
     const currentSettings = new Map<string, { quantity: number; rotationAllowed: number[] | 'free' }>();
@@ -138,20 +152,21 @@ export function ImportStepContent() {
       try {
         const { parts: extractedParts, warnings: fileWarnings } = parseDXF(contents, fileName, currentOverrides);
         const savedConfig = currentSettings.get(fileName);
-        const { errors: fileErrors, warnings: classifiedWarnings } = ingestParsedParts(
+        const { errors: fileErrors, warnings: classifiedWarnings, entries } = ingestParsedParts(
           fileName,
           extractedParts,
           fileWarnings,
-          addPart,
           savedConfig ? () => savedConfig : undefined,
         );
         newErrors.push(...fileErrors);
         newWarnings.push(...classifiedWarnings);
+        allEntries.push(...entries);
       } catch (err) {
         newErrors.push(err instanceof Error ? err.message : String(err));
       }
     }
 
+    addParts(allEntries);
     // Layer detection itself doesn't depend on `overrides` (see
     // `dxfLayerInfoCache`'s own comment), so the cache built up across
     // earlier imports is still valid here — no need to re-run
@@ -160,7 +175,7 @@ export function ImportStepContent() {
     setErrors(newErrors);
     setWarnings(newWarnings);
     setIsImporting(false);
-  }, [parts, resetStore, addPart, setDetectedLayers]);
+  }, [parts, resetStore, addParts, setDetectedLayers]);
 
   const handleRemovePart = (id: string, fileName: string) => {
     removePart(id);
@@ -185,6 +200,7 @@ export function ImportStepContent() {
     setIsImporting(true);
     const newErrors: string[] = [];
     const newWarnings: string[] = [];
+    const allEntries: PartEntry[] = [];
 
     // A Quick-Load always starts from a clean workspace — otherwise anything
     // already uploaded or quick-loaded earlier this session lingers in
@@ -198,16 +214,18 @@ export function ImportStepContent() {
     for (const file of fixtures) {
       try {
         dxfFileCache.set(file.name, file.content);
-        dxfLayerInfoCache.set(file.name, inspectDXFLayers(file.content));
-        const { parts: extractedParts, warnings: fileWarnings } = parseDXF(file.content, file.name, overrides);
-        const { errors: fileErrors, warnings: classifiedWarnings } = ingestParsedParts(file.name, extractedParts, fileWarnings, addPart);
+        const { parts: extractedParts, warnings: fileWarnings, layers } = parseDXF(file.content, file.name, overrides);
+        dxfLayerInfoCache.set(file.name, layers);
+        const { errors: fileErrors, warnings: classifiedWarnings, entries } = ingestParsedParts(file.name, extractedParts, fileWarnings);
         newErrors.push(...fileErrors);
         newWarnings.push(...classifiedWarnings);
+        allEntries.push(...entries);
       } catch (err) {
         newErrors.push(err instanceof Error ? err.message : String(err));
       }
     }
 
+    addParts(allEntries);
     setDetectedLayers(extractUniqueLayers(dxfLayerInfoCache));
     setErrors(newErrors);
     setWarnings(newWarnings);
@@ -302,7 +320,7 @@ export function ImportStepContent() {
           {parts.map((part) => (
             <Card key={part.id} className="flex items-center gap-2 text-xs px-2 py-1.5">
               <PartThumbnail
-                outline={geometryCache.get(part.id) ?? []}
+                outline={geometryCache.get(part.id) ?? EMPTY_OUTLINE}
                 holes={holesCache.get(part.id)}
                 bendLines={bendLinesCache.get(part.id)}
                 size={28}

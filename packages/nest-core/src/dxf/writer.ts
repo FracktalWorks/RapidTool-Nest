@@ -48,6 +48,27 @@ export const COMMON_CUT_LAYER_NAME = 'COMMON_CUT';
 export const OUTER_LAYER_NAME = 'OUTER_PROFILES';
 export const INTERIOR_LAYER_NAME = 'INTERIOR_PROFILES';
 
+/**
+ * A lossless, untouched copy of every part's outline/holes, written
+ * alongside (never instead of) the ready-to-cut OUTER_PROFILES/
+ * INTERIOR_PROFILES geometry above, so `parser.ts` never has to reconstruct
+ * parts from a boundary tabs/common-line-cutting just finished deliberately
+ * damaging — see that file's header comment for the read side.
+ *
+ * Marked invisible three different standard ways at once — frozen (70 bit
+ * 1), do-not-plot (290=0), and the pre-290, pre-frozen "layer off" signal
+ * (negative color, § below) — because this relies on the same trust
+ * assumption the BEND layer already does (that the target CAM/laser
+ * software actually honors DXF layer state instead of blindly tracing every
+ * entity in the file): BEND is meant to be scored or ignored, never cut,
+ * and depends on exactly this. Confirm your CAM/laser software respects
+ * layer visibility before relying on tabs or common-line cutting.
+ */
+export const SOURCE_OUTER_LAYER_NAME = 'RTK_SOURCE_OUTER';
+export const SOURCE_INTERIOR_LAYER_NAME = 'RTK_SOURCE_INTERIOR';
+/** Single source of truth for "is this one of our own round-trip bookkeeping layers" — read side (`parser.ts`) and layer-list UI filtering both key off this instead of repeating the two names. */
+export const RESERVED_SOURCE_LAYER_NAMES: readonly string[] = [SOURCE_OUTER_LAYER_NAME, SOURCE_INTERIOR_LAYER_NAME];
+
 /** Defaults matching common shop practice for a small-to-medium light-gauge part; adjustable later, not yet exposed per-part. */
 export const DEFAULT_TAB_COUNT = 4;
 export const DEFAULT_TAB_WIDTH_MM = 3;
@@ -138,11 +159,17 @@ export function writeDXF(
   lines.push('0', 'LTYPE', '2', 'CONTINUOUS', '70', '0', '3', 'Solid line', '72', '65', '73', '0', '40', '0.0');
   lines.push('0', 'LTYPE', '2', 'DASHED', '70', '0', '3', 'Dashed line', '72', '65', '73', '2', '40', '0.75', '49', '0.5', '49', '-0.25');
   lines.push('0', 'ENDTAB');
-  lines.push('0', 'TABLE', '2', 'LAYER', '70', '4');
+  lines.push('0', 'TABLE', '2', 'LAYER', '70', '6');
   lines.push('0', 'LAYER', '2', OUTER_LAYER_NAME, '70', '0', '62', '7', '6', 'CONTINUOUS');
   lines.push('0', 'LAYER', '2', INTERIOR_LAYER_NAME, '70', '0', '62', '1', '6', 'CONTINUOUS');
   lines.push('0', 'LAYER', '2', BEND_LAYER_NAME, '70', '0', '62', '2', '6', 'DASHED');
   lines.push('0', 'LAYER', '2', COMMON_CUT_LAYER_NAME, '70', '0', '62', '4', '6', 'CONTINUOUS'); // Color 4 = Cyan
+  // Three independent "don't show or cut this" signals stacked on purpose —
+  // frozen ('70' bit 1), do-not-plot ('290'=0), and negative color (the
+  // original pre-'290' "layer off" convention, predating both) — so a reader
+  // only honoring the oldest of the three still gets it right.
+  lines.push('0', 'LAYER', '2', SOURCE_OUTER_LAYER_NAME, '70', '1', '62', '-8', '6', 'CONTINUOUS', '290', '0');
+  lines.push('0', 'LAYER', '2', SOURCE_INTERIOR_LAYER_NAME, '70', '1', '62', '-8', '6', 'CONTINUOUS', '290', '0');
   lines.push('0', 'ENDTAB');
   lines.push('0', 'ENDSEC');
 
@@ -196,10 +223,15 @@ export function writeDXF(
     } else {
       writeOutlineWithTabs(lines, outline, tabConfig, OUTER_LAYER_NAME);
     }
+    // Untouched copy of this placement's outline, regardless of tabs/common-cut above — see this
+    // module's SOURCE_OUTER_LAYER_NAME comment.
+    writeLwPolyline(lines, outline, true, SOURCE_OUTER_LAYER_NAME);
 
     // Holes ride along as their own closed LWPOLYLINE (never tabbed or common-cut) on INTERIOR_PROFILES layer
     for (const hole of part.holes ?? []) {
-      writeLwPolyline(lines, translate(rotateAbout(hole, placement.rotationDeg, pivot), placement.x, placement.y), true, INTERIOR_LAYER_NAME);
+      const placedHole = translate(rotateAbout(hole, placement.rotationDeg, pivot), placement.x, placement.y);
+      writeLwPolyline(lines, placedHole, true, INTERIOR_LAYER_NAME);
+      writeLwPolyline(lines, placedHole, true, SOURCE_INTERIOR_LAYER_NAME);
     }
     for (const bendLine of part.bendLines ?? []) {
       const [rotatedStart, rotatedEnd] = rotateAbout([bendLine.start, bendLine.end], placement.rotationDeg, pivot);

@@ -71,6 +71,21 @@
  * once parts are known, since bend lines are only meaningful in the context
  * of the part they fold.
  *
+ * Round-tripping our own export: `writer.ts` always writes an invisible
+ * copy of every part's untouched outline/holes on `RTK_SOURCE_OUTER`/
+ * `RTK_SOURCE_INTERIOR`, specifically so that reading a file this app just
+ * exported never depends on reconstructing geometry that export may have
+ * deliberately damaged (holding-tab gaps, common-line-cut segments moved
+ * off the boundary). When either reserved layer is present, the three
+ * *ready-to-cut* layers (`OUTER_PROFILES`/`INTERIOR_PROFILES`/
+ * `COMMON_CUT`) are ignored for part reconstruction — everything else
+ * (BEND, an unrecognized/custom layer, layer "0") is read exactly as it
+ * would be otherwise. Parts are read directly off the reserved layers — no
+ * containment heuristic, no open-contour chaining, nothing left for
+ * tabs/common-cut to break. A third-party DXF (no such layer) is completely
+ * unaffected and falls through to the reconstruction described below
+ * exactly as before.
+ *
  * Units: root CLAUDE.md's mm-everywhere convention means a DXF's raw
  * coordinates need converting if the file wasn't authored in mm. The `dxf`
  * package parses `$INSUNITS` (DXF group code 70 under that header var) but
@@ -87,7 +102,16 @@ import { Helper } from 'dxf';
 import type { DxfLayer } from 'dxf';
 import type { Part, Point, Polygon } from '../types';
 import { area, boundingBox, boundingBoxMin, pointInPolygon } from '../geometry/polygon';
-import { COMMON_CUT_LAYER_NAME } from './writer';
+import {
+  COMMON_CUT_LAYER_NAME,
+  OUTER_LAYER_NAME,
+  INTERIOR_LAYER_NAME,
+  SOURCE_OUTER_LAYER_NAME,
+  SOURCE_INTERIOR_LAYER_NAME,
+  RESERVED_SOURCE_LAYER_NAMES,
+} from './writer';
+
+const RESERVED_SOURCE_LAYER_NAMES_LOWER = new Set(RESERVED_SOURCE_LAYER_NAMES.map((n) => n.toLowerCase()));
 
 /** Endpoints within this distance (mm) are treated as the same point when chaining segments. */
 const JOIN_TOLERANCE_MM = 0.01;
@@ -140,6 +164,8 @@ const INTERIOR_LAYER_KEYWORDS = ['interior', 'inner', 'inside'];
 function classifyLayerRole(layer: DxfLayer | undefined): LayerRole {
   if (!layer) return 'unknown';
   const name = (layer.name ?? '').toLowerCase();
+  if (name === SOURCE_OUTER_LAYER_NAME.toLowerCase()) return 'outer';
+  if (name === SOURCE_INTERIOR_LAYER_NAME.toLowerCase()) return 'interior';
   if (OUTER_LAYER_KEYWORDS.some((kw) => name.includes(kw))) return 'outer';
   if (INTERIOR_LAYER_KEYWORDS.some((kw) => name.includes(kw))) return 'interior';
   return 'unknown';
@@ -159,36 +185,41 @@ const MIN_LOOP_AREA_MM2 = 1e-4;
  * shouldn't abort that merge for every other file, and the user already
  * gets a real, detailed error from `parseDXF` for the corrupt file itself.
  */
+/** Per-layer entity counts + detected role from an already-tessellated `polylines` array — shared by `inspectDXFLayers` and `parseDXF`'s `layers` field so neither needs its own extra `Helper.toPolylines()` pass. */
+function buildLayerInfo(polylines: { layer?: DxfLayer }[]): DxfLayerInfo[] {
+  const countMap = new Map<string, number>();
+  const layerMap = new Map<string, DxfLayer | undefined>();
+
+  for (const { layer } of polylines) {
+    const name = layer?.name || '0';
+    if (RESERVED_SOURCE_LAYER_NAMES_LOWER.has(name.toLowerCase())) continue; // internal round-trip bookkeeping, not user-mappable
+    countMap.set(name, (countMap.get(name) ?? 0) + 1);
+    if (!layerMap.has(name)) {
+      layerMap.set(name, layer);
+    }
+  }
+
+  const result: DxfLayerInfo[] = [];
+  for (const [name, count] of countMap.entries()) {
+    const layer = layerMap.get(name);
+    let detectedRole: LayerRoleOverride = 'auto';
+    if (isBendLineLayer(layer)) {
+      detectedRole = 'bend';
+    } else {
+      const role = classifyLayerRole(layer);
+      if (role === 'outer') detectedRole = 'outer';
+      else if (role === 'interior') detectedRole = 'interior';
+    }
+    result.push({ name, entityCount: count, detectedRole });
+  }
+
+  return result.sort((a, b) => b.entityCount - a.entityCount);
+}
+
 export function inspectDXFLayers(fileContents: string): DxfLayerInfo[] {
   try {
     const helper = new Helper(fileContents);
-    const polylines = helper.toPolylines().polylines;
-    const countMap = new Map<string, number>();
-    const layerMap = new Map<string, DxfLayer | undefined>();
-
-    for (const { layer } of polylines) {
-      const name = layer?.name || '0';
-      countMap.set(name, (countMap.get(name) ?? 0) + 1);
-      if (!layerMap.has(name)) {
-        layerMap.set(name, layer);
-      }
-    }
-
-    const result: DxfLayerInfo[] = [];
-    for (const [name, count] of countMap.entries()) {
-      const layer = layerMap.get(name);
-      let detectedRole: LayerRoleOverride = 'auto';
-      if (isBendLineLayer(layer)) {
-        detectedRole = 'bend';
-      } else {
-        const role = classifyLayerRole(layer);
-        if (role === 'outer') detectedRole = 'outer';
-        else if (role === 'interior') detectedRole = 'interior';
-      }
-      result.push({ name, entityCount: count, detectedRole });
-    }
-
-    return result.sort((a, b) => b.entityCount - a.entityCount);
+    return buildLayerInfo(helper.toPolylines().polylines);
   } catch {
     return [];
   }
@@ -523,6 +554,8 @@ export interface ParsedDXF {
   parts: Part[];
   /** Non-fatal — open contours (possibly real gaps, possibly intentional non-part geometry like a dimension line), degenerate-loop counts, and interior-tagged loops with no enclosing boundary. Empty when nothing was skipped. */
   warnings: string[];
+  /** Same shape `inspectDXFLayers` returns, from this call's own parse pass — read this instead of also calling `inspectDXFLayers` on the same contents, which would parse the file a second time for nothing. */
+  layers: DxfLayerInfo[];
 }
 
 function formatGapWarning(gap: OpenContourGap): string {
@@ -556,10 +589,22 @@ export function parseDXF(
   const openSegments: { points: Point[]; role: LayerRole; isCommonCut: boolean }[] = [];
   const rawBendLines: RawBendLine[] = [];
 
+  // This app's own lossless round-trip layers (see this file's header
+  // comment and writer.ts's SOURCE_OUTER_LAYER_NAME). When present, they're
+  // exclusive — every entity on the ready-to-cut layers is skipped below so
+  // tabs/common-line-cut damage on those layers can never produce a part,
+  // a duplicate, or a stray warning.
+  const hasSourceLayers = polylines.some(({ layer }) => RESERVED_SOURCE_LAYER_NAMES_LOWER.has((layer?.name ?? '').toLowerCase()));
+  const readyToCutLayerNames = new Set(
+    [OUTER_LAYER_NAME, INTERIOR_LAYER_NAME, COMMON_CUT_LAYER_NAME].map((n) => n.toLowerCase()),
+  );
+
   for (const { vertices, layer } of polylines) {
     if (vertices.length < 2) continue;
 
     const rawLayerName = layer?.name ?? '0';
+    if (hasSourceLayers && readyToCutLayerNames.has(rawLayerName.toLowerCase())) continue;
+
     const rawOverride = layerOverrides
       ? (layerOverrides[rawLayerName.toLowerCase()] ?? layerOverrides[rawLayerName])
       : undefined;
@@ -634,5 +679,5 @@ export function parseDXF(
     ...holeGroupingWarnings,
   ];
 
-  return { parts, warnings };
+  return { parts, warnings, layers: buildLayerInfo(polylines) };
 }
