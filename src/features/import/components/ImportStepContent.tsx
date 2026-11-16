@@ -4,16 +4,16 @@
  * Phase B.4: Supports DXF layer inspection, per-layer role overrides, and live re-parse.
  */
 import { useCallback, useRef, useState } from 'react';
-import { Upload, X, Trash2, Sparkles, Box } from 'lucide-react';
-import { Button, Card } from '@rapidtool/cad-ui';
+import { Upload, Trash2, Sparkles, Box } from 'lucide-react';
+import { Button } from '@rapidtool/cad-ui';
 import { parseDXF, inspectDXFLayers } from '@rapidtool/nest-core';
-import type { DxfLayerInfo, LayerRoleOverride, Polygon } from '@rapidtool/nest-core';
+import type { DxfLayerInfo, LayerRoleOverride } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
 import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
 import { bendLinesCache } from '@/stores/bendLinesCache';
 import { dxfFileCache, dxfLayerInfoCache, useLayerOverridesStore, useImportMessagesStore } from '@/stores/dxfFileCache';
-import { PartThumbnail } from '@/components/PartThumbnail';
+import { ImportedPartRow } from './ImportedPartRow';
 import { LayerMappingCard } from './LayerMappingCard';
 import { SAMPLE_SHEET_METAL_FIXTURES, type SampleFixture } from '../sampleFixtures';
 import { ingestParsedParts, type PartEntry } from '../utils/ingestParsedParts';
@@ -21,9 +21,6 @@ import { ingestParsedParts, type PartEntry } from '../utils/ingestParsedParts';
 /** docs/PRD.md §10 — starting bar borrowed from nest2d, revisit once real usage data exists. */
 const MAX_FILES = 20;
 const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024;
-
-/** Stable empty-array fallback — a fresh `[]` literal on every render would defeat `PartThumbnail`'s `React.memo`. */
-const EMPTY_OUTLINE: Polygon = [];
 
 /** Merges each file's already-computed layer summary — cheap, no DXF re-parse (see `dxfLayerInfoCache`'s own comment for why that matters). */
 function extractUniqueLayers(perFileLayers: Map<string, DxfLayerInfo[]>): DxfLayerInfo[] {
@@ -177,15 +174,18 @@ export function ImportStepContent() {
     setIsImporting(false);
   }, [parts, resetStore, addParts, setDetectedLayers]);
 
-  const handleRemovePart = (id: string, fileName: string) => {
+  // Reads `useNestStore.getState().parts` imperatively, not the reactive
+  // `parts` selector — keeps this callback referentially stable (no `parts`
+  // dependency) across imports, which `ImportedPartRow`'s `React.memo` relies on.
+  const handleRemovePart = useCallback((id: string, fileName: string) => {
     removePart(id);
-    const remainingPartsForFile = parts.filter((p) => p.id !== id && p.sourceFileName === fileName);
+    const remainingPartsForFile = useNestStore.getState().parts.filter((p) => p.id !== id && p.sourceFileName === fileName);
     if (remainingPartsForFile.length === 0) {
       dxfFileCache.delete(fileName);
       dxfLayerInfoCache.delete(fileName);
       setDetectedLayers(extractUniqueLayers(dxfLayerInfoCache));
     }
-  };
+  }, [removePart, setDetectedLayers]);
 
   const handleClearAll = () => {
     resetStore();
@@ -318,31 +318,14 @@ export function ImportStepContent() {
       {parts.length > 0 && (
         <div className="space-y-1.5 max-h-64 overflow-y-auto pr-0.5">
           {parts.map((part) => (
-            <Card key={part.id} className="flex items-center gap-2 text-xs px-2 py-1.5">
-              <PartThumbnail
-                outline={geometryCache.get(part.id) ?? EMPTY_OUTLINE}
-                holes={holesCache.get(part.id)}
-                bendLines={bendLinesCache.get(part.id)}
-                size={28}
-                className="shrink-0"
-              />
-              <span className="truncate flex-1 font-mono text-[11px]" title={part.sourceFileName}>
-                {part.sourceFileName}
-              </span>
-              <span className="text-muted-foreground shrink-0 tabular-nums text-[10px]">
-                {part.bbox.width.toFixed(1)} × {part.bbox.height.toFixed(1)} mm
-              </span>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                aria-label={`Remove ${part.sourceFileName}`}
-                className="shrink-0 h-6 w-6 text-muted-foreground hover:text-destructive"
-                onClick={() => handleRemovePart(part.id, part.sourceFileName)}
-              >
-                <X className="w-3.5 h-3.5" />
-              </Button>
-            </Card>
+            <ImportedPartRow
+              key={part.id}
+              part={part}
+              outline={geometryCache.get(part.id)}
+              holes={holesCache.get(part.id)}
+              bendLines={bendLinesCache.get(part.id)}
+              onRemove={handleRemovePart}
+            />
           ))}
         </div>
       )}
