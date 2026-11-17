@@ -157,7 +157,7 @@
  */
 import type { NestResult, NestSheet, Part, Placement, Point, Polygon, SheetConfig } from '../types';
 import { area, boundingBox, boundingBoxMin, convexHull, FLOAT_EPSILON_MM, perimeterLength, polygonsCollide, rotate, translate } from '../geometry/polygon';
-import { subNestIntoHoles, type SubNestResult } from './holeSubNest';
+import { subNestIntoHoles, packInstancesIntoHost, type SubNestResult, type HostCandidate } from './holeSubNest';
 
 /**
  * `rotationAllowed: 'free'` means any angle, so collapsing it to the same 4
@@ -361,6 +361,54 @@ function instancesFromPlacements(placements: Placement[], parts: Part[]): Instan
 }
 
 /**
+ * Leftover floor space on each shelf whose occupant(s) didn't use their
+ * column's full width — the *internal* gap `calculateSheetRemnant` can't see
+ * (it only derives the single outer top/right remnant from the bbox of
+ * every placement combined). Returned largest-first, same ordering
+ * philosophy as `subNestIntoHoles`'s hole-candidate sort.
+ *
+ * `hostHasBendLines` only looks at the shelf's own rightmost occupant, not
+ * neighbors on the shelf above/below — a known precision gap (costs a little
+ * yield on a near-miss candidate that the caller's real collision check then
+ * correctly rejects) rather than a safety one, same category as
+ * `subNestIntoHoles`'s own documented unrotated-bbox pre-filter limitation.
+ */
+function deriveShelfSlivers(state: SheetState): HostCandidate[] {
+  const slivers: HostCandidate[] = [];
+  for (const column of state.columns) {
+    for (const shelf of column.shelves) {
+      if (shelf.items.length === 0) continue;
+      // The item actually bordering the sliver, not "any item on this
+      // shelf" — items further left never touch it.
+      let rightmost = shelf.items[0];
+      for (const item of shelf.items) {
+        if (item.rect.x + item.rect.width > rightmost.rect.x + rightmost.rect.width) rightmost = item;
+      }
+      const rightEdge = rightmost.rect.x + rightmost.rect.width;
+      const sliverWidth = column.xStart + column.width - rightEdge;
+      if (sliverWidth < MIN_SLIVER_DIM_MM || shelf.height < MIN_SLIVER_DIM_MM) continue;
+
+      const x = rightEdge;
+      const y = shelf.yStart;
+      slivers.push({
+        polygon: [
+          { x, y },
+          { x: x + sliverWidth, y },
+          { x: x + sliverWidth, y: y + shelf.height },
+          { x, y: y + shelf.height },
+        ],
+        bboxWidth: sliverWidth,
+        bboxHeight: shelf.height,
+        bboxMin: { x, y },
+        hostHasBendLines: rightmost.hasBendLines,
+      });
+    }
+  }
+  slivers.sort((a, b) => b.bboxWidth * b.bboxHeight - a.bboxWidth * a.bboxHeight);
+  return slivers;
+}
+
+/**
  * Splices each hole-sub-nest result into `state.placed`/`state.placements`
  * immediately before its host — the cut-order guarantee writer.ts/
  * svgWriter.ts rely on (see holeSubNest.ts's header). Shared by the rescue
@@ -460,6 +508,9 @@ const SHELF_WINDOW = 25;
  * is well under 50mm for any real sheet-metal bracket or bar stock.
  */
 const MIN_COLUMN_SPLIT_WIDTH_MM = 50;
+
+/** Floor for a shelf-floor sliver to be worth offering to `packInstancesIntoHost` — smaller than `MIN_COLUMN_SPLIT_WIDTH_MM` since a sliver only ever has to host something the main pass already passed over, not a full bracket. */
+const MIN_SLIVER_DIM_MM = 10;
 
 /**
  * True if placing a `width`x`height`-bboxed instance at `dx,dy` (already
@@ -926,6 +977,42 @@ function runWithInstances(instances: Instance[], parts: Part[], usableSheet: She
     spliceSubNestResultsBeforeHosts(state, subNestResults);
   }
 
+  // Sliver rescue: try whatever's STILL unplaced after hole-rescue against
+  // shelf-floor slivers (see `deriveShelfSlivers`), same shared pool. A
+  // sliver isn't inside another part's material the way a hole is, so a
+  // placed instance here is a plain new placement — no cut-order splice.
+  //
+  // Unlike a hole (provably empty by construction — holeSubNest.ts's own
+  // correctness argument), a sliver's bookkeeping predates
+  // `compactSheetPlacementsDownward` above: a different shelf's item, with
+  // no x-overlap against this sliver's own bordering item, can compact down
+  // into it without that collision ever being checked elsewhere. So every
+  // candidate gets an explicit real-geometry check against `state.placed`
+  // before it's trusted, same as the main loop's `candidateCollides` does.
+  for (const state of sheetsState) {
+    if (unplacedInstances.length === 0) break;
+    for (const sliver of deriveShelfSlivers(state)) {
+      if (unplacedInstances.length === 0) break;
+      const packed = packInstancesIntoHost(sliver, unplacedInstances, usableSheet);
+      for (const p of packed) {
+        const reallyClear = !state.placed.some((other) => {
+          const spacing = effectiveSpacing(p.placed.hasBendLines, other.hasBendLines, usableSheet.spacing, usableSheet.bendClearance);
+          return polygonsCollide(p.placed.outline, other.outline, spacing);
+        });
+        if (!reallyClear) {
+          // Stale sliver bookkeeping — put the instance back in the shared
+          // pool (re-sorted, not just appended, since later slivers still
+          // rely on largest-first order) instead of silently dropping it.
+          unplacedInstances.push(p.instance);
+          unplacedInstances.sort((a, b) => b.areaValue - a.areaValue);
+          continue;
+        }
+        state.placed.push(p.placed);
+        state.placements.push({ partId: p.partId, x: p.x, y: p.y, rotationDeg: p.rotationDeg });
+      }
+    }
+  }
+
   // Hole backfill: unlike the rescue pass above (which only ever considers
   // instances the main pass couldn't place anywhere), this proactively
   // relocates already-placed *regular* instances into hole capacity the
@@ -944,35 +1031,74 @@ function runWithInstances(instances: Instance[], parts: Part[], usableSheet: She
     const backfillHosts = state.placements.filter(
       (p) => isHost(p) && !p.nestedInHoleOfPartId && !usedByRescue?.has(p),
     );
-    const regularPlacements = state.placements.filter((p) => !isHost(p) && !p.nestedInHoleOfPartId);
+    // Candidates are NOT excluded for having holes of their own (a
+    // perforated decorative panel is still valid content for a bigger
+    // part's hole) — only already-nested placements are excluded here. That
+    // means a part can be simultaneously host-eligible (above) and a
+    // candidate, so the pool actually SAFE to remove from is narrower than
+    // this — see the removal step below.
+    const regularPlacements = state.placements.filter((p) => !p.nestedInHoleOfPartId);
     if (backfillHosts.length === 0 || regularPlacements.length === 0) continue;
 
     const backfillCandidates = instancesFromPlacements(regularPlacements, parts);
     const backfillResults = subNestIntoHoles(backfillHosts, parts, backfillCandidates, usableSheet);
     if (backfillResults.length === 0) continue;
 
-    // Remove exactly one matching-partId regular placement per relocated
-    // instance — any one; they're geometrically interchangeable (same part,
-    // same rotation options). A job can legitimately have hundreds to low
-    // thousands of instances (this file's own windowing philosophy already
-    // exists because of a real 1600-instance job), and `backfillResults` can
-    // be a large fraction of that — so this is an indexed-pool lookup plus a
-    // single rebuild pass (both O(N) once), not a per-result rescan of
-    // `state.placements` followed by a per-result `.splice()` (each
-    // `.splice()` alone is O(N), making the naive version O(results × N)).
+    // A placement is only safe to remove (as "the original copy" of a
+    // relocated instance) if doing so can't orphan something depending on
+    // it staying exactly where it is: every placement `backfillResults`
+    // proposes as an `insertBeforeHost` target (whether or not that
+    // specific proposal ends up accepted below — a host offered capacity
+    // this pass stays protected even for a relocation that's later
+    // dropped), and every placement an EARLIER pass (rescue) already gave
+    // children to via the same array-order-adjacency mechanism. A
+    // perforated candidate can end up with every one of its on-sheet
+    // instances protected this way, in which case `subNestIntoHoles` may
+    // have proposed relocating "a copy of that part" with no safe original
+    // left to remove it from — fabricating one would silently duplicate a
+    // physical part, so that result is dropped instead (below), same
+    // "drop what can't be proven safe" shape the sliver-rescue pass above
+    // already uses for its own `reallyClear` check.
+    const hostsProposed = new Set(backfillResults.map((r) => r.insertBeforeHost));
+    const protectedPlacements = new Set<Placement>(hostsProposed);
+    // No dedicated e2e scenario exercises this specific union member (a
+    // rescue-hosting placement that's also proposed as backfill content) —
+    // not an oversight: any host whose hole is roomy enough to contain some
+    // OTHER placement's full outline necessarily admits, by the exact same
+    // containment check, anything small enough to be a genuine rescue
+    // candidate for that smaller placement's own hole. So a "clean" (never
+    // rescue-touched) host big enough to later receive this placement as a
+    // backfill candidate would itself have already consumed any rescue
+    // candidate first (being tried before the smaller hole, largest-first) —
+    // making it rescue-touched too, and thus excluded from `backfillHosts`
+    // above regardless of this protection. The branch is still correct and
+    // worth keeping (defense in depth against a future change to that
+    // ordering assumption), just not naturally triggerable through today's
+    // largest-first hole search.
+    if (usedByRescue) for (const p of usedByRescue) protectedPlacements.add(p);
+
+    // Indexed pool lookup plus a single rebuild pass (both O(N) once), not a
+    // per-result rescan of `state.placements` followed by a per-result
+    // `.splice()` (each `.splice()` alone is O(N)) — this file's own
+    // windowing philosophy already exists because of a real 1600-instance
+    // job, and `backfillResults` can be a large fraction of that.
     const indicesByPartId = new Map<string, number[]>();
     for (let i = 0; i < state.placements.length; i++) {
       const placement = state.placements[i];
-      if (isHost(placement) || placement.nestedInHoleOfPartId) continue;
+      if (placement.nestedInHoleOfPartId || protectedPlacements.has(placement)) continue;
       const pool = indicesByPartId.get(placement.partId);
       if (pool) pool.push(i);
       else indicesByPartId.set(placement.partId, [i]);
     }
     const indicesToRemove = new Set<number>();
+    const acceptedResults: SubNestResult[] = [];
     for (const result of backfillResults) {
       const idx = indicesByPartId.get(result.placement.partId)?.pop();
-      if (idx !== undefined) indicesToRemove.add(idx);
+      if (idx === undefined) continue; // no provably-safe original left — drop this relocation, keep the instance where it already is
+      indicesToRemove.add(idx);
+      acceptedResults.push(result);
     }
+    if (acceptedResults.length === 0) continue;
     if (indicesToRemove.size > 0) {
       const newPlacements: Placement[] = [];
       const newPlaced: PlacedInstance[] = [];
@@ -985,7 +1111,7 @@ function runWithInstances(instances: Instance[], parts: Part[], usableSheet: She
       state.placed = newPlaced;
     }
 
-    spliceSubNestResultsBeforeHosts(state, backfillResults);
+    spliceSubNestResultsBeforeHosts(state, acceptedResults);
 
     // Hole-nested children are excluded from the compactable view (compaction
     // has no concept of their hole-boundary constraint). Hosts-with-children

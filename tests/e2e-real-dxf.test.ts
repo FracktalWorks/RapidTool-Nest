@@ -80,6 +80,31 @@ function reconstructPlacedOutline(part: Part, placement: Placement): Polygon {
   return translate(rotated, placement.x, placement.y);
 }
 
+/**
+ * Turns one real parsed Part (with its real holes) into N independent
+ * synthetic parts, one per loop — purely to get many real, geometrically
+ * complex, curved/irregular shapes for stress-testing the nesting engine's
+ * performance and collision robustness at scale (Suites 2 and 7 below).
+ * This deliberately bypasses the parser's own hole/part classification for
+ * this file — the import pipeline correctly resolves it to one part with 84
+ * real holes via the even-odd containment rule (see
+ * `tests/nestedArtworkContainment.test.ts`), which is the behavior a user
+ * actually sees. This helper exists only so the nesting-engine stress tests
+ * can keep exercising ~85 real complex shapes without that depending on, or
+ * asserting anything about, this file's correct part/hole classification.
+ */
+function explodeIntoIndividualLoopParts(part: Part): Part[] {
+  const loops = [part.outline, ...(part.holes ?? [])];
+  return loops.map((outline, i) => ({
+    id: `${part.id}-loop-${i}`,
+    sourceFileName: part.sourceFileName,
+    outline,
+    bbox: boundingBox(outline),
+    quantity: 1,
+    rotationAllowed: 'free' as const,
+  }));
+}
+
 async function runEndToEndTests() {
   console.log('\n===============================================================');
   console.log(' RapidTool-Nest: Real DXF End-to-End Pipeline & CAM Test Suite ');
@@ -295,23 +320,37 @@ async function runEndToEndTests() {
   assert(remnantDxf.includes('REMNANT_INFO') && remnantDxf.includes('SHEET_BOUNDARY'), 'Remnant DXF contains REMNANT_INFO and SHEET_BOUNDARY layers');
 
   // ---------------------------------------------------------------------------
-  // SUITE 2: High-Density Complex Irregular Shapes (Bauhaus Mosaic - 85 Parts)
+  // SUITE 2: High-Density Complex Irregular Shapes (Bauhaus Mosaic - 85 Loops)
   // ---------------------------------------------------------------------------
-  console.log('\n--- SUITE 2: High-Density Irregular Shapes (85 Mosaic Parts, Inches to MM) ---');
+  console.log('\n--- SUITE 2: High-Density Irregular Shapes (85 Mosaic Loops, Inches to MM) ---');
 
   const mosaicDxfStr = fs.readFileSync(path.join(FIXTURES_DIR, 'Abstract Geometric Mosaic Bauhaus Pattern--Geometric-Bauhaus-Abstract-Pattern-Vector.dxf'), 'utf-8');
   const parsedMosaic = parseDXF(mosaicDxfStr);
 
-  assert(parsedMosaic.parts.length === 85, `All 85 irregular parts parsed from Bauhaus mosaic DXF (got ${parsedMosaic.parts.length})`);
+  // The file is one composite artwork panel: a single outer boundary
+  // containing 84 densely nested decorative loops with no outer/interior
+  // layer signal to disambiguate them. The even-odd containment-depth rule
+  // (the same one every real nesting/CAM tool uses — Clipper's PolyTree,
+  // SVGnest/Deepnest's nesting tree) resolves that unconditionally to one
+  // part with 84 real holes, not 85 independent parts — see
+  // `tests/nestedArtworkContainment.test.ts` for the dedicated regression
+  // coverage of that rule itself.
+  assert(parsedMosaic.parts.length === 1, `Bauhaus mosaic DXF resolves to one composite part (got ${parsedMosaic.parts.length})`);
+  assert((parsedMosaic.parts[0].holes ?? []).length === 84, `Composite part carries all 84 nested loops as real holes (got ${(parsedMosaic.parts[0].holes ?? []).length})`);
+
+  // The rest of this suite stress-tests nestBLF's performance and collision
+  // robustness against many real, geometrically complex curved shapes —
+  // independent of this file's correct part/hole identity above — using
+  // each of the 85 individual loops as its own synthetic standalone part.
+  const mosaicLoopParts = explodeIntoIndividualLoopParts(parsedMosaic.parts[0]);
+  assert(mosaicLoopParts.length === 85, `85 individual loops extracted for the nesting-engine stress test (got ${mosaicLoopParts.length})`);
 
   // Clear & repopulate caches for Suite 2
   geometryCache.clear();
   holesCache.clear();
   bendLinesCache.clear();
 
-  for (const p of parsedMosaic.parts) {
-    p.quantity = 1;
-    p.rotationAllowed = 'free';
+  for (const p of mosaicLoopParts) {
     populatePartCaches(p);
     const box = boundingBox(p.outline);
     assert(box.width > 0 && box.height > 0, `Part ${p.id} has positive non-zero dimensions (${box.width.toFixed(1)} x ${box.height.toFixed(1)} mm)`);
@@ -319,7 +358,7 @@ async function runEndToEndTests() {
 
   // Unit Scaling Validation: Assert parts were converted from inches to mm
   // In the raw file extents were ~3.8 x 7.46 inches; parts should be 10-180mm, NOT 0.4-7mm
-  const largestMosaicPart = parsedMosaic.parts.reduce((max, p) => {
+  const largestMosaicPart = mosaicLoopParts.reduce((max, p) => {
     const b = boundingBox(p.outline);
     return Math.max(max, Math.max(b.width, b.height));
   }, 0);
@@ -334,24 +373,24 @@ async function runEndToEndTests() {
   };
 
   const t1 = performance.now();
-  const mosaicResult = nestBLF(parsedMosaic.parts, mosaicSheetConfig);
+  const mosaicResult = nestBLF(mosaicLoopParts, mosaicSheetConfig);
   const mosaicDurationMs = performance.now() - t1;
 
-  console.log(`  [Performance] Nesting 85 irregular mosaic parts completed in ${mosaicDurationMs.toFixed(1)} ms`);
-  assert(mosaicDurationMs < 1000, `Performance budget: 85 irregular parts with curves/splines nested in < 1s (got ${mosaicDurationMs.toFixed(1)} ms)`);
-  assert(mosaicResult.placed === 85, `100% placement rate: all 85 irregular parts placed on sheet (placed: ${mosaicResult.placed}/85)`);
-  assert(mosaicResult.sheets.length === 1, 'All 85 parts packed efficiently onto a single sheet');
+  console.log(`  [Performance] Nesting 85 irregular mosaic loops completed in ${mosaicDurationMs.toFixed(1)} ms`);
+  assert(mosaicDurationMs < 1000, `Performance budget: 85 irregular shapes with curves/splines nested in < 1s (got ${mosaicDurationMs.toFixed(1)} ms)`);
+  assert(mosaicResult.placed === 85, `100% placement rate: all 85 irregular shapes placed on sheet (placed: ${mosaicResult.placed}/85)`);
+  assert(mosaicResult.sheets.length === 1, 'All 85 shapes packed efficiently onto a single sheet');
 
   // Verify multi-shelf row distribution
   const yCoords = mosaicResult.sheets[0].placements.map(pl => pl.y);
   const minY = Math.min(...yCoords);
   const maxY = Math.max(...yCoords);
-  assert(maxY - minY > 50, `Shelf packing successfully stacked parts across height (Y spread: ${(maxY - minY).toFixed(1)} mm), avoiding single-row collapse`);
+  assert(maxY - minY > 50, `Shelf packing successfully stacked shapes across height (Y spread: ${(maxY - minY).toFixed(1)} mm), avoiding single-row collapse`);
 
-  // Verify Zero Collisions across 85 parts (3,570 pairwise checks)
-  console.log('  [Geometry Check] Checking 3,570 pairwise polygon collisions on 85 placed mosaic parts...');
+  // Verify Zero Collisions across 85 shapes (3,570 pairwise checks)
+  console.log('  [Geometry Check] Checking 3,570 pairwise polygon collisions on 85 placed mosaic loops...');
   const placedMosaicOutlines = mosaicResult.sheets[0].placements.map(pl => {
-    const part = parsedMosaic.parts.find(p => p.id === pl.partId)!;
+    const part = mosaicLoopParts.find(p => p.id === pl.partId)!;
     return reconstructPlacedOutline(part, pl);
   });
 
@@ -363,12 +402,12 @@ async function runEndToEndTests() {
       }
     }
   }
-  assert(mosaicCollisionCount === 0, 'Zero polygon collisions across all 3,570 pairwise checks on 85 irregular parts');
+  assert(mosaicCollisionCount === 0, 'Zero polygon collisions across all 3,570 pairwise checks on 85 irregular shapes');
 
-  // Round-trip DXF export check on 85 parts
-  const mosaicDxfExport = writeDXF(mosaicResult, parsedMosaic.parts, 0);
+  // Round-trip DXF export check on 85 shapes
+  const mosaicDxfExport = writeDXF(mosaicResult, mosaicLoopParts, 0);
   const reParsedMosaic = parseDXF(mosaicDxfExport);
-  assert(reParsedMosaic.parts.length === 85, `Round-trip CAM verification: exported 85-part DXF cleanly re-parsed to exactly 85 parts (got ${reParsedMosaic.parts.length})`);
+  assert(reParsedMosaic.parts.length === 85, `Round-trip CAM verification: exported 85-shape DXF cleanly re-parsed to exactly 85 parts (got ${reParsedMosaic.parts.length})`);
 
   // ---------------------------------------------------------------------------
   // SUITE 3: Common-Line Cutting (Shared Edges) Detection
@@ -604,18 +643,21 @@ async function runEndToEndTests() {
   // sub-nesting ever occurring. Made much worse by bend clearance (20mm
   // instead of 3mm) specifically, since Top_Plate has real bend lines and
   // `effectiveSpacing` widens the hole-boundary requirement accordingly. This
-  // uses the real Top_Plate (a genuine 440x340mm central cutout) and the real
-  // 85-part Bauhaus mosaic, on a sheet sized so only Top_Plate fits normally —
-  // every Bauhaus instance that places at all can only do so via sub-nesting.
+  // uses the real Top_Plate (a genuine 440x340mm central cutout) and 85 real,
+  // geometrically complex loops exploded out of the Bauhaus mosaic (see
+  // `explodeIntoIndividualLoopParts` — this suite needs many small shapes to
+  // stress sub-nesting, independent of the file's correct single-part
+  // identity, which Suite 2 already covers), on a sheet sized so only
+  // Top_Plate fits normally — every Bauhaus shape that places at all can only
+  // do so via sub-nesting.
   console.log('\n--- SUITE 7: Hole Sub-Nesting Against Real DXF Geometry + Bend Clearance ---');
 
   const realSubNestTopPlate = parseDXF(topPlateDxfStr).parts[0];
   realSubNestTopPlate.quantity = 1;
   realSubNestTopPlate.rotationAllowed = 'free';
-  const realSubNestBauhausParts = parseDXF(mosaicDxfStr).parts;
+  const realSubNestBauhausParts = explodeIntoIndividualLoopParts(parseDXF(mosaicDxfStr).parts[0]);
   for (const p of realSubNestBauhausParts) {
     p.quantity = 3;
-    p.rotationAllowed = 'free';
   }
   const realSubNestSheet: SheetConfig = { width: 590, height: 495, spacing: 3, borderGap: 5, sheetCount: 1 };
   const realSubNestAllParts = [realSubNestTopPlate, ...realSubNestBauhausParts];
@@ -667,6 +709,262 @@ async function runEndToEndTests() {
     }
   }
   assert(realSheetCollisions === 0, 'Zero real collisions across the whole sheet (real geometry), excluding expected host<->own-child pairs');
+
+  // ---------------------------------------------------------------------------
+  // SUITE 8: Sliver Rescue (small parts placed into a shelf-floor sliver)
+  // ---------------------------------------------------------------------------
+  // Synthetic, engineered against the actual algorithm's mechanics rather
+  // than guessed: `bigOpener` beats `filler` on all 3 ORDERING_STRATEGIES
+  // (area/perimeter/max-dimension descending — packages/nest-core/src/
+  // algorithms/nestBLF.ts), so it's shelf #1 under every multi-start
+  // ordering `nestBLF` tries; its 255mm width on a 300mm-wide sheet leaves a
+  // 43mm x 295mm trailing floor sliver (43mm < MIN_COLUMN_SPLIT_WIDTH_MM, so
+  // this does NOT become its own column). 30 `filler` shelves (each 290mm
+  // wide, only an 8mm trailing sliver — too small to matter) push shelf #1
+  // outside SHELF_WINDOW=25, so the main pass's own windowed shelf search
+  // can no longer see it. `rescueTarget` is smallest by every ordering
+  // metric too (always processed last), fits the sliver (39x291mm usable
+  // after spacing inset) but can't open a new shelf (sheet height
+  // exhausted) and can't fit any filler's 8mm sliver — it can ONLY place via
+  // the sliver-rescue pass. Confirmed by disabling that pass locally before
+  // writing this suite: placed drops to 31/32, rescueTarget unplaced.
+  console.log('\n--- SUITE 8: Sliver Rescue ---');
+
+  const sliverBigOpenerOutline: Polygon = [
+    { x: 0, y: 0 }, { x: 255, y: 0 }, { x: 255, y: 295 }, { x: 0, y: 295 },
+  ];
+  const sliverBigOpenerPart: Part = {
+    id: 'sliver-big-opener',
+    sourceFileName: 'BigOpener.dxf',
+    outline: sliverBigOpenerOutline,
+    bbox: { width: 255, height: 295 },
+    quantity: 1,
+    rotationAllowed: [0],
+  };
+  const sliverFillerOutline: Polygon = [
+    { x: 0, y: 0 }, { x: 290, y: 0 }, { x: 290, y: 15 }, { x: 0, y: 15 },
+  ];
+  const sliverFillerPart: Part = {
+    id: 'sliver-filler',
+    sourceFileName: 'Filler.dxf',
+    outline: sliverFillerOutline,
+    bbox: { width: 290, height: 15 },
+    quantity: 30,
+    rotationAllowed: [0],
+  };
+  const sliverRescueTargetOutline: Polygon = [
+    { x: 0, y: 0 }, { x: 35, y: 0 }, { x: 35, y: 40 }, { x: 0, y: 40 },
+  ];
+  const sliverRescueTargetPart: Part = {
+    id: 'sliver-rescue-target',
+    sourceFileName: 'RescueTarget.dxf',
+    outline: sliverRescueTargetOutline,
+    bbox: { width: 35, height: 40 },
+    quantity: 1,
+    rotationAllowed: [0],
+  };
+  const sliverSheetConfig: SheetConfig = { width: 300, height: 820, spacing: 2, borderGap: 0, sheetCount: 1 };
+
+  const sliverResult = nestBLF([sliverBigOpenerPart, sliverFillerPart, sliverRescueTargetPart], sliverSheetConfig);
+  assert(sliverResult.requested === 32 && sliverResult.placed === 32, `Big opener + 30 fillers + the sliver-only target all placed (placed: ${sliverResult.placed}/${sliverResult.requested})`);
+  assert(sliverResult.sheets.length === 1, 'Everything fit on a single sheet');
+
+  const sliverSheet = sliverResult.sheets[0];
+  const sliverRescuePlacement = sliverSheet.placements.find((p) => p.partId === sliverRescueTargetPart.id);
+  assert(sliverRescuePlacement !== undefined, 'The sliver-only target has a placement on the sheet');
+  assert(!sliverRescuePlacement?.nestedInHoleOfPartId, 'The sliver-only target is a plain placement, not tagged as hole-nested (it is not inside any part\'s material)');
+
+  const sliverById = new Map<string, Part>([
+    [sliverBigOpenerPart.id, sliverBigOpenerPart],
+    [sliverFillerPart.id, sliverFillerPart],
+    [sliverRescueTargetPart.id, sliverRescueTargetPart],
+  ]);
+  const sliverOutlines = sliverSheet.placements.map((pl) => reconstructPlacedOutline(sliverById.get(pl.partId)!, pl));
+  let sliverCollisionCount = 0;
+  for (let i = 0; i < sliverOutlines.length; i++) {
+    for (let j = i + 1; j < sliverOutlines.length; j++) {
+      if (polygonsCollide(sliverOutlines[i], sliverOutlines[j], sliverSheetConfig.spacing)) sliverCollisionCount++;
+    }
+  }
+  assert(sliverCollisionCount === 0, 'Zero real collisions across the whole sheet, including the sliver-placed target against every filler and the big opener');
+
+  // ---------------------------------------------------------------------------
+  // SUITE 9: Hole Backfill With a Perforated Candidate
+  // ---------------------------------------------------------------------------
+  // A candidate with holes of its own (every real decorative/perforated
+  // part in this app's actual use case) must still be eligible backfill
+  // content. Host 200x200mm with a 100x100mm hole; candidate is 30x30mm but
+  // has its OWN small hole, and the sheet is sized to sit it beside the
+  // host on the main pass's own shelf, NOT forced into the hole the way
+  // SUITE 6 forces it — so this only succeeds via the dedicated backfill
+  // pass relocating an already-successfully-placed regular part.
+  console.log('\n--- SUITE 9: Hole Backfill With a Perforated Candidate ---');
+
+  const backfillHostOutline: Polygon = [
+    { x: 0, y: 0 }, { x: 200, y: 0 }, { x: 200, y: 200 }, { x: 0, y: 200 },
+  ];
+  const backfillHostHole: Polygon = [
+    { x: 50, y: 50 }, { x: 150, y: 50 }, { x: 150, y: 150 }, { x: 50, y: 150 },
+  ];
+  const backfillHostPart: Part = {
+    id: 'backfill-host',
+    sourceFileName: 'BackfillHost.dxf',
+    outline: backfillHostOutline,
+    holes: [backfillHostHole],
+    bbox: { width: 200, height: 200 },
+    quantity: 1,
+    rotationAllowed: [0],
+  };
+  const backfillCandidateOutline: Polygon = [
+    { x: 0, y: 0 }, { x: 30, y: 0 }, { x: 30, y: 30 }, { x: 0, y: 30 },
+  ];
+  // A small hole of its own — this is what `isHost` sees and what used to
+  // disqualify the whole part as backfill content, regardless of size.
+  const backfillCandidateHole: Polygon = [
+    { x: 12, y: 12 }, { x: 18, y: 12 }, { x: 18, y: 18 }, { x: 12, y: 18 },
+  ];
+  const backfillCandidatePart: Part = {
+    id: 'backfill-candidate',
+    sourceFileName: 'BackfillCandidate.dxf',
+    outline: backfillCandidateOutline,
+    holes: [backfillCandidateHole],
+    bbox: { width: 30, height: 30 },
+    quantity: 1,
+    rotationAllowed: [0],
+  };
+  // Wide enough for the candidate to land beside the host on the main
+  // shelf (200 + spacing + 30 = 233mm needed) rather than being forced into
+  // the hole the way a tightly-sized sheet (SUITE 6's approach) would.
+  const backfillSheetConfig: SheetConfig = { width: 240, height: 200, spacing: 3, borderGap: 0, sheetCount: 1 };
+
+  const backfillResult = nestBLF([backfillHostPart, backfillCandidatePart], backfillSheetConfig);
+  assert(backfillResult.placed === 2 && backfillResult.requested === 2, `Host + candidate both placed (placed: ${backfillResult.placed}/${backfillResult.requested})`);
+  assert(backfillResult.sheets.length === 1, 'Everything fit on a single sheet');
+
+  const backfillSheet = backfillResult.sheets[0];
+  const backfillHostPlacementIndex = backfillSheet.placements.findIndex((p) => p.partId === backfillHostPart.id);
+  assert(backfillHostPlacementIndex !== -1, 'Host placement found on the sheet');
+  const backfillCandidatePlacement = backfillSheet.placements.find((p) => p.partId === backfillCandidatePart.id);
+  assert(backfillCandidatePlacement !== undefined, 'Candidate placement found on the sheet');
+  assert(
+    backfillCandidatePlacement?.nestedInHoleOfPartId === backfillHostPart.id,
+    'The perforated candidate was relocated into the host\'s hole by the backfill pass, despite having a hole of its own',
+  );
+
+  const backfillCandidateIndex = backfillSheet.placements.findIndex((p) => p.partId === backfillCandidatePart.id);
+  assert(backfillCandidateIndex < backfillHostPlacementIndex, 'Cut-order invariant holds: the relocated candidate precedes its host in placement array order');
+
+  const backfillHostPlacement = backfillSheet.placements[backfillHostPlacementIndex];
+  const placedBackfillHole = translate(rotateAbout(backfillHostHole, backfillHostPlacement.rotationDeg, centroid(backfillHostOutline)), backfillHostPlacement.x, backfillHostPlacement.y);
+  const placedBackfillCandidateOutline = reconstructPlacedOutline(backfillCandidatePart, backfillCandidatePlacement!);
+  assert(polygonContainsPolygon(placedBackfillHole, placedBackfillCandidateOutline), 'The relocated candidate is fully contained within the host\'s real (placed) hole polygon');
+  assert(polygonMinDistance(placedBackfillCandidateOutline, placedBackfillHole) >= backfillSheetConfig.spacing - 1e-4, `The relocated candidate maintains at least ${backfillSheetConfig.spacing}mm clearance from the hole boundary`);
+
+  const backfillOutlines = backfillSheet.placements.map((pl) => ({
+    partId: pl.partId,
+    nested: pl.nestedInHoleOfPartId,
+    outline: reconstructPlacedOutline(pl.partId === backfillHostPart.id ? backfillHostPart : backfillCandidatePart, pl),
+  }));
+  let backfillCollisionCount = 0;
+  for (let i = 0; i < backfillOutlines.length; i++) {
+    for (let j = i + 1; j < backfillOutlines.length; j++) {
+      const a = backfillOutlines[i];
+      const b = backfillOutlines[j];
+      const isHostChildPair = (a.nested === b.partId && b.partId === backfillHostPart.id) || (b.nested === a.partId && a.partId === backfillHostPart.id);
+      if (isHostChildPair) continue;
+      if (polygonsCollide(a.outline, b.outline, backfillSheetConfig.spacing)) backfillCollisionCount++;
+    }
+  }
+  assert(backfillCollisionCount === 0, 'Zero real collisions on the sheet, excluding the expected host<->relocated-child containment pair');
+
+  // ---------------------------------------------------------------------------
+  // SUITE 10: Backfill Never Duplicates a Part When Every Original Is Protected
+  // ---------------------------------------------------------------------------
+  // `H` (400x400mm) has a hole sized for exactly one `X` (100x100mm, tight —
+  // zero room for a second). `X` itself has a small hole (20x20mm) sized for
+  // exactly one `Y` (10x10mm). Two `X` instances, two `Y` instances. The main
+  // pass places all 5 normally (H, X1, X2, Y1, Y2 side by side — nothing is
+  // genuinely unplaced, so rescue never runs); backfill's candidate pool then
+  // includes both `X` placements (each host-eligible via its own hole) and
+  // both `Y`s. `subNestIntoHoles` processes holes largest-first — H's hole
+  // first, proposing one `X`-shaped candidate relocate into it — then each
+  // `X`'s own hole, each taking one `Y`. By the time the `X`-into-`H` result
+  // is applied, BOTH on-sheet `X` placements are already protected (each is
+  // hosting a `Y`), so there is no provably-safe original left to remove for
+  // that result — it must be dropped, not fabricated as a duplicate.
+  // Confirmed non-vacuous (not just "nothing happened to fail"): reverting
+  // the drop to the pre-fix behavior of always popping whatever `.pop()`
+  // returns (including `undefined`'s absence of a guard) reproduces
+  // `suite10-x` count 3, not 2 — this suite's own count assertions below
+  // are what catch that.
+  console.log('\n--- SUITE 10: Backfill Never Duplicates a Part When Every Original Is Protected ---');
+
+  const dupHostOutline: Polygon = [
+    { x: 0, y: 0 }, { x: 400, y: 0 }, { x: 400, y: 400 }, { x: 0, y: 400 },
+  ];
+  // Inset room after 3mm spacing is ~100x100 — exactly one X, no second.
+  const dupHostHole: Polygon = [
+    { x: 147, y: 147 }, { x: 253, y: 147 }, { x: 253, y: 253 }, { x: 147, y: 253 },
+  ];
+  const dupHostPart: Part = {
+    id: 'suite10-h', sourceFileName: 'Suite10Host.dxf',
+    outline: dupHostOutline, holes: [dupHostHole],
+    bbox: { width: 400, height: 400 }, quantity: 1, rotationAllowed: [0],
+  };
+  const dupXOutline: Polygon = [
+    { x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 },
+  ];
+  const dupXHole: Polygon = [
+    { x: 40, y: 40 }, { x: 60, y: 40 }, { x: 60, y: 60 }, { x: 40, y: 60 },
+  ];
+  const dupXPart: Part = {
+    id: 'suite10-x', sourceFileName: 'Suite10X.dxf',
+    outline: dupXOutline, holes: [dupXHole],
+    bbox: { width: 100, height: 100 }, quantity: 2, rotationAllowed: [0],
+  };
+  const dupYOutline: Polygon = [
+    { x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }, { x: 0, y: 10 },
+  ];
+  const dupYPart: Part = {
+    id: 'suite10-y', sourceFileName: 'Suite10Y.dxf',
+    outline: dupYOutline,
+    bbox: { width: 10, height: 10 }, quantity: 2, rotationAllowed: [0],
+  };
+  const dupSheetConfig: SheetConfig = { width: 650, height: 410, spacing: 3, borderGap: 0, sheetCount: 1 };
+
+  const dupResult = nestBLF([dupHostPart, dupXPart, dupYPart], dupSheetConfig);
+  assert(dupResult.requested === 5 && dupResult.placed === 5, `All 5 instances placed, none lost (placed: ${dupResult.placed}/${dupResult.requested})`);
+
+  const dupCounts = new Map<string, number>();
+  for (const pl of dupResult.sheets[0]?.placements ?? []) dupCounts.set(pl.partId, (dupCounts.get(pl.partId) ?? 0) + 1);
+  assert(dupCounts.get('suite10-h') === 1, `Exactly one H on the sheet, not duplicated (got ${dupCounts.get('suite10-h')})`);
+  assert(dupCounts.get('suite10-x') === 2, `Exactly two X on the sheet, not duplicated (got ${dupCounts.get('suite10-x')})`);
+  assert(dupCounts.get('suite10-y') === 2, `Exactly two Y on the sheet, not duplicated (got ${dupCounts.get('suite10-y')})`);
+
+  const dupHHasChild = dupResult.sheets[0]?.placements.some((p) => p.nestedInHoleOfPartId === 'suite10-h');
+  assert(!dupHHasChild, 'H\'s hole was correctly left empty — the X-into-H relocation was dropped, not fabricated as a duplicate, once both real X originals became protected');
+
+  const dupYNested = dupResult.sheets[0]?.placements.filter((p) => p.nestedInHoleOfPartId === 'suite10-x') ?? [];
+  assert(dupYNested.length === 2, `Both Y instances landed inside an X's hole (got ${dupYNested.length})`);
+
+  const dupById = new Map<string, Part>([[dupHostPart.id, dupHostPart], [dupXPart.id, dupXPart], [dupYPart.id, dupYPart]]);
+  const dupOutlines = (dupResult.sheets[0]?.placements ?? []).map((pl) => reconstructPlacedOutline(dupById.get(pl.partId)!, pl));
+  // Only an X<->its-own-Y pair is an expected overlap here (nested content
+  // sitting inside its host's material) — every X stayed a plain regular
+  // placement (none relocated into H), so that's the only containment
+  // relationship this scenario produces.
+  let dupUnexpectedCollisions = 0;
+  const dupPlacementList = dupResult.sheets[0]?.placements ?? [];
+  for (let i = 0; i < dupOutlines.length; i++) {
+    for (let j = i + 1; j < dupOutlines.length; j++) {
+      const a = dupPlacementList[i];
+      const b = dupPlacementList[j];
+      const isExpectedPair = (a.nestedInHoleOfPartId === b.partId) || (b.nestedInHoleOfPartId === a.partId);
+      if (isExpectedPair) continue;
+      if (polygonsCollide(dupOutlines[i], dupOutlines[j], dupSheetConfig.spacing)) dupUnexpectedCollisions++;
+    }
+  }
+  assert(dupUnexpectedCollisions === 0, 'Zero real collisions across the sheet, excluding expected host<->own-child containment pairs');
 
   // ---------------------------------------------------------------------------
   // SUMMARY

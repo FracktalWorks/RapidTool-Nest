@@ -25,6 +25,8 @@ interface NestState {
 
 interface NestActions {
   addPart: (meta: PartMeta, outline: Polygon, holes?: Polygon[], bendLines?: { start: Point; end: Point }[]) => void;
+  /** Same per-entry cache pairing as `addPart` (Invariant 2, root CLAUDE.md), batched into one `set()` so importing a whole file batch costs one Zustand commit instead of one per part. */
+  addParts: (entries: { meta: PartMeta; outline: Polygon; holes?: Polygon[]; bendLines?: { start: Point; end: Point }[] }[]) => void;
   removePart: (id: string) => void;
   setQuantity: (id: string, quantity: number) => void;
   setRotationAllowed: (id: string, rotationAllowed: number[] | 'free') => void;
@@ -61,6 +63,17 @@ export const useNestStore = create<NestState & NestActions>()(
             if (bendLines && bendLines.length > 0) bendLinesCache.set(meta.id, bendLines);
             state.parts.push(meta);
             state.result = null; // any part change invalidates the last nest result
+          }),
+
+        addParts: (entries) =>
+          set((state) => {
+            for (const { meta, outline, holes, bendLines } of entries) {
+              geometryCache.set(meta.id, outline);
+              if (holes && holes.length > 0) holesCache.set(meta.id, holes);
+              if (bendLines && bendLines.length > 0) bendLinesCache.set(meta.id, bendLines);
+              state.parts.push(meta);
+            }
+            state.result = null;
           }),
 
         removePart: (id) =>

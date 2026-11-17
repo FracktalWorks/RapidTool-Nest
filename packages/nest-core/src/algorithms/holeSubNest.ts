@@ -11,13 +11,21 @@
  * their holes) vertically, so sub-nesting against pre-compaction positions
  * would target stale hole locations.
  *
- * Scope (v1): only tries instances the main shelf/column pass couldn't
- * place anywhere at all — never uproots an already-placed instance to
- * reconsider putting it in a hole instead (a harder global-optimization
- * problem, not needed to deliver real value here). One level of nesting
- * only: a sub-nested instance's own holes, if it has any, are never
- * themselves further sub-nesting targets — only the holes of instances the
- * *main* pass placed are ever hosts.
+ * Scope (v1): this function itself never decides *which* instances to try —
+ * it just places whatever candidate pool it's handed into whatever hole
+ * capacity its host placements expose, and never uproots anything on its
+ * own initiative. `nestBLF.ts`'s `runWithInstances` calls it twice with two
+ * different pools: once for genuinely `unplacedInstances` (the "rescue"
+ * pass), and once more for already-placed *regular* (hole-less) instances
+ * that fit outside a hole just fine but are relocated into one anyway for
+ * yield (the "backfill" pass) — so "does this ever move an already-placed
+ * part into a hole" is a `nestBLF.ts`-level question, not a limitation of
+ * this file; check there, not here, before assuming it's rescue-only. One
+ * level of nesting only: a sub-nested instance's own holes, if it has any,
+ * are never themselves further sub-nesting targets — only the holes of
+ * instances the main pass placed are ever hosts, and a part that itself has
+ * holes is therefore never an eligible backfill *candidate* either, however
+ * small it is.
  *
  * Correctness argument for why this pass only needs to check a sub-nested
  * candidate against *other instances already sub-nested into the same
@@ -85,27 +93,53 @@ import {
 } from '../geometry/polygon';
 import { effectiveSpacing, type Instance, type PlacedInstance } from './nestBLF';
 
-interface HoleCandidate {
-  /** The hole's real, placed boundary — same rotate-about-outline-centroid-then-translate transform `Viewport2D/PlacedPart.tsx` already uses for rendering. */
+/**
+ * A region instances can be packed into — a part's real placed hole (via
+ * `subNestIntoHoles` below) or any other already-known polygon host, such as
+ * a shelf-floor sliver `nestBLF.ts` derives directly and feeds to
+ * `packInstancesIntoHost` itself (no `hostPlacement`, since a sliver isn't
+ * inside another part's material the way a hole is).
+ */
+export interface HostCandidate {
+  /** The host's real, placed boundary. */
   polygon: Polygon;
   bboxWidth: number;
   bboxHeight: number;
   bboxMin: Point;
   hostHasBendLines: boolean;
+}
+
+interface HoleCandidate extends HostCandidate {
   hostPlacement: Placement;
 }
 
-interface HoleRow {
+interface PackRow {
   yStart: number;
   height: number;
   /** x just past the rightmost occupant placed on this row so far, including its spacing margin. */
   nextX: number;
 }
 
-/** One instance already sub-nested into the hole currently being packed — tracked for pairwise collision against later candidates in the same hole. */
-interface SubNestedInHole {
+/** One instance already packed into the host currently being filled — tracked for pairwise collision against later candidates in the same host. */
+interface PackedInThisHost {
   outline: Polygon;
   hasBendLines: boolean;
+}
+
+export interface PackedInstance {
+  placed: PlacedInstance;
+  partId: string;
+  x: number;
+  y: number;
+  rotationDeg: number;
+  /**
+   * The original candidate this came from — carried through so a caller that
+   * needs to reject a result after the fact (a sliver host isn't provably
+   * empty the way a hole is; see `nestBLF.ts`'s sliver-rescue pass) can push
+   * it back onto its `unplacedInstances` pool verbatim instead of losing it
+   * from requested/placed accounting.
+   */
+  instance: Instance;
 }
 
 export interface SubNestResult {
@@ -113,6 +147,134 @@ export interface SubNestResult {
   placement: Placement;
   /** Which host `Placement` (by reference, from the array passed in) this must be spliced immediately before. */
   insertBeforeHost: Placement;
+}
+
+/**
+ * Greedily packs as many `unplacedInstances` (largest-first) as fit into one
+ * already-known polygon `host`, respecting spacing/clearance — the shared
+ * primitive behind `subNestIntoHoles`'s per-hole loop below, extracted so a
+ * non-hole host (a shelf-floor sliver, from `nestBLF.ts`) can reuse the exact
+ * same placement search instead of a second hand-rolled one. Successfully
+ * packed instances are removed from `unplacedInstances` in place, same
+ * contract as `subNestIntoHoles` itself.
+ */
+export function packInstancesIntoHost(
+  host: HostCandidate,
+  unplacedInstances: Instance[],
+  sheet: SheetConfig,
+): PackedInstance[] {
+  const results: PackedInstance[] = [];
+  const placedInThisHost: PackedInThisHost[] = [];
+  const rows: PackRow[] = [];
+
+  // Largest-first, same ordering philosophy as everywhere else in this
+  // algorithm family — `unplacedInstances` arrives area-descending from
+  // `expandInstances`, so index 0 is the biggest remaining instance.
+  // Walking forward and only advancing `i` when nothing was placed (a
+  // successful splice shifts the next instance into this same index, so
+  // re-checking index `i` next is what actually continues in order, rather
+  // than skipping an element).
+  let i = 0;
+  while (i < unplacedInstances.length) {
+    const instance = unplacedInstances[i];
+    const boundarySpacing = effectiveSpacing(instance.hasBendLines, host.hostHasBendLines, sheet.spacing, sheet.bendClearance);
+
+    const minX = host.bboxMin.x + boundarySpacing;
+    const minY = host.bboxMin.y + boundarySpacing;
+    const maxX = host.bboxMin.x + host.bboxWidth - boundarySpacing;
+    const maxY = host.bboxMin.y + host.bboxHeight - boundarySpacing;
+    if (maxX <= minX || maxY <= minY) {
+      i++; // host too small once inset by this pair's required clearance — not placed, move on
+      continue;
+    }
+
+    let found: { shelfX: number; shelfY: number; rotationDeg: number; outline: Polygon; width: number; height: number } | null = null;
+
+    for (const rotationDeg of instance.rotations) {
+      const rotatedOutline = rotate(instance.outline, rotationDeg);
+      const { width, height } = boundingBox(rotatedOutline);
+      if (width > maxX - minX || height > maxY - minY) continue;
+      const rotatedMin = boundingBoxMin(rotatedOutline);
+
+      const tryAt = (shelfX: number, shelfY: number): Polygon | null => {
+        if (shelfX < minX || shelfX + width > maxX) return null;
+        const dx = shelfX - rotatedMin.x;
+        const dy = shelfY - rotatedMin.y;
+        const candidate = translate(rotatedOutline, dx, dy);
+        if (!polygonContainsPolygon(host.polygon, candidate)) return null;
+        if (polygonMinDistance(candidate, host.polygon) < boundarySpacing - FLOAT_EPSILON_MM) return null;
+        for (const other of placedInThisHost) {
+          const pairSpacing = effectiveSpacing(instance.hasBendLines, other.hasBendLines, sheet.spacing, sheet.bendClearance);
+          if (polygonsCollide(candidate, other.outline, pairSpacing)) return null;
+        }
+        return candidate;
+      };
+
+      // Existing rows first (first row with enough height wins — v1 doesn't
+      // need the main algorithm's full best-fit-by-wasted-height search at
+      // this small a scale), then a new row above the last one.
+      for (const row of rows) {
+        if (height > row.height) continue;
+        const candidate = tryAt(row.nextX, row.yStart);
+        if (candidate) {
+          found = { shelfX: row.nextX, shelfY: row.yStart, rotationDeg, outline: candidate, width, height };
+          break;
+        }
+      }
+      if (found) break;
+
+      const lastRow = rows[rows.length - 1];
+      const nextY = lastRow ? lastRow.yStart + lastRow.height + boundarySpacing : minY;
+      if (nextY + height <= maxY) {
+        const candidate = tryAt(minX, nextY);
+        if (candidate) {
+          found = { shelfX: minX, shelfY: nextY, rotationDeg, outline: candidate, width, height };
+          break;
+        }
+      }
+    }
+
+    if (!found) {
+      i++; // didn't fit anywhere in this host at any rotation — not placed, move on
+      continue;
+    }
+    // Same closure-narrowing issue nestBLF.ts's own `resolvedBest` works
+    // around: `found`'s non-null narrowing from the check above doesn't
+    // carry into the `.find()` closure below, so capture it in a `const`.
+    const resolvedFound = found;
+
+    let row = rows.find((r) => Math.abs(r.yStart - resolvedFound.shelfY) < FLOAT_EPSILON_MM);
+    if (!row) {
+      row = { yStart: resolvedFound.shelfY, height: resolvedFound.height, nextX: minX };
+      rows.push(row);
+    }
+    row.nextX = resolvedFound.shelfX + resolvedFound.width + boundarySpacing;
+    row.height = Math.max(row.height, resolvedFound.height);
+
+    placedInThisHost.push({ outline: resolvedFound.outline, hasBendLines: instance.hasBendLines });
+
+    const rotatedMin = boundingBoxMin(rotate(instance.outline, resolvedFound.rotationDeg));
+    const dx = resolvedFound.shelfX - rotatedMin.x;
+    const dy = resolvedFound.shelfY - rotatedMin.y;
+    const hull = convexHull(resolvedFound.outline);
+    results.push({
+      placed: {
+        rect: { x: resolvedFound.shelfX, y: resolvedFound.shelfY, width: resolvedFound.width, height: resolvedFound.height },
+        hull,
+        outline: resolvedFound.outline,
+        hasBendLines: instance.hasBendLines,
+      },
+      partId: instance.partId,
+      x: dx,
+      y: dy,
+      rotationDeg: resolvedFound.rotationDeg,
+      instance,
+    });
+
+    unplacedInstances.splice(i, 1);
+  }
+
+  return results;
 }
 
 /**
@@ -193,111 +355,13 @@ export function subNestIntoHoles(
   for (const hole of holeCandidates) {
     if (unplacedInstances.length === 0) break;
 
-    const placedInThisHole: SubNestedInHole[] = [];
-    const rows: HoleRow[] = [];
-
-    // Largest-first, same ordering philosophy as everywhere else in this
-    // algorithm family — `unplacedInstances` arrives area-descending from
-    // `expandInstances`, so index 0 is the biggest remaining instance.
-    // Walking forward and only advancing `i` when nothing was placed (a
-    // successful splice shifts the next instance into this same index, so
-    // re-checking index `i` next is what actually continues in order,
-    // rather than skipping an element).
-    let i = 0;
-    while (i < unplacedInstances.length) {
-      const instance = unplacedInstances[i];
-      const boundarySpacing = effectiveSpacing(instance.hasBendLines, hole.hostHasBendLines, sheet.spacing, sheet.bendClearance);
-
-      const minX = hole.bboxMin.x + boundarySpacing;
-      const minY = hole.bboxMin.y + boundarySpacing;
-      const maxX = hole.bboxMin.x + hole.bboxWidth - boundarySpacing;
-      const maxY = hole.bboxMin.y + hole.bboxHeight - boundarySpacing;
-      if (maxX <= minX || maxY <= minY) {
-        i++; // hole too small once inset by this pair's required clearance — not placed, move on
-        continue;
-      }
-
-      let found: { shelfX: number; shelfY: number; rotationDeg: number; outline: Polygon; width: number; height: number } | null = null;
-
-      for (const rotationDeg of instance.rotations) {
-        const rotatedOutline = rotate(instance.outline, rotationDeg);
-        const { width, height } = boundingBox(rotatedOutline);
-        if (width > maxX - minX || height > maxY - minY) continue;
-        const rotatedMin = boundingBoxMin(rotatedOutline);
-
-        const tryAt = (shelfX: number, shelfY: number): Polygon | null => {
-          if (shelfX < minX || shelfX + width > maxX) return null;
-          const dx = shelfX - rotatedMin.x;
-          const dy = shelfY - rotatedMin.y;
-          const candidate = translate(rotatedOutline, dx, dy);
-          if (!polygonContainsPolygon(hole.polygon, candidate)) return null;
-          if (polygonMinDistance(candidate, hole.polygon) < boundarySpacing - FLOAT_EPSILON_MM) return null;
-          for (const other of placedInThisHole) {
-            const pairSpacing = effectiveSpacing(instance.hasBendLines, other.hasBendLines, sheet.spacing, sheet.bendClearance);
-            if (polygonsCollide(candidate, other.outline, pairSpacing)) return null;
-          }
-          return candidate;
-        };
-
-        // Existing rows first (first row with enough height wins — v1
-        // doesn't need the main algorithm's full best-fit-by-wasted-height
-        // search at this small a scale), then a new row above the last one.
-        for (const row of rows) {
-          if (height > row.height) continue;
-          const candidate = tryAt(row.nextX, row.yStart);
-          if (candidate) {
-            found = { shelfX: row.nextX, shelfY: row.yStart, rotationDeg, outline: candidate, width, height };
-            break;
-          }
-        }
-        if (found) break;
-
-        const lastRow = rows[rows.length - 1];
-        const nextY = lastRow ? lastRow.yStart + lastRow.height + boundarySpacing : minY;
-        if (nextY + height <= maxY) {
-          const candidate = tryAt(minX, nextY);
-          if (candidate) {
-            found = { shelfX: minX, shelfY: nextY, rotationDeg, outline: candidate, width, height };
-            break;
-          }
-        }
-      }
-
-      if (!found) {
-        i++; // didn't fit anywhere in this hole at any rotation — not placed, move on
-        continue;
-      }
-      // Same closure-narrowing issue nestBLF.ts's own `resolvedBest` works
-      // around: `found`'s non-null narrowing from the check above doesn't
-      // carry into the `.find()` closure below, so capture it in a `const`.
-      const resolvedFound = found;
-
-      let row = rows.find((r) => Math.abs(r.yStart - resolvedFound.shelfY) < FLOAT_EPSILON_MM);
-      if (!row) {
-        row = { yStart: resolvedFound.shelfY, height: resolvedFound.height, nextX: minX };
-        rows.push(row);
-      }
-      row.nextX = resolvedFound.shelfX + resolvedFound.width + boundarySpacing;
-      row.height = Math.max(row.height, resolvedFound.height);
-
-      placedInThisHole.push({ outline: resolvedFound.outline, hasBendLines: instance.hasBendLines });
-
-      const rotatedMin = boundingBoxMin(rotate(instance.outline, resolvedFound.rotationDeg));
-      const dx = resolvedFound.shelfX - rotatedMin.x;
-      const dy = resolvedFound.shelfY - rotatedMin.y;
-      const hull = convexHull(resolvedFound.outline);
+    const packed = packInstancesIntoHost(hole, unplacedInstances, sheet);
+    for (const p of packed) {
       results.push({
-        placed: {
-          rect: { x: resolvedFound.shelfX, y: resolvedFound.shelfY, width: resolvedFound.width, height: resolvedFound.height },
-          hull,
-          outline: resolvedFound.outline,
-          hasBendLines: instance.hasBendLines,
-        },
-        placement: { partId: instance.partId, x: dx, y: dy, rotationDeg: resolvedFound.rotationDeg, nestedInHoleOfPartId: hole.hostPlacement.partId },
+        placed: p.placed,
+        placement: { partId: p.partId, x: p.x, y: p.y, rotationDeg: p.rotationDeg, nestedInHoleOfPartId: hole.hostPlacement.partId },
         insertBeforeHost: hole.hostPlacement,
       });
-
-      unplacedInstances.splice(i, 1);
     }
   }
 

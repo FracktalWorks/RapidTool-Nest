@@ -147,9 +147,17 @@ export function Viewport2D() {
   const setShowRemnantOverlay = useRemnantStore((s) => s.setShowRemnantOverlay);
   const [showCommonCutOverlay, setShowCommonCutOverlay] = useState(true);
 
+  // `activeStep === 'import' | 'quantities'` both return their own early
+  // view below (ImportThumbnailGrid / QuantitiesWorkspace) and never read
+  // `previewPlacements`/`displayPlacements` — but this hook still runs every
+  // render regardless (Rules of Hooks), so without this guard, every import
+  // on the Import step silently ran the full `nestBLF` placement search
+  // over every imported part and threw the result away unused. This, not
+  // list-rendering cost, was the real source of a measured per-import
+  // slowdown that grew with existing part count.
   const previewPlacements = useMemo(
     () =>
-      result || parts.length === 0
+      result || parts.length === 0 || activeStep === 'import' || activeStep === 'quantities'
         ? null
         : buildPreviewPlacements(
             parts,
@@ -159,7 +167,7 @@ export function Viewport2D() {
             sheet.borderGap,
             sheet.bendClearance,
           ),
-    [result, parts, sheet.width, sheet.height, sheet.spacing, sheet.borderGap, sheet.bendClearance],
+    [result, parts, sheet.width, sheet.height, sheet.spacing, sheet.borderGap, sheet.bendClearance, activeStep],
   );
   const displayPlacements = currentSheet?.placements ?? previewPlacements ?? [];
   const isPreview = !result && previewPlacements !== null;

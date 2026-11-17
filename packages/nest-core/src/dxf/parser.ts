@@ -13,9 +13,10 @@
  * closed profile when chained end-to-end. `chainIntoClosedLoops` does that
  * chaining by greedy endpoint matching within JOIN_TOLERANCE_MM.
  *
- * Holes: a part with an internal cutout (bolt hole, pocket) is drawn as two
- * or more nested closed loops, not one. `groupLoopsIntoParts` resolves this
- * two ways, in priority order:
+ * Holes: a part with an internal cutout (bolt hole, pocket, or dense
+ * decorative/perforated interior geometry) is drawn as two or more nested
+ * closed loops, not one. `groupLoopsIntoParts` resolves this two ways, in
+ * priority order:
  *
  * 1. **Layer-based (authoritative, when present).** Real CAD exports often
  *    tag outer-boundary and interior-cutout geometry on distinct, named
@@ -30,20 +31,28 @@
  *    (always a part / always a hole, regardless of geometric nesting),
  *    falling through to (2) only when no such tag is present.
  * 2. **Geometric fallback (even-odd containment depth)**, the same
- *    convention CAD/SVG fill rules already use for nested profiles: an
- *    even-depth loop (0, 2, 4…) is a solid boundary and becomes its own
- *    `Part`; an odd-depth loop is a hole, attached to its *direct*
- *    (tightest-fitting) solid container via `Part.holes`. This also
- *    correctly handles the rarer case of a solid "island" sitting inside a
- *    hole (depth 2) — it becomes its own separate `Part`, the physically
- *    correct reading (a separate cuttable piece).
+ *    convention every real nesting/CAM tool and CAD/SVG fill rule already
+ *    uses for nested profiles, and the one this parser applies
+ *    unconditionally — no hole-count cap, no "this many nested loops is too
+ *    ambiguous to trust" escape hatch. A closed loop fully nested inside
+ *    another is cut, period, regardless of how many of them there are or
+ *    why they were drawn (a bolt pattern and a decorative mosaic look
+ *    identical to a cutting machine: both are material removed from inside
+ *    a boundary). Concretely: an even-depth loop (0, 2, 4…) is a solid
+ *    boundary and becomes its own `Part`; an odd-depth loop is a hole,
+ *    attached to its *direct* (tightest-fitting) solid container via
+ *    `Part.holes`. This also correctly handles the rarer case of a solid
+ *    "island" sitting inside a hole (depth 2) — it becomes its own separate
+ *    `Part`, the physically correct reading (a separate cuttable piece).
  *
  * Containment itself (used by both paths) is decided by testing *every*
  * vertex of the candidate loop, with an early exit on the first miss (see
- * `loopFullyInside`) — correct for the overwhelming majority of real shop
- * files, where holes cleanly nest without crossing their parent's boundary;
- * a loop that self-intersects or straddles its "parent" isn't handled
- * specially.
+ * `loopFullyInside`) — this, not a count threshold, is what makes the rule
+ * above safe: two genuinely separate, merely-adjacent parts never pass
+ * full-vertex containment by accident, so when a loop IS fully contained,
+ * it really is nested content, no matter how many siblings it has. A loop
+ * that self-intersects or
+ * straddles its "parent" isn't handled specially.
  *
  * Bend lines: a sheet-metal part's fold line is drawn as an *open* entity by
  * design (a straight line along the fold axis, never meant to close into a
@@ -62,6 +71,21 @@
  * once parts are known, since bend lines are only meaningful in the context
  * of the part they fold.
  *
+ * Round-tripping our own export: `writer.ts` always writes an invisible
+ * copy of every part's untouched outline/holes on `RTK_SOURCE_OUTER`/
+ * `RTK_SOURCE_INTERIOR`, specifically so that reading a file this app just
+ * exported never depends on reconstructing geometry that export may have
+ * deliberately damaged (holding-tab gaps, common-line-cut segments moved
+ * off the boundary). When either reserved layer is present, the three
+ * *ready-to-cut* layers (`OUTER_PROFILES`/`INTERIOR_PROFILES`/
+ * `COMMON_CUT`) are ignored for part reconstruction — everything else
+ * (BEND, an unrecognized/custom layer, layer "0") is read exactly as it
+ * would be otherwise. Parts are read directly off the reserved layers — no
+ * containment heuristic, no open-contour chaining, nothing left for
+ * tabs/common-cut to break. A third-party DXF (no such layer) is completely
+ * unaffected and falls through to the reconstruction described below
+ * exactly as before.
+ *
  * Units: root CLAUDE.md's mm-everywhere convention means a DXF's raw
  * coordinates need converting if the file wasn't authored in mm. The `dxf`
  * package parses `$INSUNITS` (DXF group code 70 under that header var) but
@@ -78,7 +102,16 @@ import { Helper } from 'dxf';
 import type { DxfLayer } from 'dxf';
 import type { Part, Point, Polygon } from '../types';
 import { area, boundingBox, boundingBoxMin, pointInPolygon } from '../geometry/polygon';
-import { COMMON_CUT_LAYER_NAME } from './writer';
+import {
+  COMMON_CUT_LAYER_NAME,
+  OUTER_LAYER_NAME,
+  INTERIOR_LAYER_NAME,
+  SOURCE_OUTER_LAYER_NAME,
+  SOURCE_INTERIOR_LAYER_NAME,
+  RESERVED_SOURCE_LAYER_NAMES,
+} from './writer';
+
+const RESERVED_SOURCE_LAYER_NAMES_LOWER = new Set(RESERVED_SOURCE_LAYER_NAMES.map((n) => n.toLowerCase()));
 
 /** Endpoints within this distance (mm) are treated as the same point when chaining segments. */
 const JOIN_TOLERANCE_MM = 0.01;
@@ -131,6 +164,8 @@ const INTERIOR_LAYER_KEYWORDS = ['interior', 'inner', 'inside'];
 function classifyLayerRole(layer: DxfLayer | undefined): LayerRole {
   if (!layer) return 'unknown';
   const name = (layer.name ?? '').toLowerCase();
+  if (name === SOURCE_OUTER_LAYER_NAME.toLowerCase()) return 'outer';
+  if (name === SOURCE_INTERIOR_LAYER_NAME.toLowerCase()) return 'interior';
   if (OUTER_LAYER_KEYWORDS.some((kw) => name.includes(kw))) return 'outer';
   if (INTERIOR_LAYER_KEYWORDS.some((kw) => name.includes(kw))) return 'interior';
   return 'unknown';
@@ -138,16 +173,6 @@ function classifyLayerRole(layer: DxfLayer | undefined): LayerRole {
 
 /** Degenerate loops smaller than this (mm^2) are dropped as parsing noise, not real parts. */
 const MIN_LOOP_AREA_MM2 = 1e-4;
-
-/**
- * See `groupLoopsIntoParts`'s comment where this is used. Scoped to loops
- * with no recognized outer/interior layer tag (`LayerRole === 'unknown'`)
- * only — an explicitly-tagged loop's role is authoritative and never bails
- * out regardless of its real hole count. For untagged loops, a real
- * mechanical part's hole count staying under this is the assumption that
- * makes hole-vs-independent-part disambiguation safe from geometry alone.
- */
-const MAX_HOLES_PER_PART = 20;
 
 /**
  * Inspects all unique layers and entity counts from a DXF string before or
@@ -160,36 +185,41 @@ const MAX_HOLES_PER_PART = 20;
  * shouldn't abort that merge for every other file, and the user already
  * gets a real, detailed error from `parseDXF` for the corrupt file itself.
  */
+/** Per-layer entity counts + detected role from an already-tessellated `polylines` array — shared by `inspectDXFLayers` and `parseDXF`'s `layers` field so neither needs its own extra `Helper.toPolylines()` pass. */
+function buildLayerInfo(polylines: { layer?: DxfLayer }[]): DxfLayerInfo[] {
+  const countMap = new Map<string, number>();
+  const layerMap = new Map<string, DxfLayer | undefined>();
+
+  for (const { layer } of polylines) {
+    const name = layer?.name || '0';
+    if (RESERVED_SOURCE_LAYER_NAMES_LOWER.has(name.toLowerCase())) continue; // internal round-trip bookkeeping, not user-mappable
+    countMap.set(name, (countMap.get(name) ?? 0) + 1);
+    if (!layerMap.has(name)) {
+      layerMap.set(name, layer);
+    }
+  }
+
+  const result: DxfLayerInfo[] = [];
+  for (const [name, count] of countMap.entries()) {
+    const layer = layerMap.get(name);
+    let detectedRole: LayerRoleOverride = 'auto';
+    if (isBendLineLayer(layer)) {
+      detectedRole = 'bend';
+    } else {
+      const role = classifyLayerRole(layer);
+      if (role === 'outer') detectedRole = 'outer';
+      else if (role === 'interior') detectedRole = 'interior';
+    }
+    result.push({ name, entityCount: count, detectedRole });
+  }
+
+  return result.sort((a, b) => b.entityCount - a.entityCount);
+}
+
 export function inspectDXFLayers(fileContents: string): DxfLayerInfo[] {
   try {
     const helper = new Helper(fileContents);
-    const polylines = helper.toPolylines().polylines;
-    const countMap = new Map<string, number>();
-    const layerMap = new Map<string, DxfLayer | undefined>();
-
-    for (const { layer } of polylines) {
-      const name = layer?.name || '0';
-      countMap.set(name, (countMap.get(name) ?? 0) + 1);
-      if (!layerMap.has(name)) {
-        layerMap.set(name, layer);
-      }
-    }
-
-    const result: DxfLayerInfo[] = [];
-    for (const [name, count] of countMap.entries()) {
-      const layer = layerMap.get(name);
-      let detectedRole: LayerRoleOverride = 'auto';
-      if (isBendLineLayer(layer)) {
-        detectedRole = 'bend';
-      } else {
-        const role = classifyLayerRole(layer);
-        if (role === 'outer') detectedRole = 'outer';
-        else if (role === 'interior') detectedRole = 'interior';
-      }
-      result.push({ name, entityCount: count, detectedRole });
-    }
-
-    return result.sort((a, b) => b.entityCount - a.entityCount);
+    return buildLayerInfo(helper.toPolylines().polylines);
   } catch {
     return [];
   }
@@ -386,13 +416,11 @@ function loopFullyInside(inner: Polygon, outer: Polygon): boolean {
  * Groups closed loops into `{ outline, holes }` pairs — layer-tagged loops
  * (see `classifyLayerRole`) are resolved authoritatively; untagged loops
  * fall back to the even-odd containment-depth rule described in this file's
- * header comment. Also returns `warnings` for the one case this can still
- * get wrong: an untagged container with more untagged nested loops than
- * `MAX_HOLES_PER_PART` (see that constant's comment).
+ * header comment, applied unconditionally (no hole-count cap — see that
+ * comment for why this is safe).
  */
 function groupLoopsIntoParts(
   loopEntries: { polygon: Polygon; role: LayerRole }[],
-  collapseAmbiguousArtwork = false,
 ): { parts: { outline: Polygon; holes: Polygon[] }[]; warnings: string[] } {
   const loops = loopEntries.map((e) => e.polygon);
   const roles = loopEntries.map((e) => e.role);
@@ -459,40 +487,6 @@ function groupLoopsIntoParts(
     if (resolvedState[i] !== 'solid') continue;
 
     const holeIndices = loops.map((_, j) => j).filter((j) => resolvedState[j] === 'hole' && attachTo[j] === i);
-    const certainHoleIdx = holeIndices.filter((j) => roles[j] === 'interior');
-    const uncertainHoleIdx = holeIndices.filter((j) => roles[j] === 'unknown');
-
-    if (roles[i] === 'unknown' && uncertainHoleIdx.length > MAX_HOLES_PER_PART) {
-      // This container itself has no layer tag, and geometry alone can't
-      // tell "25 real bolt holes" from "a decorative frame wrongly
-      // containing 25 independent tiles" past this count — the exact real
-      // 85-part shop file this threshold was built for. Authoritatively
-      // tagged holes (certainHoleIdx) are never ambiguous, so they stay
-      // attached even while bailing on the untagged ones; only the
-      // uncertain loops get peeled into independent parts. Unlike before,
-      // this is never silent.
-      //
-      // `collapseAmbiguousArtwork` is the user-opt-in alternative resolution
-      // for this same ambiguous case: discard the uncertain loops entirely
-      // instead of peeling them into parts, for files that are one
-      // decorative/artwork panel rather than many real parts. Deliberately
-      // never automatic — a legitimate perforated/mesh panel can have the
-      // same "many nested loops, large combined area" signature as artwork,
-      // and auto-collapsing would silently discard its real holes, which is
-      // worse than today's noisy-but-safe default. Only this explicit flag
-      // (threaded from a user-controlled toggle, see dxfFileCache.ts) picks
-      // this branch.
-      if (collapseAmbiguousArtwork) {
-        result.push({ outline: loops[i], holes: certainHoleIdx.map((j) => loops[j]) });
-        warnings.push(formatDecorativeCollapseWarning(loops[i], uncertainHoleIdx, areas));
-        continue;
-      }
-      result.push({ outline: loops[i], holes: certainHoleIdx.map((j) => loops[j]) });
-      for (const j of uncertainHoleIdx) result.push({ outline: loops[j], holes: [] });
-      warnings.push(formatHoleBailoutWarning(loops[i], uncertainHoleIdx.length));
-      continue;
-    }
-
     result.push({ outline: loops[i], holes: holeIndices.map((j) => loops[j]) });
   }
 
@@ -507,10 +501,9 @@ function groupLoopsIntoParts(
   // and never makes it into `loops[]` as a container, orphaning every one of
   // its holes. A hole-shaped loop is never valid nestable content regardless
   // of why it's orphaned, so it's reported — not imported as a fake part —
-  // in both cases now. Position/size included (matching
-  // `formatHoleBailoutWarning`'s style) so a genuinely mistagged real part
-  // can still be found and fixed in the source file instead of vanishing
-  // into an unlabeled count.
+  // in both cases now. Position/size included so a genuinely mistagged real
+  // part can still be found and fixed in the source file instead of
+  // vanishing into an unlabeled count.
   for (const i of order) {
     if (resolvedState[i] === 'hole' && attachTo[i] === null) {
       const min = boundingBoxMin(loops[i]);
@@ -524,33 +517,6 @@ function groupLoopsIntoParts(
   }
 
   return { parts: result, warnings };
-}
-
-function formatHoleBailoutWarning(containerLoop: Polygon, uncertainHoleCount: number): string {
-  const min = boundingBoxMin(containerLoop);
-  const { width, height } = boundingBox(containerLoop);
-  return (
-    `A loop near (${min.x.toFixed(2)}, ${min.y.toFixed(2)}), ${width.toFixed(2)}×${height.toFixed(2)}mm, geometrically ` +
-    `contains ${uncertainHoleCount} nested loops with no "outer"/"interior" layer signal to disambiguate — more than the ` +
-    `${MAX_HOLES_PER_PART}-hole safety threshold, so each was treated as an independent part instead of a hole. If these ` +
-    `should be holes, tag the container's DXF layer with "outer" (or the holes' layers with "interior") to force correct grouping.`
-  );
-}
-
-function formatDecorativeCollapseWarning(containerLoop: Polygon, uncertainHoleIdx: number[], loopAreas: number[]): string {
-  const min = boundingBoxMin(containerLoop);
-  const { width, height } = boundingBox(containerLoop);
-  const containerArea = Math.abs(area(containerLoop));
-  const uncertainAreaSum = uncertainHoleIdx.reduce((sum, j) => sum + loopAreas[j], 0);
-  const coveragePct = containerArea > 0 ? (100 * uncertainAreaSum) / containerArea : 0;
-  return (
-    `A loop near (${min.x.toFixed(2)}, ${min.y.toFixed(2)}), ${width.toFixed(2)}×${height.toFixed(2)}mm, geometrically ` +
-    `contains ${uncertainHoleIdx.length} nested loops (covering ${coveragePct.toFixed(0)}% of its area) with no ` +
-    `"outer"/"interior" layer signal to disambiguate. "Treat ambiguous decorative/artwork panels as one part" is ` +
-    `on, so this was imported as one part and the ${uncertainHoleIdx.length} nested loops were discarded as ` +
-    `non-functional interior artwork, not imported as separate parts or holes. If this container actually has real ` +
-    `holes or real separate parts nested inside it, turn that setting off and re-import.`
-  );
 }
 
 interface RawBendLine {
@@ -586,8 +552,10 @@ function assignBendLinesToParts(bendLines: RawBendLine[], outlines: Polygon[]): 
  */
 export interface ParsedDXF {
   parts: Part[];
-  /** Non-fatal — open contours (possibly real gaps, possibly intentional non-part geometry like a dimension line), degenerate-loop counts, and hole-grouping bailouts (an untagged container with more nested loops than `MAX_HOLES_PER_PART` could disambiguate from geometry alone). Empty when nothing was skipped. */
+  /** Non-fatal — open contours (possibly real gaps, possibly intentional non-part geometry like a dimension line), degenerate-loop counts, and interior-tagged loops with no enclosing boundary. Empty when nothing was skipped. */
   warnings: string[];
+  /** Same shape `inspectDXFLayers` returns, from this call's own parse pass — read this instead of also calling `inspectDXFLayers` on the same contents, which would parse the file a second time for nothing. */
+  layers: DxfLayerInfo[];
 }
 
 function formatGapWarning(gap: OpenContourGap): string {
@@ -604,7 +572,6 @@ export function parseDXF(
   fileContents: string,
   sourceFileName: string,
   layerOverrides?: LayerOverrides,
-  collapseAmbiguousArtwork?: boolean,
 ): ParsedDXF {
   let polylines: { vertices: [number, number][]; layer?: DxfLayer }[];
   let scale: number;
@@ -622,10 +589,22 @@ export function parseDXF(
   const openSegments: { points: Point[]; role: LayerRole; isCommonCut: boolean }[] = [];
   const rawBendLines: RawBendLine[] = [];
 
+  // This app's own lossless round-trip layers (see this file's header
+  // comment and writer.ts's SOURCE_OUTER_LAYER_NAME). When present, they're
+  // exclusive — every entity on the ready-to-cut layers is skipped below so
+  // tabs/common-line-cut damage on those layers can never produce a part,
+  // a duplicate, or a stray warning.
+  const hasSourceLayers = polylines.some(({ layer }) => RESERVED_SOURCE_LAYER_NAMES_LOWER.has((layer?.name ?? '').toLowerCase()));
+  const readyToCutLayerNames = new Set(
+    [OUTER_LAYER_NAME, INTERIOR_LAYER_NAME, COMMON_CUT_LAYER_NAME].map((n) => n.toLowerCase()),
+  );
+
   for (const { vertices, layer } of polylines) {
     if (vertices.length < 2) continue;
 
     const rawLayerName = layer?.name ?? '0';
+    if (hasSourceLayers && readyToCutLayerNames.has(rawLayerName.toLowerCase())) continue;
+
     const rawOverride = layerOverrides
       ? (layerOverrides[rawLayerName.toLowerCase()] ?? layerOverrides[rawLayerName])
       : undefined;
@@ -666,7 +645,7 @@ export function parseDXF(
   const significantLoops = closedLoops.filter((entry) => Math.abs(area(entry.polygon)) >= MIN_LOOP_AREA_MM2);
   const degenerateCount = closedLoops.length - significantLoops.length;
 
-  const { parts: groupedParts, warnings: holeGroupingWarnings } = groupLoopsIntoParts(significantLoops, collapseAmbiguousArtwork);
+  const { parts: groupedParts, warnings: holeGroupingWarnings } = groupLoopsIntoParts(significantLoops);
   const bendLinesByPart = assignBendLinesToParts(
     rawBendLines,
     groupedParts.map((p) => p.outline),
@@ -684,10 +663,10 @@ export function parseDXF(
   }));
 
   // Only throw for the truly silent case — nothing at all was found to
-  // explain. A gap, a too-small loop, or a hole-grouping bailout all already
-  // produce a specific warning below, which is strictly more useful than
-  // this generic message, so any one of them is enough to skip the throw
-  // even with zero real parts.
+  // explain. A gap, a too-small loop, or an orphaned interior loop all
+  // already produce a specific warning below, which is strictly more useful
+  // than this generic message, so any one of them is enough to skip the
+  // throw even with zero real parts.
   if (parts.length === 0 && gaps.length === 0 && degenerateCount === 0 && holeGroupingWarnings.length === 0) {
     throw new Error(`No closed part outlines found in "${sourceFileName}"`);
   }
@@ -700,5 +679,5 @@ export function parseDXF(
     ...holeGroupingWarnings,
   ];
 
-  return { parts, warnings };
+  return { parts, warnings, layers: buildLayerInfo(polylines) };
 }

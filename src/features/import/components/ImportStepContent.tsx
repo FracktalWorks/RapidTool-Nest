@@ -4,8 +4,8 @@
  * Phase B.4: Supports DXF layer inspection, per-layer role overrides, and live re-parse.
  */
 import { useCallback, useRef, useState } from 'react';
-import { Upload, X, Trash2, Sparkles, Box } from 'lucide-react';
-import { Button, Card } from '@rapidtool/cad-ui';
+import { Upload, Trash2, Sparkles, Box } from 'lucide-react';
+import { Button } from '@rapidtool/cad-ui';
 import { parseDXF, inspectDXFLayers } from '@rapidtool/nest-core';
 import type { DxfLayerInfo, LayerRoleOverride } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
@@ -13,10 +13,10 @@ import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
 import { bendLinesCache } from '@/stores/bendLinesCache';
 import { dxfFileCache, dxfLayerInfoCache, useLayerOverridesStore, useImportMessagesStore } from '@/stores/dxfFileCache';
-import { PartThumbnail } from '@/components/PartThumbnail';
+import { ImportedPartRow } from './ImportedPartRow';
 import { LayerMappingCard } from './LayerMappingCard';
 import { SAMPLE_SHEET_METAL_FIXTURES, type SampleFixture } from '../sampleFixtures';
-import { ingestParsedParts } from '../utils/ingestParsedParts';
+import { ingestParsedParts, type PartEntry } from '../utils/ingestParsedParts';
 
 /** docs/PRD.md §10 — starting bar borrowed from nest2d, revisit once real usage data exists. */
 const MAX_FILES = 20;
@@ -49,15 +49,13 @@ function extractUniqueLayers(perFileLayers: Map<string, DxfLayerInfo[]>): DxfLay
 
 export function ImportStepContent() {
   const parts = useNestStore((s) => s.parts);
-  const addPart = useNestStore((s) => s.addPart);
+  const addParts = useNestStore((s) => s.addParts);
   const removePart = useNestStore((s) => s.removePart);
   const resetStore = useNestStore((s) => s.reset);
 
   const overrides = useLayerOverridesStore((s) => s.overrides);
   const setDetectedLayers = useLayerOverridesStore((s) => s.setDetectedLayers);
   const resetOverrides = useLayerOverridesStore((s) => s.resetOverrides);
-  const collapseAmbiguousArtwork = useLayerOverridesStore((s) => s.collapseAmbiguousArtwork);
-  const setCollapseAmbiguousArtwork = useLayerOverridesStore((s) => s.setCollapseAmbiguousArtwork);
 
   // Not local useState — AppHeader's Reset/New-file actions need to clear
   // this from outside this component tree (see useImportMessagesStore's own
@@ -83,33 +81,43 @@ export function ImportStepContent() {
       setIsImporting(true);
       const newErrors: string[] = [];
       const newWarnings: string[] = [];
+      const allEntries: PartEntry[] = [];
 
       for (const file of files) {
         if (file.size > MAX_FILE_SIZE_BYTES) {
           newErrors.push(`${file.name}: exceeds 5MB limit`);
           continue;
         }
+        let contents: string | undefined;
         try {
-          const contents = await file.text();
+          contents = await file.text();
           dxfFileCache.set(file.name, contents);
-          dxfLayerInfoCache.set(file.name, inspectDXFLayers(contents));
 
-          const { parts: extractedParts, warnings: fileWarnings } = parseDXF(contents, file.name, overrides, collapseAmbiguousArtwork);
-          const { errors: fileErrors, warnings: classifiedWarnings } = ingestParsedParts(file.name, extractedParts, fileWarnings, addPart);
+          const { parts: extractedParts, warnings: fileWarnings, layers } = parseDXF(contents, file.name, overrides);
+          dxfLayerInfoCache.set(file.name, layers);
+
+          const { errors: fileErrors, warnings: classifiedWarnings, entries } = ingestParsedParts(file.name, extractedParts, fileWarnings);
           newErrors.push(...fileErrors);
           newWarnings.push(...classifiedWarnings);
+          allEntries.push(...entries);
         } catch (err) {
           newErrors.push(err instanceof Error ? err.message : String(err));
+          // parseDXF throws before returning `layers` (e.g. "no closed part
+          // outlines found") — fall back to a standalone layer scan so this
+          // file still shows up in the Layer Mapping card instead of
+          // vanishing from it entirely just because it had zero parts.
+          if (contents !== undefined) dxfLayerInfoCache.set(file.name, inspectDXFLayers(contents));
         }
       }
 
+      addParts(allEntries);
       setDetectedLayers(extractUniqueLayers(dxfLayerInfoCache));
       setErrors(newErrors);
       setWarnings(newWarnings);
       setIsImporting(false);
       if (inputRef.current) inputRef.current.value = '';
     },
-    [addPart, overrides, collapseAmbiguousArtwork, setDetectedLayers],
+    [addParts, overrides, setDetectedLayers],
   );
 
   const reparseAllFiles = useCallback(() => {
@@ -117,6 +125,7 @@ export function ImportStepContent() {
     setIsImporting(true);
     const newErrors: string[] = [];
     const newWarnings: string[] = [];
+    const allEntries: PartEntry[] = [];
 
     // Snapshot existing quantities/rotations by sourceFileName
     const currentSettings = new Map<string, { quantity: number; rotationAllowed: number[] | 'free' }>();
@@ -126,35 +135,35 @@ export function ImportStepContent() {
 
     resetStore();
 
-    // Live store read, not the closure-captured `overrides`/
-    // `collapseAmbiguousArtwork` hook values above: `LayerMappingCard` calls
-    // this via a `setTimeout(() => onReparse(), 0)` indirection (to let its
-    // own state-setting call land first), which means the `onReparse`
-    // reference it invokes was captured at ITS last render — i.e. from
-    // *before* the very store update that triggered this call. Reading the
-    // store directly here is what actually guarantees this reparse sees the
-    // change that triggered it, independent of how many renders have or
-    // haven't happened yet.
-    const { overrides: currentOverrides, collapseAmbiguousArtwork: currentCollapseArtwork } = useLayerOverridesStore.getState();
+    // Live store read, not the closure-captured `overrides` hook value
+    // above: `LayerMappingCard` calls this via a `setTimeout(() =>
+    // onReparse(), 0)` indirection (to let its own state-setting call land
+    // first), which means the `onReparse` reference it invokes was captured
+    // at ITS last render — i.e. from *before* the very store update that
+    // triggered this call. Reading the store directly here is what actually
+    // guarantees this reparse sees the change that triggered it, independent
+    // of how many renders have or haven't happened yet.
+    const { overrides: currentOverrides } = useLayerOverridesStore.getState();
 
     for (const [fileName, contents] of dxfFileCache.entries()) {
       try {
-        const { parts: extractedParts, warnings: fileWarnings } = parseDXF(contents, fileName, currentOverrides, currentCollapseArtwork);
+        const { parts: extractedParts, warnings: fileWarnings } = parseDXF(contents, fileName, currentOverrides);
         const savedConfig = currentSettings.get(fileName);
-        const { errors: fileErrors, warnings: classifiedWarnings } = ingestParsedParts(
+        const { errors: fileErrors, warnings: classifiedWarnings, entries } = ingestParsedParts(
           fileName,
           extractedParts,
           fileWarnings,
-          addPart,
           savedConfig ? () => savedConfig : undefined,
         );
         newErrors.push(...fileErrors);
         newWarnings.push(...classifiedWarnings);
+        allEntries.push(...entries);
       } catch (err) {
         newErrors.push(err instanceof Error ? err.message : String(err));
       }
     }
 
+    addParts(allEntries);
     // Layer detection itself doesn't depend on `overrides` (see
     // `dxfLayerInfoCache`'s own comment), so the cache built up across
     // earlier imports is still valid here — no need to re-run
@@ -163,17 +172,20 @@ export function ImportStepContent() {
     setErrors(newErrors);
     setWarnings(newWarnings);
     setIsImporting(false);
-  }, [parts, resetStore, addPart, setDetectedLayers]);
+  }, [parts, resetStore, addParts, setDetectedLayers]);
 
-  const handleRemovePart = (id: string, fileName: string) => {
+  // Reads `useNestStore.getState().parts` imperatively, not the reactive
+  // `parts` selector — keeps this callback referentially stable (no `parts`
+  // dependency) across imports, which `ImportedPartRow`'s `React.memo` relies on.
+  const handleRemovePart = useCallback((id: string, fileName: string) => {
     removePart(id);
-    const remainingPartsForFile = parts.filter((p) => p.id !== id && p.sourceFileName === fileName);
+    const remainingPartsForFile = useNestStore.getState().parts.filter((p) => p.id !== id && p.sourceFileName === fileName);
     if (remainingPartsForFile.length === 0) {
       dxfFileCache.delete(fileName);
       dxfLayerInfoCache.delete(fileName);
       setDetectedLayers(extractUniqueLayers(dxfLayerInfoCache));
     }
-  };
+  }, [removePart, setDetectedLayers]);
 
   const handleClearAll = () => {
     resetStore();
@@ -188,6 +200,7 @@ export function ImportStepContent() {
     setIsImporting(true);
     const newErrors: string[] = [];
     const newWarnings: string[] = [];
+    const allEntries: PartEntry[] = [];
 
     // A Quick-Load always starts from a clean workspace — otherwise anything
     // already uploaded or quick-loaded earlier this session lingers in
@@ -201,21 +214,18 @@ export function ImportStepContent() {
     for (const file of fixtures) {
       try {
         dxfFileCache.set(file.name, file.content);
-        dxfLayerInfoCache.set(file.name, inspectDXFLayers(file.content));
-        // resetOverrides() above always clears collapseAmbiguousArtwork to
-        // false (a Quick-Load is always a clean workspace) — pass false
-        // directly rather than the pre-reset `collapseAmbiguousArtwork`
-        // closure value, which a React state update wouldn't have flushed
-        // synchronously within this same call.
-        const { parts: extractedParts, warnings: fileWarnings } = parseDXF(file.content, file.name, overrides, false);
-        const { errors: fileErrors, warnings: classifiedWarnings } = ingestParsedParts(file.name, extractedParts, fileWarnings, addPart);
+        const { parts: extractedParts, warnings: fileWarnings, layers } = parseDXF(file.content, file.name, overrides);
+        dxfLayerInfoCache.set(file.name, layers);
+        const { errors: fileErrors, warnings: classifiedWarnings, entries } = ingestParsedParts(file.name, extractedParts, fileWarnings);
         newErrors.push(...fileErrors);
         newWarnings.push(...classifiedWarnings);
+        allEntries.push(...entries);
       } catch (err) {
         newErrors.push(err instanceof Error ? err.message : String(err));
       }
     }
 
+    addParts(allEntries);
     setDetectedLayers(extractUniqueLayers(dxfLayerInfoCache));
     setErrors(newErrors);
     setWarnings(newWarnings);
@@ -281,49 +291,11 @@ export function ImportStepContent() {
 
       {warnings.length > 0 && (
         <ul className="space-y-1.5 rounded-md border border-amber-500/30 bg-amber-500/5 p-2">
-          {warnings.map((message) => {
-            // Matches formatHoleBailoutWarning's own text (parser.ts) — the fix action lives on
-            // the warning itself, not a separate settings card, so it's where the user is already looking.
-            const isHoleBailoutWarning = !collapseAmbiguousArtwork && message.includes('hole safety threshold');
-            return (
-              <li key={message} className="text-xs text-amber-700 dark:text-amber-400 space-y-1">
-                <p>{message}</p>
-                {isHoleBailoutWarning && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={isImporting}
-                    onClick={() => {
-                      setCollapseAmbiguousArtwork(true);
-                      setTimeout(() => reparseAllFiles(), 0);
-                    }}
-                    className="h-6 px-2 text-[11px] border-amber-500/40 text-amber-800 dark:text-amber-300 hover:bg-amber-500/10"
-                  >
-                    This is decorative artwork, not holes — treat as one part
-                  </Button>
-                )}
-              </li>
-            );
-          })}
-          {collapseAmbiguousArtwork && (
-            <li className="text-xs text-amber-700 dark:text-amber-400 space-y-1 pt-1 border-t border-amber-500/20">
-              <p>Ambiguous decorative/artwork panels are being collapsed into one part each.</p>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={isImporting}
-                onClick={() => {
-                  setCollapseAmbiguousArtwork(false);
-                  setTimeout(() => reparseAllFiles(), 0);
-                }}
-                className="h-6 px-2 text-[11px] border-amber-500/40 text-amber-800 dark:text-amber-300 hover:bg-amber-500/10"
-              >
-                Undo — show these as separate parts again
-              </Button>
+          {warnings.map((message) => (
+            <li key={message} className="text-xs text-amber-700 dark:text-amber-400">
+              {message}
             </li>
-          )}
+          ))}
         </ul>
       )}
 
@@ -346,31 +318,14 @@ export function ImportStepContent() {
       {parts.length > 0 && (
         <div className="space-y-1.5 max-h-64 overflow-y-auto pr-0.5">
           {parts.map((part) => (
-            <Card key={part.id} className="flex items-center gap-2 text-xs px-2 py-1.5">
-              <PartThumbnail
-                outline={geometryCache.get(part.id) ?? []}
-                holes={holesCache.get(part.id)}
-                bendLines={bendLinesCache.get(part.id)}
-                size={28}
-                className="shrink-0"
-              />
-              <span className="truncate flex-1 font-mono text-[11px]" title={part.sourceFileName}>
-                {part.sourceFileName}
-              </span>
-              <span className="text-muted-foreground shrink-0 tabular-nums text-[10px]">
-                {part.bbox.width.toFixed(1)} × {part.bbox.height.toFixed(1)} mm
-              </span>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                aria-label={`Remove ${part.sourceFileName}`}
-                className="shrink-0 h-6 w-6 text-muted-foreground hover:text-destructive"
-                onClick={() => handleRemovePart(part.id, part.sourceFileName)}
-              >
-                <X className="w-3.5 h-3.5" />
-              </Button>
-            </Card>
+            <ImportedPartRow
+              key={part.id}
+              part={part}
+              outline={geometryCache.get(part.id)}
+              holes={holesCache.get(part.id)}
+              bendLines={bendLinesCache.get(part.id)}
+              onRemove={handleRemovePart}
+            />
           ))}
         </div>
       )}
