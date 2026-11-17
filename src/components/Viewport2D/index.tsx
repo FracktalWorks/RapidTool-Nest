@@ -24,12 +24,10 @@ import {
   AlertTriangle,
   Sparkles,
   Plus,
+  Loader2,
 } from 'lucide-react';
 import { useWorkflowStore, selectActiveStep, Button } from '@rapidtool/cad-ui';
-import { nestBLF } from '@rapidtool/nest-core';
-import type { Part, Placement, SheetConfig } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
-import type { PartMeta } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
 import { useInspectStore } from '@/stores/inspectStore';
 import { useRemnantStore } from '@/stores/remnantStore';
@@ -43,62 +41,10 @@ import { estimateRequiredSheets } from '@/utils/sheetCalculation';
 import { fitsSheetInSomeRotation, largestByMaxDimension } from '@/utils/sheetFit';
 import { useNest } from '@/features/nest/hooks/useNest';
 import { useSvgPanZoom } from './useSvgPanZoom';
+import { usePreviewNest } from './usePreviewNest';
 import { PlacedPart } from './PlacedPart';
 
 const CHART_COLOR_COUNT = 8;
-
-/**
- * Renders an optimized pre-nest layout of all imported parts on the sheet.
- * Uses nestBLF with quantity: 1 per distinct part, respecting part rotation
- * and sheet margins, with gravity compaction so all available sheet space
- * (including empty right-side and interior gaps) is tightly utilized.
- */
-function buildPreviewPlacements(
-  parts: PartMeta[],
-  sheetWidth: number,
-  sheetHeight: number,
-  spacing: number,
-  borderGap: number,
-  bendClearance?: number,
-): Placement[] {
-  if (parts.length === 0) return [];
-
-  const previewParts: Part[] = [];
-  for (const part of parts) {
-    const outline = geometryCache.get(part.id);
-    if (!outline || outline.length === 0) continue;
-    previewParts.push({
-      id: part.id,
-      sourceFileName: part.sourceFileName,
-      outline,
-      holes: holesCache.get(part.id),
-      bendLines: bendLinesCache.get(part.id),
-      bbox: part.bbox,
-      quantity: 1,
-      rotationAllowed: part.rotationAllowed,
-    });
-  }
-
-  const sheetConfig: SheetConfig = {
-    width: sheetWidth,
-    height: sheetHeight,
-    spacing: Math.max(spacing, 1),
-    borderGap: Math.max(borderGap, 0),
-    sheetCount: 1,
-    bendClearance,
-  };
-
-  try {
-    const res = nestBLF(previewParts, sheetConfig);
-    if (res.sheets.length > 0 && res.sheets[0].placements.length > 0) {
-      return res.sheets[0].placements;
-    }
-  } catch (err) {
-    console.warn('Preview nestBLF error, falling back:', err);
-  }
-
-  return [];
-}
 
 export function Viewport2D() {
   const activeStep = useWorkflowStore(selectActiveStep);
@@ -119,7 +65,13 @@ export function Viewport2D() {
     Math.max(sheet.width, 1),
     Math.max(sheet.height, 1),
   );
-  const { generate, status: nestStatus } = useNest();
+  const { generate, cancel } = useNest();
+  // Store-global flag (src/stores/nestStore.ts) — true for the duration of
+  // ANY real nest run, including ones started from the Nest step's or
+  // Review step's own separate `useNest()` instances, not just the one
+  // `generate()` above belongs to: a per-instance status can't see those,
+  // and both the preview-pause check and the buttons below need to.
+  const isNestingGlobally = useNestStore((s) => s.isNesting);
 
   const { hoveredPartId, selectedPartId, setHoveredPartId, setSelectedPartId } =
     useInspectStore();
@@ -147,30 +99,15 @@ export function Viewport2D() {
   const setShowRemnantOverlay = useRemnantStore((s) => s.setShowRemnantOverlay);
   const [showCommonCutOverlay, setShowCommonCutOverlay] = useState(true);
 
-  // `activeStep === 'import' | 'quantities'` both return their own early
-  // view below (ImportThumbnailGrid / QuantitiesWorkspace) and never read
-  // `previewPlacements`/`displayPlacements` — but this hook still runs every
-  // render regardless (Rules of Hooks), so without this guard, every import
-  // on the Import step silently ran the full `nestBLF` placement search
-  // over every imported part and threw the result away unused. This, not
-  // list-rendering cost, was the real source of a measured per-import
-  // slowdown that grew with existing part count.
-  const previewPlacements = useMemo(
-    () =>
-      result || parts.length === 0 || activeStep === 'import' || activeStep === 'quantities'
-        ? null
-        : buildPreviewPlacements(
-            parts,
-            sheet.width,
-            sheet.height,
-            sheet.spacing,
-            sheet.borderGap,
-            sheet.bendClearance,
-          ),
-    [result, parts, sheet.width, sheet.height, sheet.spacing, sheet.borderGap, sheet.bendClearance, activeStep],
-  );
-  const displayPlacements = currentSheet?.placements ?? previewPlacements ?? [];
-  const isPreview = !result && previewPlacements !== null;
+  const previewEnabled =
+    !result &&
+    parts.length > 0 &&
+    activeStep !== 'import' &&
+    activeStep !== 'quantities' &&
+    !isNestingGlobally;
+  const { placements: previewPlacements, isComputing: isPreviewComputing } = usePreviewNest(parts, sheet, previewEnabled);
+  const displayPlacements = currentSheet?.placements ?? previewPlacements;
+  const isPreview = previewEnabled;
 
   const requestedParts = useMemo(() => parts.filter((p) => p.quantity > 0), [parts]);
   const largestPart = useMemo(() => largestByMaxDimension(requestedParts), [requestedParts]);
@@ -254,6 +191,32 @@ export function Viewport2D() {
           )}
         </div>
 
+        {/* Shown regardless of `isPreview`/`result` — a run started from
+            THIS banner's own "Run Nest"/"Auto-Add Sheets" buttons below
+            hides those blocks entirely while running (isPreview goes
+            false, and the unplaced-parts banner swaps its buttons out),
+            so without this the header would otherwise show nothing at all
+            for the whole run. cancel() stops whichever `useNest()`
+            instance actually owns the run (useNest.ts). */}
+        {isNestingGlobally && (
+          <div className="flex items-center gap-2 rounded-md border border-primary/30 bg-primary/10 px-2.5 py-0.5 text-primary font-medium">
+            <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+            <span>Nesting…</span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={(e) => {
+                e.stopPropagation();
+                cancel();
+              }}
+              className="h-6 text-[11px] gap-1 px-2.5 cursor-pointer"
+            >
+              Cancel
+            </Button>
+          </div>
+        )}
+
         {isPreview && (
           <div className="flex items-center gap-2">
             {!largestFits && (
@@ -263,9 +226,15 @@ export function Viewport2D() {
               </span>
             )}
             <div className="flex items-center gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-amber-700 dark:text-amber-400 font-medium">
-              <Sparkles className="h-3 w-3 shrink-0" />
+              {isPreviewComputing ? (
+                <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+              ) : (
+                <Sparkles className="h-3 w-3 shrink-0" />
+              )}
               <span>
-                Pre-Nest Preview ({previewPlacements?.length ?? 0}/{parts.length} distinct parts)
+                {isPreviewComputing
+                  ? `Computing preview… (${requestedParts.length} distinct parts)`
+                  : `Pre-Nest Preview (${previewPlacements.length}/${requestedParts.length} distinct parts)`}
               </span>
               <span className="text-[10px] text-muted-foreground font-normal hidden md:inline">
                 · Advance to Step 4 to nest full quantities
@@ -274,7 +243,7 @@ export function Viewport2D() {
             <Button
               type="button"
               size="sm"
-              disabled={nestStatus === 'running'}
+              disabled={isNestingGlobally}
               onClick={(e) => {
                 e.stopPropagation();
                 generate();
@@ -655,36 +624,51 @@ export function Viewport2D() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <Button
-              type="button"
-              size="sm"
-              disabled={nestStatus === 'running'}
-              onClick={(e) => {
-                e.stopPropagation();
-                generate(estimatedNeededSheets);
-              }}
-              className="h-7 text-xs gap-1.5 px-3 bg-primary text-primary-foreground hover:bg-primary/90 font-medium cursor-pointer"
-              title={`Provision ${estimatedNeededSheets} sheets and re-run nest`}
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>Auto-Add Sheets ({estimatedNeededSheets} Total) & Re-Nest</span>
-            </Button>
+            {isNestingGlobally ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  cancel();
+                }}
+                className="h-7 text-xs gap-1.5 px-3 cursor-pointer"
+              >
+                Cancel Nesting
+              </Button>
+            ) : (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    generate(estimatedNeededSheets);
+                  }}
+                  className="h-7 text-xs gap-1.5 px-3 bg-primary text-primary-foreground hover:bg-primary/90 font-medium cursor-pointer"
+                  title={`Provision ${estimatedNeededSheets} sheets and re-run nest`}
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>Auto-Add Sheets ({estimatedNeededSheets} Total) & Re-Nest</span>
+                </Button>
 
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={nestStatus === 'running'}
-              onClick={(e) => {
-                e.stopPropagation();
-                generate(sheet.sheetCount + 1);
-              }}
-              className="h-7 text-xs gap-1 px-2 border-border hover:bg-secondary cursor-pointer"
-              title="Add 1 sheet and re-run nest"
-            >
-              <Plus className="h-3 w-3" />
-              <span>+1 Sheet</span>
-            </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    generate(sheet.sheetCount + 1);
+                  }}
+                  className="h-7 text-xs gap-1 px-2 border-border hover:bg-secondary cursor-pointer"
+                  title="Add 1 sheet and re-run nest"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>+1 Sheet</span>
+                </Button>
+              </>
+            )}
           </div>
         </div>
       )}

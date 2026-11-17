@@ -33,9 +33,13 @@ Each `<Step>StepContent.tsx` is the right-panel UI when that step is active. Rea
 export function <Step>StepContent() {
   const { status, error, generate } = use<Step>(); // step 4 only
   const partCount = useNestStore(s => s.parts.length);
+  // Store-global, not local `status` — `use<Step>()` has several
+  // independent call sites (Nest step, Review step, Viewport2D), so a
+  // run started from any one of them must gate every instance's UI.
+  const isNestingGlobally = useNestStore(s => s.isNesting);
 
   const gate = getStepGate('<step>', { partCount /* ... */ });
-  const canAdvance = gate.allowed && status !== 'running';
+  const canAdvance = gate.allowed && !isNestingGlobally;
 
   return ( /* … */ );
 }
