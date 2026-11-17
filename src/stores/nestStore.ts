@@ -21,6 +21,14 @@ export interface PartMeta {
 interface NestState {
   parts: PartMeta[];
   result: NestResult | null;
+  /**
+   * True for the duration of any real (non-preview) `nestBLF` worker run,
+   * from whichever of `useNest()`'s several independent call sites (Nest
+   * step, Review step's re-nest) started it — global, not per-instance
+   * React state, since `Viewport2D`'s own preview pass needs to pause for
+   * ALL of them, not just a run it happened to start itself.
+   */
+  isNesting: boolean;
 }
 
 interface NestActions {
@@ -33,6 +41,7 @@ interface NestActions {
   setAllQuantities: (quantity: number) => void;
   setAllRotationAllowed: (rotationAllowed: number[] | 'free') => void;
   setResult: (result: NestResult | null) => void;
+  setIsNesting: (isNesting: boolean) => void;
   /**
    * Bulk-replace all part metadata — for undo/redo and project-file load
    * (src/hooks/useProjectSession.ts). Metadata only, same as every other
@@ -48,7 +57,25 @@ interface NestActions {
 const initialState: NestState = {
   parts: [],
   result: null,
+  isNesting: false,
 };
+
+// Non-reactive, module-level — mirrors the geometryCache pattern (Invariant
+// 2, root CLAUDE.md): a cancel handle isn't serializable store data, just a
+// live reference to whichever `useNest()` instance currently owns the
+// active worker run. Lets ANY instance's Cancel control stop a run a
+// DIFFERENT instance started (e.g. Viewport2D's "Run Nest" banner or
+// Review's "Re-Nest", not just the Nest step's own Cancel button) — a run
+// started outside the Nest step previously had no way to be cancelled at all.
+let activeNestCancel: (() => void) | null = null;
+
+export function registerActiveNestCancel(cancel: (() => void) | null) {
+  activeNestCancel = cancel;
+}
+
+export function cancelActiveNestRun() {
+  activeNestCancel?.();
+}
 
 export const useNestStore = create<NestState & NestActions>()(
   devtools(
@@ -119,6 +146,11 @@ export const useNestStore = create<NestState & NestActions>()(
         setResult: (result) =>
           set((state) => {
             state.result = result;
+          }),
+
+        setIsNesting: (isNesting) =>
+          set((state) => {
+            state.isNesting = isNesting;
           }),
 
         restoreParts: (parts) =>

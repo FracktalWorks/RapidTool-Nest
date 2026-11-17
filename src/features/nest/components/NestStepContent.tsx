@@ -11,6 +11,10 @@ export function NestStepContent() {
   const { status, error, generate, cancel } = useNest();
   const result = useNestStore((s) => s.result);
   const parts = useNestStore((s) => s.parts);
+  // Store-global (src/stores/nestStore.ts) — a run started from Viewport2D's
+  // or the Review step's own `useNest()` instance wouldn't otherwise show up
+  // in this component's own `status`.
+  const isNestingGlobally = useNestStore((s) => s.isNesting);
   // Selector (config fields only, not the store's action functions) instead
   // of a whole-store subscription — re-renders only when a value this
   // component actually reads changes, not on every store update.
@@ -40,8 +44,11 @@ export function NestStepContent() {
 
   return (
     <div className="p-4 space-y-3.5">
-      {/* Primary Nest Action Button */}
-      {status === 'running' ? (
+      {/* Primary Nest Action Button — gated on the store-global flag, not
+          this instance's own `status`, so this Cancel button also covers a
+          run started from Viewport2D's "Run Nest" or Review's "Re-Nest"
+          (cancel() stops whichever instance owns the run, see useNest.ts). */}
+      {isNestingGlobally ? (
         <Button className="w-full" variant="outline" onClick={cancel}>
           Cancel Nesting
         </Button>
@@ -51,7 +58,7 @@ export function NestStepContent() {
         </Button>
       )}
 
-      {status === 'running' && (
+      {isNestingGlobally && (
         <p className="text-xs text-muted-foreground animate-pulse">
           Nesting… running in the background worker, safe to cancel.
         </p>
@@ -61,8 +68,10 @@ export function NestStepContent() {
       )}
       {error && <p className="text-xs text-destructive">{error}</p>}
 
-      {/* Partial Placement Action Card */}
-      {isPartial && status !== 'running' && (
+      {/* Partial Placement Action Card — hidden while ANY instance is
+          nesting (global flag), not just this one, so it can't show
+          alongside the Cancel button above during a run started elsewhere. */}
+      {isPartial && !isNestingGlobally && (
         <Card className="p-3.5 space-y-3 bg-amber-500/10 border-amber-500/30">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-1.5">
@@ -106,8 +115,8 @@ export function NestStepContent() {
         </Card>
       )}
 
-      {/* Complete Placement Success Card */}
-      {isFull && status !== 'running' && (
+      {/* Complete Placement Success Card — same global-flag gating as above. */}
+      {isFull && !isNestingGlobally && (
         <Card className="p-3.5 space-y-2 bg-primary/10 border-primary/30">
           <div className="flex items-center gap-1.5">
             <CheckCircle2 className="h-4 w-4 text-primary shrink-0" />
@@ -125,8 +134,9 @@ export function NestStepContent() {
         </Card>
       )}
 
-      {/* Pre-nest info if not yet nested */}
-      {!result && status === 'idle' && totalRequested > 0 && (
+      {/* Pre-nest info if not yet nested — also hidden while a run started
+          from a different instance is in flight, same as the result cards above. */}
+      {!result && status === 'idle' && !isNestingGlobally && totalRequested > 0 && (
         <div className="rounded-md border border-border/60 bg-muted/20 p-2.5 text-xs space-y-1 text-muted-foreground">
           <div className="flex items-center justify-between">
             <span>Requested parts:</span>

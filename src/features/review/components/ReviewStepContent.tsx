@@ -36,7 +36,11 @@ export function ReviewStepContent() {
       bendClearance: s.bendClearance,
     })),
   );
-  const { generate, status: nestStatus } = useNest();
+  const { generate, cancel } = useNest();
+  // Store-global (src/stores/nestStore.ts), not this instance's own
+  // `status` — a run started from the Nest step's or Viewport2D's own
+  // `useNest()` instance wouldn't otherwise be reflected here.
+  const isNestingGlobally = useNestStore((s) => s.isNesting);
 
   const estimatedSheets = useMemo(
     () => estimateRequiredSheets(parts, sheet, result),
@@ -179,16 +183,26 @@ export function ReviewStepContent() {
 
         {!allPlaced && (
           <div className="pt-2 border-t border-amber-500/30">
-            <Button
-              size="sm"
-              disabled={nestStatus === 'running'}
-              onClick={() => generate(estimatedSheets)}
-              className="w-full text-xs gap-1.5 h-8 bg-primary text-primary-foreground hover:bg-primary/90 font-medium cursor-pointer"
-              title={`Provision ${estimatedSheets} sheets and re-run nest`}
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>Auto-Add Sheets ({estimatedSheets} Total) & Re-Nest</span>
-            </Button>
+            {isNestingGlobally ? (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={cancel}
+                className="w-full text-xs gap-1.5 h-8 cursor-pointer"
+              >
+                Cancel Nesting
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                onClick={() => generate(estimatedSheets)}
+                className="w-full text-xs gap-1.5 h-8 bg-primary text-primary-foreground hover:bg-primary/90 font-medium cursor-pointer"
+                title={`Provision ${estimatedSheets} sheets and re-run nest`}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>Auto-Add Sheets ({estimatedSheets} Total) & Re-Nest</span>
+              </Button>
+            )}
           </div>
         )}
       </Card>

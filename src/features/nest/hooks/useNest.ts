@@ -9,7 +9,7 @@
  */
 import { useCallback, useRef, useState } from 'react';
 import type { PartMeta } from '@/stores/nestStore';
-import { useNestStore } from '@/stores/nestStore';
+import { useNestStore, registerActiveNestCancel, cancelActiveNestRun } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
 import { buildFullParts } from '@/stores/buildFullParts';
 import { fitsSheetInSomeRotation, largestByMaxDimension } from '@/utils/sheetFit';
@@ -27,11 +27,14 @@ export function useNest() {
   const parts = useNestStore((s) => s.parts);
   const setResult = useNestStore((s) => s.setResult);
 
-  // Assigned inside generate()'s async body, not during render — the
-  // cancel() a running worker needs to expose to a later, separate click.
-  const cancelRunRef = useRef<(() => void) | null>(null);
+  // `isRunningRef` alone can't see a run owned by a DIFFERENT `useNest()`
+  // instance (Nest step, Review step, and Viewport2D's own banner each run
+  // their own) — the store-global `isNesting` check below closes that gap.
+  const isRunningRef = useRef(false);
 
   const generate = useCallback(async (sheetCountOverride?: number) => {
+    if (isRunningRef.current || useNestStore.getState().isNesting) return;
+
     if (sheetCountOverride && sheetCountOverride > 0) {
       useSheetStore.getState().updateSheet({ sheetCount: sheetCountOverride });
     }
@@ -63,8 +66,14 @@ export function useNest() {
       return;
     }
 
+    isRunningRef.current = true;
     setStatus('running');
     setError(null);
+    // Store-global, not local React state (src/stores/nestStore.ts) — every
+    // `useNest()` call site (Nest step, Review step's re-nest, this one)
+    // runs its own independent instance, so `Viewport2D`'s preview pass
+    // needs a shared flag to pause against, not this instance's own status.
+    useNestStore.getState().setIsNesting(true);
     try {
       const fullParts = buildFullParts(parts);
       const sheetConfig = {
@@ -76,9 +85,26 @@ export function useNest() {
         bendClearance: currentSheet.bendClearance,
       };
       const run = runNestInWorker(fullParts, sheetConfig);
-      cancelRunRef.current = run.cancel;
+      // Registered globally (src/stores/nestStore.ts), not just kept in a
+      // local ref — lets ANY `useNest()` instance's Cancel control stop
+      // THIS run, not only the one that started it. The closure below
+      // captures THIS instance's own `setStatus`/`setError`, so whichever
+      // instance actually calls it, the result still lands on the instance
+      // that owns the run.
+      registerActiveNestCancel(() => {
+        run.cancel();
+        // `generate()`'s own `await run.promise` below never resumes once
+        // the worker is terminated (same contract `usePreviewNest` relies
+        // on), so its `finally` never runs — both flags have to be cleared
+        // here instead.
+        isRunningRef.current = false;
+        useNestStore.getState().setIsNesting(false);
+        registerActiveNestCancel(null);
+        setStatus('cancelled');
+        setError(null);
+      });
       const result = await run.promise;
-      cancelRunRef.current = null;
+      registerActiveNestCancel(null);
       setResult(result);
 
       if (result.failureReason === 'plate_too_small') {
@@ -93,17 +119,20 @@ export function useNest() {
       }
       setStatus('success');
     } catch (err) {
-      cancelRunRef.current = null;
+      registerActiveNestCancel(null);
       setStatus('error');
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      isRunningRef.current = false;
+      useNestStore.getState().setIsNesting(false);
     }
   }, [parts, setResult]);
 
+  // Cancels whichever `useNest()` instance currently owns the active run —
+  // not necessarily this one. Safe to call from an idle instance: a no-op
+  // when nothing is running (src/stores/nestStore.ts).
   const cancel = useCallback(() => {
-    cancelRunRef.current?.();
-    cancelRunRef.current = null;
-    setStatus('cancelled');
-    setError(null);
+    cancelActiveNestRun();
   }, []);
 
   return { status, error, generate, cancel };
