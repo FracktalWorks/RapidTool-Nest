@@ -32,7 +32,7 @@ export function useNest() {
   // their own) — the store-global `isNesting` check below closes that gap.
   const isRunningRef = useRef(false);
 
-  const generate = useCallback(async (sheetCountOverride?: number) => {
+  const generate = useCallback(async (sheetCountOverride?: number, algorithm?: 'blf' | 'nfp') => {
     if (isRunningRef.current || useNestStore.getState().isNesting) return;
 
     if (sheetCountOverride && sheetCountOverride > 0) {
@@ -84,7 +84,7 @@ export function useNest() {
         sheetCount: currentSheet.sheetCount,
         bendClearance: currentSheet.bendClearance,
       };
-      const run = runNestInWorker(fullParts, sheetConfig);
+      const run = runNestInWorker(fullParts, sheetConfig, algorithm);
       // Registered globally (src/stores/nestStore.ts), not just kept in a
       // local ref — lets ANY `useNest()` instance's Cancel control stop
       // THIS run, not only the one that started it. The closure below

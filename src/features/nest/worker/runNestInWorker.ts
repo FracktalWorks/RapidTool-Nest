@@ -21,7 +21,7 @@ export interface NestRun {
   cancel: () => void;
 }
 
-export function runNestInWorker(parts: Part[], sheet: SheetConfig): NestRun {
+export function runNestInWorker(parts: Part[], sheet: SheetConfig, algorithm?: 'blf' | 'nfp'): NestRun {
   const worker = new Worker(new URL('./nest.worker.ts', import.meta.url), { type: 'module' });
   let settled = false;
 
@@ -48,7 +48,7 @@ export function runNestInWorker(parts: Part[], sheet: SheetConfig): NestRun {
       sheetCount: sheet.sheetCount,
       bendClearance: sheet.bendClearance,
     };
-    const request: NestRequest = { parts, sheet: cleanSheet };
+    const request: NestRequest = { parts, sheet: cleanSheet, algorithm };
     worker.postMessage(request);
   });
 

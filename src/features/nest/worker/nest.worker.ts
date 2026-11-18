@@ -12,7 +12,7 @@
  * incompatible global `self` types when combined in one TS project — not
  * worth a second tsconfig just for this one file.
  */
-import { nestBLF } from '@rapidtool/nest-core';
+import { nestBLF, nestNFP } from '@rapidtool/nest-core';
 import type { NestRequest, NestWorkerResponse } from './protocol';
 
 interface DedicatedWorkerScope {
@@ -24,7 +24,9 @@ const ctx = self as unknown as DedicatedWorkerScope;
 
 ctx.onmessage = (event) => {
   try {
-    const result = nestBLF(event.data.parts, event.data.sheet);
+    const result = event.data.algorithm === 'nfp'
+      ? nestNFP(event.data.parts, event.data.sheet)
+      : nestBLF(event.data.parts, event.data.sheet);
     ctx.postMessage({ type: 'success', result });
   } catch (err) {
     ctx.postMessage({ type: 'error', message: err instanceof Error ? err.message : String(err) });

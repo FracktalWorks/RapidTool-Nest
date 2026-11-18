@@ -35,7 +35,12 @@ import {
   boundingBoxMin,
   findSheetCommonCuts,
   DEFAULT_BEND_CLEARANCE_MM,
+  area,
 } from '../packages/nest-core/src/index.ts';
+// Not yet on the public barrel — `nestNFP` is still mid-implementation
+// (Phase 4e of the NFP implementation plan); it joins `index.ts` once app
+// wiring (Phase 4g) actually consumes it.
+import { nestNFP } from '../packages/nest-core/src/nfp/nestNFP.ts';
 import type { Part, SheetConfig, Placement, Polygon } from '../packages/nest-core/src/types.ts';
 import { geometryCache } from '../src/stores/geometryCache.ts';
 import { holesCache } from '../src/stores/holesCache.ts';
@@ -965,6 +970,133 @@ async function runEndToEndTests() {
     }
   }
   assert(dupUnexpectedCollisions === 0, 'Zero real collisions across the sheet, excluding expected host<->own-child containment pairs');
+
+  // ---------------------------------------------------------------------------
+  // SUITE 12: NFP-Based Nesting (nestNFP) — Real DXF Geometry, Zero Collisions
+  // ---------------------------------------------------------------------------
+  console.log('\n--- SUITE 12: NFP-Based Nesting (nestNFP) — Real DXF Geometry, Zero Collisions ---');
+  {
+    const nfpFiles = [
+      'Top_Plate_Sheet_Metal_Section_T_1.2mm.dxf',
+      'Z_Frame 1_T_1.2mm.dxf',
+      'Z_Frame_2_T_1.2mm.dxf',
+      'Z_Frame_3_T_1.2mm.dxf',
+      'Z_Frame_4_T_1.2mm.dxf',
+    ];
+    const nfpParts: Part[] = [];
+    for (const f of nfpFiles) {
+      const content = fs.readFileSync(path.join(FIXTURES_DIR, f), 'utf-8');
+      const { parts } = parseDXF(content);
+      for (const p of parts) {
+        const part = { ...p, quantity: 1, rotationAllowed: [0, 90, 180, 270] };
+        populatePartCaches(part);
+        nfpParts.push(part);
+      }
+    }
+    const nfpSheet: SheetConfig = { width: 1250, height: 2500, spacing: 3, borderGap: 5, sheetCount: 1, bendClearance: 0 };
+
+    const nfpT0 = performance.now();
+    const nfpResult = nestNFP(nfpParts, nfpSheet);
+    const nfpDurationMs = performance.now() - nfpT0;
+    console.log(`  [Performance] nestNFP placed ${nfpResult.placed}/${nfpResult.requested} real parts in ${nfpDurationMs.toFixed(1)}ms`);
+    // Generous starting ceiling (see PROGRESS.md's Phase 4e notes) — this
+    // measures the FULL placement search (union/difference/vertex-search),
+    // not just raw pairwise NFP construction, and real jobs run through the
+    // Web Worker where this cost doesn't block the main thread regardless.
+    assert(nfpDurationMs < 60000, `Performance budget: nestNFP on 5 real parts completes in < 60s (got ${nfpDurationMs.toFixed(1)}ms)`);
+
+    assert(nfpResult.requested === nfpParts.length, `nestNFP NestResult.requested matches the real part count (got ${nfpResult.requested})`);
+    assert(nfpResult.placed === nfpResult.requested, `All ${nfpResult.requested} real parts placed (placed: ${nfpResult.placed})`);
+    assert(nfpResult.sheets.length >= 1, 'At least one sheet produced');
+
+    const nfpPartsById = new Map(nfpParts.map((p) => [p.id, p]));
+    const nfpOutlines = (nfpResult.sheets[0]?.placements ?? []).map((pl) => reconstructPlacedOutline(nfpPartsById.get(pl.partId)!, pl));
+    let nfpCollisions = 0;
+    for (let i = 0; i < nfpOutlines.length; i++) {
+      for (let j = i + 1; j < nfpOutlines.length; j++) {
+        if (polygonsCollide(nfpOutlines[i], nfpOutlines[j], nfpSheet.spacing)) nfpCollisions++;
+      }
+    }
+    assert(nfpCollisions === 0, `Zero real collisions between TRUE (unsimplified) outlines across all ${(nfpOutlines.length * (nfpOutlines.length - 1)) / 2} pairwise checks`);
+
+    // Quality is reported, not asserted as strictly beating nestBLF: measured
+    // directly this session, nestBLF's own pre-existing real-outline
+    // concavity collision (CONCAVITY_AREA_RATIO, shipped session 32) already
+    // closes much of the gap on a small, rotation-free job like this one —
+    // true NFP's advantage shows up differently (reachable feasible regions
+    // in multi-part interactions) than a blanket "always denser" guarantee.
+    // Asserting a density supremacy that doesn't actually hold would be a
+    // worse regression gate than an honest, informational comparison.
+    const nfpPlacedArea = (nfpResult.sheets[0]?.placements ?? []).reduce((sum, pl) => sum + Math.abs(area(nfpPartsById.get(pl.partId)!.outline)), 0);
+    const nfpSheetArea = nfpSheet.width * nfpSheet.height;
+    console.log(`  [Info] nestNFP yield on this real 5-part job: ${((nfpPlacedArea / nfpSheetArea) * 100).toFixed(2)}%`);
+  }
+
+  console.log('\n--- SUITE 12b: nestNFP Hole-Rescue + Cut-Order Invariant ---');
+  {
+    // Synthetic, same shape as SUITE 6's own scenario — a host with a hole
+    // sized for one small part, on a sheet with zero leftover room outside
+    // the host, so the small part can ONLY place via hole-rescue, not the
+    // main NFP search.
+    const nfpHostOutline: Polygon = [{ x: 0, y: 0 }, { x: 40, y: 0 }, { x: 40, y: 40 }, { x: 0, y: 40 }];
+    const nfpHoleOutline: Polygon = [{ x: 10, y: 10 }, { x: 30, y: 10 }, { x: 30, y: 30 }, { x: 10, y: 30 }];
+    const nfpHostPart: Part = {
+      id: 'nfp-host', sourceFileName: 'NfpHost.dxf', outline: nfpHostOutline, holes: [nfpHoleOutline],
+      bbox: { width: 40, height: 40 }, quantity: 1, rotationAllowed: [0],
+    };
+    const nfpSmallOutline: Polygon = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }, { x: 0, y: 10 }];
+    const nfpSmallPart: Part = {
+      id: 'nfp-small', sourceFileName: 'NfpSmall.dxf', outline: nfpSmallOutline,
+      bbox: { width: 10, height: 10 }, quantity: 1, rotationAllowed: [0],
+    };
+    populatePartCaches(nfpHostPart);
+    populatePartCaches(nfpSmallPart);
+    // Deliberately an EXACT fit (sheet dims == host bbox dims) — this makes
+    // the host's own `sheetBoundaryRange` degenerate (zero width/height),
+    // which previously broke the ray-casting containment check (see
+    // `nestNFP.ts`'s `skipContainmentCheck`) — kept exact on purpose so this
+    // test still exercises that real edge case, not a padded-around one.
+    const nfpRescueSheet: SheetConfig = { width: 40, height: 40, spacing: 3, borderGap: 0, sheetCount: 1 };
+
+    const nfpRescueResult = nestNFP([nfpHostPart, nfpSmallPart], nfpRescueSheet);
+    assert(nfpRescueResult.placed === 2 && nfpRescueResult.requested === 2, `Host + small part both placed via hole-rescue (placed: ${nfpRescueResult.placed}/${nfpRescueResult.requested})`);
+    assert(nfpRescueResult.sheets.length === 1, 'Everything fit on a single sheet');
+
+    const nfpRescueSheetResult = nfpRescueResult.sheets[0];
+    const nfpHostIndex = nfpRescueSheetResult.placements.findIndex((p) => p.partId === nfpHostPart.id);
+    assert(nfpHostIndex !== -1, 'Host placement found on the sheet');
+    const nfpRescuedPlacements = nfpRescueSheetResult.placements.filter((p) => p.nestedInHoleOfPartId === nfpHostPart.id);
+    assert(nfpRescuedPlacements.length === 1, `Small part is tagged as hole-rescued into the host's hole (got ${nfpRescuedPlacements.length})`);
+
+    let nfpOrderOk = true;
+    nfpRescueSheetResult.placements.forEach((p, i) => {
+      if (p.nestedInHoleOfPartId && i > nfpHostIndex) nfpOrderOk = false;
+    });
+    assert(nfpOrderOk, 'Cut-order invariant holds: the hole-rescued instance precedes its host in placement array order');
+
+    const nfpHostPlacement = nfpRescueSheetResult.placements[nfpHostIndex];
+    const nfpPlacedHolePolygon = translate(rotateAbout(nfpHoleOutline, nfpHostPlacement.rotationDeg, centroid(nfpHostOutline)), nfpHostPlacement.x, nfpHostPlacement.y);
+    const nfpRescuedOutline = reconstructPlacedOutline(nfpSmallPart, nfpRescuedPlacements[0]);
+    assert(polygonContainsPolygon(nfpPlacedHolePolygon, nfpRescuedOutline), 'The rescued small part is fully contained within the host\'s real (placed) hole polygon');
+    assert(polygonMinDistance(nfpRescuedOutline, nfpPlacedHolePolygon) >= nfpRescueSheet.spacing - 1e-4, `The rescued small part maintains at least ${nfpRescueSheet.spacing}mm clearance from the hole boundary`);
+
+    const nfpRescueOutlines = nfpRescueSheetResult.placements.map((pl) => ({
+      partId: pl.partId,
+      nested: pl.nestedInHoleOfPartId,
+      outline: reconstructPlacedOutline(pl.partId === nfpHostPart.id ? nfpHostPart : nfpSmallPart, pl),
+    }));
+    let nfpRescueCollisions = 0;
+    for (let i = 0; i < nfpRescueOutlines.length; i++) {
+      for (let j = i + 1; j < nfpRescueOutlines.length; j++) {
+        const a = nfpRescueOutlines[i];
+        const b = nfpRescueOutlines[j];
+        const isHostChildPair = (a.nested === b.partId && b.partId === nfpHostPart.id) || (b.nested === a.partId && a.partId === nfpHostPart.id);
+        if (isHostChildPair) continue;
+        if (polygonsCollide(a.outline, b.outline, nfpRescueSheet.spacing)) nfpRescueCollisions++;
+      }
+    }
+    assert(nfpRescueCollisions === 0, 'Zero real collisions on the sheet, excluding the expected host<->rescued-child containment pair');
+  }
 
   // ---------------------------------------------------------------------------
   // SUMMARY

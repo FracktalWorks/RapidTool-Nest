@@ -18,6 +18,10 @@ export * from './export/svgWriter';
 // barrel narrow avoids that landmine for anyone importing both.
 export { nestBLF, DEFAULT_BEND_CLEARANCE_MM } from './algorithms/nestBLF';
 export * from './algorithms/holeSubNest';
+// `nestNFP` — the precision-over-speed alternative engine (same narrow,
+// explicit style as `nestBLF` above; its own internal `NfpPlacedInstance`/
+// `NfpSheetState` bookkeeping stays file-private, nothing else needs it).
+export { nestNFP } from './nfp/nestNFP';
 export * from './remnant/remnant';
 export * from './common-cut/commonCut';
 export * from './common-cut/commonCutWriter';

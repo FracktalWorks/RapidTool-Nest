@@ -30,12 +30,12 @@
  * the single lowest available y on the whole sheet.
  *
  * Instances are expanded once, then placed in one of a few candidate orders
- * (`ORDERING_STRATEGIES` below — area-descending is the default/v1 original,
- * rotation-invariant unlike bbox area). For each instance: try every
- * already-open shelf (most-recent `SHELF_WINDOW` only, see below) at every
- * allowed rotation, and take the shelf+rotation with the least wasted
- * height (best-fit) among those that actually fit width-wise; only if none
- * do, open a new shelf directly above
+ * (`ORDERING_STRATEGIES`, `placementUtils.ts` — area-descending is the
+ * default/v1 original, rotation-invariant unlike bbox area). For each
+ * instance: try every already-open shelf (most-recent `SHELF_WINDOW` only,
+ * see below) at every allowed rotation, and take the shelf+rotation with the
+ * least wasted height (best-fit) among those that actually fit width-wise;
+ * only if none do, open a new shelf directly above
  * the highest existing one, picking whichever allowed rotation gives the
  * new shelf the smallest height (leaves the most room for further shelves
  * above it). Within one shelf, items sit side by side along a fixed floor
@@ -72,14 +72,15 @@
  * Bend clearance: a part with a bend line (`Part.bendLines`, docs/PRD.md
  * §5/§6) needs more room from its neighbors than the plain kerf spacing —
  * the press brake has to swing the flange without fouling whatever's next
- * to it. `effectiveSpacing()` widens the *required* spacing for a given
- * pair to `DEFAULT_BEND_CLEARANCE_MM` whenever either side has a bend line,
- * applied everywhere `spacing` already gates a decision (the bbox
- * pre-filter, the exact hull check, and shelf x-candidate generation) — so
- * a bend-bearing part transparently gets a bigger gap without a separate
- * code path. Deliberately isotropic (extra room on every side, not just
- * perpendicular to the actual bend axis) and a single fixed default, not
- * computed from real press-brake geometry — the confirmed v1 scope here.
+ * to it. `effectiveSpacing()` (`placementUtils.ts`) widens the *required*
+ * spacing for a given pair to `DEFAULT_BEND_CLEARANCE_MM` whenever either
+ * side has a bend line, applied everywhere `spacing` already gates a
+ * decision (the bbox pre-filter, the exact hull check, and shelf
+ * x-candidate generation) — so a bend-bearing part transparently gets a
+ * bigger gap without a separate code path. Deliberately isotropic (extra
+ * room on every side, not just perpendicular to the actual bend axis) and a
+ * single fixed default, not computed from real press-brake geometry — the
+ * confirmed v1 scope here.
  *
  * Windowing, and why both the shelf search AND the per-shelf x-candidate
  * search are bounded to the most recent `SHELF_WINDOW` (shelves, or items
@@ -132,62 +133,48 @@
  * and column-agnostic, so a bookkeeping mistake here could waste placement
  * opportunities but can never let a real overlap through.
  *
- * Still short of true no-fit-polygon nesting (`nestNFP`, docs/PRD.md §9.2's
- * still-open v1.1 upgrade — see the PRD's reconsideration of whether NFP is
- * even the right next algorithm family, not assumed) in the ways already
- * documented before this shelf rewrite: vertex-based candidates approximate
- * the touching positions NFP would compute exactly, and shelf packing means
- * an item's bottom always sits flush on its shelf's floor, so it can't
- * nestle vertically within its own row the way true NFP could — within-row
- * tightness now comes only from the x-axis hull-vertex search. Two remaining
- * gaps are, however, real, bounded mitigations rather than open gaps:
- * collision uses each concave part's *real outline*, not its hull, once its
- * hull is more than `CONCAVITY_AREA_RATIO` bigger than its true area — so a
+ * NFP (`nfp/nestNFP.ts`, docs/PRD.md §9.2's v1.1 upgrade) is a separate,
+ * independent placement engine, not a successor that replaces this file —
+ * `nestBLF` has no plug-in point for an alternate placement strategy, and
+ * both algorithms are expected to coexist behind a user-facing choice. This
+ * file's remaining documented gaps versus true NFP: vertex-based candidates
+ * approximate the touching positions NFP would compute exactly, and shelf
+ * packing means an item's bottom always sits flush on its shelf's floor, so
+ * it can't nestle vertically within its own row the way true NFP could —
+ * within-row tightness now comes only from the x-axis hull-vertex search.
+ * Two mitigations already narrow the gap without being NFP-exact: collision
+ * uses each concave part's *real outline*, not its hull, once its hull is
+ * more than `CONCAVITY_AREA_RATIO` bigger than its true area (so a
  * Z-bracket/notched part's neighbors can tuck as close as the real geometry
- * allows, not just during the downward-compaction pass (which already used
- * real outlines) but during the placement search itself. And
- * `rotationAllowed: 'free'` searches 8 angles (`FREE_ROTATIONS`), not 4.
- * Neither is NFP-exact (NFP finds the single best-fitting point and angle;
- * this still only tries a fixed, discrete candidate/angle set), but both
- * close a real gap between this algorithm and what it claims to do.
- * Multi-start ordering (`ORDERING_STRATEGIES`, `nestBLF` below) is the other
- * half of this round's improvement — not a collision/rotation fix, but
- * borrowed directly from how SVGnest/Deepnest search placement order,
- * bounded to a few fixed heuristics instead of a full genetic algorithm.
+ * allows, not just during the downward-compaction pass), and
+ * `rotationAllowed: 'free'` searches 8 angles (`FREE_ROTATIONS`,
+ * `placementUtils.ts`), not 4. Multi-start ordering (`ORDERING_STRATEGIES`,
+ * `nestBLF` below) is the other half of this file's own improvement over
+ * the original v1 — not a collision/rotation fix, but borrowed directly
+ * from how SVGnest/Deepnest search placement order, bounded to a few fixed
+ * heuristics instead of a full genetic algorithm.
  */
 import type { NestResult, NestSheet, Part, Placement, Point, Polygon, SheetConfig } from '../types';
-import { area, boundingBox, boundingBoxMin, convexHull, FLOAT_EPSILON_MM, perimeterLength, polygonsCollide, rotate, translate } from '../geometry/polygon';
+import { boundingBox, boundingBoxMin, convexHull, FLOAT_EPSILON_MM, polygonsCollide, rotate, translate } from '../geometry/polygon';
 import { subNestIntoHoles, packInstancesIntoHost, type SubNestResult, type HostCandidate } from './holeSubNest';
+import {
+  effectiveSpacing,
+  candidateRotations,
+  expandInstancesRaw,
+  instancesFromPlacements,
+  buildInstanceOrderings,
+  usableSheetConfig,
+  ORDERING_STRATEGIES,
+  rectsOverlap,
+  spliceSubNestResultsBeforeHosts,
+  type Instance,
+  type PlacedRect,
+} from './placementUtils';
 
-/**
- * `rotationAllowed: 'free'` means any angle, so collapsing it to the same 4
- * cardinal angles as a *fixed* 4-way part silently throws that away. True
- * continuous rotation is NFP territory (this is still a bbox/shelf-based
- * search, which only needs an axis-aligned bbox per candidate angle — it
- * doesn't require the angle itself to be cardinal), so a coarser middle
- * ground: 8 angles at 45° instead of 4 at 90°. This doubles the
- * rotation-loop cost for 'free' parts only (fixed-rotation parts are
- * untouched — `candidateRotations` still returns exactly
- * `part.rotationAllowed` for those), which is the right place to spend
- * extra search budget since those parts have no other constraint narrowing
- * their orientation.
- */
-const FREE_ROTATIONS = Array.from({ length: 8 }, (_, i) => i * 45);
-
-/**
- * How much bigger a part's convex hull is allowed to be than its real
- * outline area before the placement search switches from hull-vs-hull to
- * outline-vs-outline collision for that part. Below this ratio the hull is
- * essentially the same shape (a tessellated circle/arc is already convex,
- * so its hull has ~the same area as its outline) and hull collision stays
- * exact *and* cheap — no reason to pay for the pricier outline check. Above
- * it, the part has a real concavity (a notch, a Z-bracket's inside corner)
- * that hull padding was forcing extra, unnecessary clearance around — see
- * `polygon.ts`'s own `polygonsCollide` comment on why hull was chosen as the
- * default proxy in the first place, and the file-header paragraph above on
- * why this targeted exception doesn't reintroduce that cost broadly.
- */
-const CONCAVITY_AREA_RATIO = 1.03;
+// Re-exported for `index.ts`'s barrel and `holeSubNest.ts`'s direct
+// `from './nestBLF'` import of these same names.
+export { DEFAULT_BEND_CLEARANCE_MM, effectiveSpacing } from './placementUtils';
+export type { Instance, PlacedRect } from './placementUtils';
 
 /**
  * Multi-start only pays for itself on jobs small enough that tripling the
@@ -199,28 +186,6 @@ const CONCAVITY_AREA_RATIO = 1.03;
  * could otherwise scale with job size, not just the ones already bounded.
  */
 const MULTI_START_INSTANCE_LIMIT = 300;
-
-/**
- * A part with a bend line needs more room from its neighbors than plain
- * `sheet.spacing` (a kerf gap) provides — the press brake's tooling has to
- * swing the flange up or down without fouling whatever's placed next to it.
- * Deliberately isotropic (extra clearance on *every* side of a bent part,
- * not just perpendicular to its actual bend axis) rather than computing a
- * precise directional margin: this is the confirmed v1 scope — "a fixed
- * default, adjustable later" — not an attempt at exact press-brake
- * clearance geometry, which would also need to know which way each bend
- * folds (up/down), information a bend line's coordinates alone don't carry.
- * Revisit with real per-bend-direction geometry if the fixed default proves
- * wrong in practice.
- */
-export const DEFAULT_BEND_CLEARANCE_MM = 20;
-
-export interface PlacedRect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
 
 export interface PlacedInstance {
   rect: PlacedRect;
@@ -241,29 +206,9 @@ export interface PlacedInstance {
    * `holeSubNest.ts` builds its own `PlacedInstance` literals for instances
    * it places, which are never re-examined by this file's placement search
    * once hole sub-nesting runs, so they can safely default to "use hull").
-   * See `CONCAVITY_AREA_RATIO` above.
+   * See `placementUtils.ts`'s `CONCAVITY_AREA_RATIO`.
    */
   collisionIsConcave?: boolean;
-}
-
-/**
- * The spacing two instances actually need apart — the base kerf gap, widened
- * to bend clearance if either one has a bend line. Three-way behavior for
- * `bendClearance`: `undefined` (no explicit setting) uses
- * `DEFAULT_BEND_CLEARANCE_MM`; a positive value uses that value; `0`
- * (the "match spacing" case — this is what `sheetStore`'s real default and
- * the Sheet Setup toggle actually send, never `undefined`) falls back to
- * `baseSpacing`. `undefined` and `0` are deliberately NOT equivalent here.
- */
-export function effectiveSpacing(
-  aHasBendLines: boolean,
-  bHasBendLines: boolean,
-  baseSpacing: number,
-  bendClearance?: number,
-): number {
-  if (!aHasBendLines && !bHasBendLines) return baseSpacing;
-  const clearance = bendClearance !== undefined ? (bendClearance > 0 ? bendClearance : baseSpacing) : DEFAULT_BEND_CLEARANCE_MM;
-  return Math.max(baseSpacing, clearance);
 }
 
 interface Shelf {
@@ -292,72 +237,6 @@ export interface SheetState {
   placed: PlacedInstance[];
   placements: Placement[];
   columns: Column[];
-}
-
-export interface Instance {
-  partId: string;
-  outline: Polygon;
-  areaValue: number;
-  rotations: number[];
-  hasBendLines: boolean;
-  /** See `CONCAVITY_AREA_RATIO` above — precomputed once per part, not per candidate, since it only depends on the unrotated outline. */
-  collisionIsConcave: boolean;
-}
-
-function candidateRotations(part: Part): number[] {
-  if (part.rotationAllowed === 'free') return FREE_ROTATIONS;
-  return part.rotationAllowed.length > 0 ? part.rotationAllowed : [0];
-}
-
-/**
- * The per-part fields of an `Instance` that don't depend on which specific
- * copy (quantity index, or — for `instancesFromPlacements` below — which
- * already-placed Placement) is being built. Shared by `expandInstancesRaw`
- * (fresh, not-yet-placed instances) and `instancesFromPlacements` (the hole
- * backfill pass's candidate pool, built from instances already placed
- * elsewhere) so the area/rotation/concavity derivation can't drift between
- * the two call sites.
- */
-function instanceTemplateForPart(part: Part): Pick<Instance, 'areaValue' | 'rotations' | 'hasBendLines' | 'collisionIsConcave'> {
-  const areaValue = Math.abs(area(part.outline));
-  const rotations = candidateRotations(part);
-  const hasBendLines = (part.bendLines?.length ?? 0) > 0;
-  const hullArea = Math.abs(area(convexHull(part.outline)));
-  const collisionIsConcave = hullArea > areaValue * CONCAVITY_AREA_RATIO;
-  return { areaValue, rotations, hasBendLines, collisionIsConcave };
-}
-
-/** Every requested instance, unsorted — the common expansion every ordering strategy below sorts differently. */
-function expandInstancesRaw(parts: Part[]): Instance[] {
-  const instances: Instance[] = [];
-  for (const part of parts) {
-    if (part.quantity <= 0) continue;
-    const template = instanceTemplateForPart(part);
-    for (let i = 0; i < part.quantity; i++) {
-      instances.push({ partId: part.id, outline: part.outline, ...template });
-    }
-  }
-  return instances;
-}
-
-/**
- * Turns already-placed *regular* instances (not hosts, not already
- * hole-nested) into an `Instance[]` candidate pool — the hole backfill pass
- * below's equivalent of `expandInstancesRaw`, except the source is "already
- * placed somewhere ordinary" rather than "not yet placed at all". Lets
- * `subNestIntoHoles` (unmodified) be reused as-is for backfill: it doesn't
- * care whether a candidate instance is fresh or a relocation, only that it's
- * a valid `Instance`.
- */
-function instancesFromPlacements(placements: Placement[], parts: Part[]): Instance[] {
-  const partsById = new Map(parts.map((p) => [p.id, p]));
-  const instances: Instance[] = [];
-  for (const placement of placements) {
-    const part = partsById.get(placement.partId);
-    if (!part) continue;
-    instances.push({ partId: part.id, outline: part.outline, ...instanceTemplateForPart(part) });
-  }
-  return instances;
 }
 
 /**
@@ -406,93 +285,6 @@ function deriveShelfSlivers(state: SheetState): HostCandidate[] {
   }
   slivers.sort((a, b) => b.bboxWidth * b.bboxHeight - a.bboxWidth * a.bboxHeight);
   return slivers;
-}
-
-/**
- * Splices each hole-sub-nest result into `state.placed`/`state.placements`
- * immediately before its host — the cut-order guarantee writer.ts/
- * svgWriter.ts rely on (see holeSubNest.ts's header). Shared by the rescue
- * pass and the backfill pass in `runWithInstances` below, since both produce
- * the same `SubNestResult[]` shape and need the identical splice.
- */
-function spliceSubNestResultsBeforeHosts(state: SheetState, results: SubNestResult[]): void {
-  const insertionsByHost = new Map<Placement, SubNestResult[]>();
-  for (const result of results) {
-    const list = insertionsByHost.get(result.insertBeforeHost);
-    if (list) list.push(result);
-    else insertionsByHost.set(result.insertBeforeHost, [result]);
-  }
-
-  const newPlaced: PlacedInstance[] = [];
-  const newPlacements: Placement[] = [];
-  for (let i = 0; i < state.placements.length; i++) {
-    const hostPlacement = state.placements[i];
-    for (const result of insertionsByHost.get(hostPlacement) ?? []) {
-      newPlaced.push(result.placed);
-      newPlacements.push(result.placement);
-    }
-    newPlaced.push(state.placed[i]);
-    newPlacements.push(hostPlacement);
-  }
-  state.placed = newPlaced;
-  state.placements = newPlacements;
-}
-
-/**
- * Multi-start ordering (the SVGnest/Deepnest family's own placement-order
- * search, bounded to a few fixed heuristics instead of a full genetic
- * algorithm — see `nestBLF` below for the "run each, keep the best" loop).
- * Largest-area-first (the original v1 default) is usually right, but isn't
- * always: a long, thin part can have a small area yet dominate shelf height
- * or sheet width if placed late, so trying it first sometimes packs tighter.
- * Three cheap, distinct heuristics — not an attempt to approximate a true
- * search — chosen to be maximally different from each other rather than
- * minor variations of the same idea.
- */
-const ORDERING_STRATEGIES: Array<(a: Instance, b: Instance) => number> = [
-  (a, b) => b.areaValue - a.areaValue,
-  (a, b) => perimeterLength(b.outline) - perimeterLength(a.outline),
-  (a, b) => {
-    const am = boundingBox(a.outline);
-    const bm = boundingBox(b.outline);
-    return Math.max(bm.width, bm.height) - Math.max(am.width, am.height);
-  },
-];
-
-function buildInstanceOrderings(parts: Part[]): Instance[][] {
-  const raw = expandInstancesRaw(parts);
-  return ORDERING_STRATEGIES.map((cmp) => [...raw].sort(cmp));
-}
-
-/**
- * This pre-filter's whole job is to let `candidateCollides` skip the exact
- * polygon check when it's *confident* two bboxes are already `spacing`
- * apart — but a shelf x-candidate is deliberately constructed as "neighbor's
- * right edge + spacing", i.e. exactly on that boundary, and accumulated
- * rotate/translate float error can land a hair under the true value. If
- * this pre-filter is too optimistic there, it skips the exact check
- * entirely and a real (if microscopic) violation slips through with no
- * second chance to catch it. Requiring a bit more margin than the bare
- * `spacing` before confidently calling something "clear" (matching
- * `polygonsCollide`'s own `FLOAT_EPSILON_MM`-relative tolerance, shared
- * from `geometry/polygon.ts`) means a borderline case falls through to the
- * exact check instead, which is where this bug actually surfaced on a real
- * shop file.
- */
-function rectsOverlap(a: PlacedRect, b: PlacedRect, spacing: number): boolean {
-  const margin = spacing - FLOAT_EPSILON_MM;
-  return !(
-    a.x + a.width + margin <= b.x ||
-    b.x + b.width + margin <= a.x ||
-    a.y + a.height + margin <= b.y ||
-    b.y + b.height + margin <= a.y
-  );
-}
-
-/** The x-only half of `rectsOverlap` — used by `compactSheetPlacementsDownward` to pre-filter which settled neighbors could possibly block a downward slide, independent of the y value being probed (see that function). */
-function xRangesOverlap(a: PlacedRect, b: PlacedRect, spacing: number): boolean {
-  const margin = spacing - FLOAT_EPSILON_MM;
-  return !(a.x + a.width + margin <= b.x || b.x + b.width + margin <= a.x);
 }
 
 /** See this file's header comment — bounds both the shelf search and the per-shelf item search to keep total cost quadratic, not cubic, in placed-instance count. */
@@ -580,7 +372,7 @@ function generateShelfXCandidates(
   return Array.from(xs).sort((a, b) => a - b);
 }
 
-/** Lowest-x fitting, collision-free position for a rotated candidate sitting on shelf floor `shelfY`, within `[columnXStart, columnRight)`, or null if none fit. `candidateShape` is the instance's rotated hull, or its rotated outline for a concave part (see `CONCAVITY_AREA_RATIO`) — the caller decides which. */
+/** Lowest-x fitting, collision-free position for a rotated candidate sitting on shelf floor `shelfY`, within `[columnXStart, columnRight)`, or null if none fit. `candidateShape` is the instance's rotated hull, or its rotated outline for a concave part (see `placementUtils.ts`'s `CONCAVITY_AREA_RATIO`) — the caller decides which. */
 function findXOnShelf(
   xs: number[],
   candidateShape: Polygon,
@@ -815,6 +607,12 @@ function partFitsSheetInSomeRotation(part: Part, sheet: SheetConfig): boolean {
   });
 }
 
+/** The x-only half of `rectsOverlap` — used by `compactSheetPlacementsDownward` to pre-filter which settled neighbors could possibly block a downward slide, independent of the y value being probed (see that function). */
+function xRangesOverlap(a: PlacedRect, b: PlacedRect, spacing: number): boolean {
+  const margin = spacing - FLOAT_EPSILON_MM;
+  return !(a.x + a.width + margin <= b.x || b.x + b.width + margin <= a.x);
+}
+
 /**
  * Downward gravity compaction pass:
  * Takes the shelf-placed instances and slides them downward along Y as far
@@ -889,26 +687,6 @@ export function compactSheetPlacementsDownward(state: SheetState, sheet: SheetCo
     }
     settledIndices.push(idx);
   }
-}
-
-/**
- * `borderGap` (real stock margin — clamping allowance, warped/scrap edge
- * material) is applied by running the whole algorithm against an inset
- * "usable" rectangle instead of threading an offset through every shelf/x-
- * candidate/collision computation below — `usableSheet.width/height` shrink
- * by `2*borderGap`, everything else (shelves, candidates, collision) stays
- * in that frame unmodified, and the border offset is added back exactly
- * once, to each final `Placement.{x,y}`, when translating out to sheet-
- * absolute coordinates. This keeps `borderGap` a pure coordinate-frame
- * shift rather than a pervasive parameter change.
- */
-function usableSheetConfig(sheet: SheetConfig): SheetConfig {
-  const borderGap = Math.max(0, sheet.borderGap);
-  return {
-    ...sheet,
-    width: Math.max(0, sheet.width - 2 * borderGap),
-    height: Math.max(0, sheet.height - 2 * borderGap),
-  };
 }
 
 /**
@@ -1198,14 +976,14 @@ export function nestBLF(parts: Part[], sheet: SheetConfig): NestResult {
   const usableSheet = usableSheetConfig(sheet);
   const maxSheets = Math.max(1, sheet.sheetCount);
 
-  // Multi-start ordering (see `ORDERING_STRATEGIES` above): run the full
-  // pipeline once per candidate ordering and keep whichever placed the most
-  // instances, using fewest sheets and least vertical extent as tiebreakers
-  // — the same fitness priority SVGnest's own GA uses (fewest unplaceable,
-  // then fewest bins, then narrowest/most-compact result), just searched
-  // over a few fixed heuristics instead of a genetic algorithm. Bounded by
-  // `MULTI_START_INSTANCE_LIMIT` so a large job's latency doesn't triple for
-  // a proportionally smaller quality gain.
+  // Multi-start ordering (see `ORDERING_STRATEGIES`, `placementUtils.ts`):
+  // run the full pipeline once per candidate ordering and keep whichever
+  // placed the most instances, using fewest sheets and least vertical
+  // extent as tiebreakers — the same fitness priority SVGnest's own GA uses
+  // (fewest unplaceable, then fewest bins, then narrowest/most-compact
+  // result), just searched over a few fixed heuristics instead of a genetic
+  // algorithm. Bounded by `MULTI_START_INSTANCE_LIMIT` so a large job's
+  // latency doesn't triple for a proportionally smaller quality gain.
   const orderings = requested <= MULTI_START_INSTANCE_LIMIT
     ? buildInstanceOrderings(parts)
     : [expandInstancesRaw(parts).sort(ORDERING_STRATEGIES[0])];

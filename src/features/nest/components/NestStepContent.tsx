@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { Button, Card, Badge } from '@rapidtool/cad-ui';
 import { AlertTriangle, CheckCircle2, Sparkles, Plus, Layers } from 'lucide-react';
@@ -9,6 +9,14 @@ import { useNest } from '../hooks/useNest';
 
 export function NestStepContent() {
   const { status, error, generate, cancel } = useNest();
+  // Manual opt-in only (no auto-routing) — the user's own explicit rollout
+  // choice for the new NFP engine. Local, not store-global: this is a
+  // per-click choice for the Nest step's own button(s), not a setting other
+  // `useNest()` instances (Viewport2D's live preview, Review's own re-nest)
+  // need to inherit — the preview in particular must stay on the fast
+  // default regardless, since it reruns on every input change.
+  const [precise, setPrecise] = useState(false);
+  const algorithm = precise ? 'nfp' : undefined;
   const result = useNestStore((s) => s.result);
   const parts = useNestStore((s) => s.parts);
   // Store-global (src/stores/nestStore.ts) — a run started from Viewport2D's
@@ -53,9 +61,21 @@ export function NestStepContent() {
           Cancel Nesting
         </Button>
       ) : (
-        <Button className="w-full" onClick={() => generate()}>
+        <Button className="w-full" onClick={() => generate(undefined, algorithm)}>
           {result ? 'Re-Nest' : 'Nest'}
         </Button>
+      )}
+
+      {!isNestingGlobally && (
+        <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={precise}
+            onChange={(e) => setPrecise(e.target.checked)}
+            className="accent-primary"
+          />
+          Precise Nest (slower, tighter packing — true no-fit-polygon placement)
+        </label>
       )}
 
       {isNestingGlobally && (
@@ -95,7 +115,7 @@ export function NestStepContent() {
           <div className="pt-1 space-y-2">
             <Button
               className="w-full text-xs gap-1.5 h-8 bg-primary text-primary-foreground hover:bg-primary/90 font-medium cursor-pointer"
-              onClick={() => generate(estimatedSheets)}
+              onClick={() => generate(estimatedSheets, algorithm)}
               title={`Provision ${estimatedSheets} sheets and re-run nest`}
             >
               <Sparkles className="h-3.5 w-3.5" />
@@ -105,7 +125,7 @@ export function NestStepContent() {
             <Button
               variant="outline"
               className="w-full text-xs gap-1.5 h-8 border-border hover:bg-secondary cursor-pointer"
-              onClick={() => generate(sheet.sheetCount + 1)}
+              onClick={() => generate(sheet.sheetCount + 1, algorithm)}
               title="Add 1 additional sheet and re-nest"
             >
               <Plus className="h-3.5 w-3.5" />
