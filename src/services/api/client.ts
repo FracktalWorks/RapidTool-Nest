@@ -112,9 +112,6 @@ class ApiClient {
   }
 
   // Auth is fully cookie-based — no token values are stored client-side.
-  public getAccessToken(): string | null { return null; }
-  public getRefreshToken(): string | null { return null; }
-  public setTokens(_accessToken: string, _refreshToken?: string | null): void { /* cookie-only */ }
   public clearTokens(): void {
     localStorage.removeItem('accessToken');
     localStorage.removeItem('refreshToken');
@@ -126,11 +123,8 @@ class ApiClient {
 const apiClientInstance = new ApiClient();
 
 export const apiClient = {
-  instance:        apiClientInstance.instance,
-  getAccessToken:  () => apiClientInstance.getAccessToken(),
-  getRefreshToken: () => apiClientInstance.getRefreshToken(),
-  setTokens:       (accessToken: string, refreshToken?: string | null) => apiClientInstance.setTokens(accessToken, refreshToken),
-  clearTokens:     () => apiClientInstance.clearTokens(),
+  instance:    apiClientInstance.instance,
+  clearTokens: () => apiClientInstance.clearTokens(),
 };
 
 export default apiClient.instance;

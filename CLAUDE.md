@@ -9,7 +9,7 @@ Three-layer monorepo, same shape as Fixture/SoftJaws/ShadowBox, plus one new pac
 ```
 src/                      ← nest domain (parts, sheet, workflow)
 packages/cad-ui/          ← generic React UI (layout, primitives, branding) — copied from a sibling
-packages/cad-core/        ← pure 3D/mesh algorithms — reused narrowly (file-download, bbox math only)
+packages/cad-core/        ← pure 3D/mesh algorithms — reused narrowly (file-download only)
 packages/nest-core/       ← pure 2D nesting compute: DXF I/O, polygon math, BLF/NFP algorithms — NEW, this repo's own package
 packages/storage/         ← project persistence (autosave, session) — copied from Fixture/ShadowBox, Phase 2
 ```
@@ -128,6 +128,20 @@ npm run test:e2e           # Playwright — tests/e2e/*.spec.ts, drives the real
 ```
 
 The `nest-verifier` agent (in `.claude/agents/`) runs the typecheck plus an invariant + anti-pattern grep. Invoke via `/verify` after non-trivial changes.
+
+---
+
+## Metorite — tie every code change to a task
+
+Work is tracked in the Metorite project **RapidTool: Nest2D** (`b78c6577-f6b9-4a25-9f1d-0c2b6b77ede2`). The open roadmap is the epic **#1322 "Nest: remaining Phase 2 & 3 roadmap"** — `get_plan` on it gives the next ready slice. Sessions that only read or answer need no task.
+
+1. `my_work` at session start; take the top row.
+2. Work asked for in chat: `search_tasks` first, else `create_task` in the project above (under #1322 if it's roadmap work, with a **Done when:** line).
+3. `claim_task` → `get_task_context` → work, posting a `post_agent_activity` thought about once a minute.
+4. Branch name carries the task's `short_id`; PR description carries its `url`; `add_task_reference` for both.
+5. End with exactly one disposition: `set_task_status` to Done, `ask_on_task`, or `release_task` (comment done / left / next first). Then `finish_agent_run`.
+
+Keep `PROGRESS.md` and Metorite in step: a new Known issue or "What's next" item gets a task; a task moved to Done gets its PROGRESS.md entry.
 
 ---
 

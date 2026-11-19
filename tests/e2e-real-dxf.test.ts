@@ -1100,6 +1100,65 @@ async function runEndToEndTests() {
   }
 
   // ---------------------------------------------------------------------------
+  // SUITE 13: Compaction Must Never Create a New Collision With a
+  // Not-Yet-Processed Neighbor (Real 14-Part Job, nestBLF)
+  // ---------------------------------------------------------------------------
+  // Regression for `compactSheetPlacementsDownward` — see that function's own
+  // doc comment in nestBLF.ts for the invariant this guards. This exact
+  // 14-file/1250x1390mm combination is the smallest real-world reproduction
+  // found — smaller subsets of the same real files don't reproduce it, since
+  // the bug needs the full real shelf/column crowding from this specific job.
+  console.log('\n--- SUITE 13: Compaction Never Collides With a Not-Yet-Settled Neighbor (Real 14-Part Job) ---');
+  {
+    const suite13Files = [
+      'X&Y AXIS LIMIT SWITCH.dxf',
+      'XYZ_Motor_Separation_T_1.2mm.dxf',
+      'XY_Block_Sheetmetal LEFT_T_1.2mm.dxf',
+      'XY_Block_Sheetmetal RIGHT_T_1.2mm.dxf',
+      'XY_Stage_Sheetmetal_T_1.2mm.dxf',
+      'XY_Tensioner_Idler_Holder QTY2.dxf',
+      'XY_Tensioner_Nut_Holder QTY2.dxf',
+      'Z_Frame 1_T_1.2mm.dxf',
+      'Z_Frame_2_T_1.2mm.dxf',
+      'Z_Frame_3_T_1.2mm.dxf',
+      'Z_Frame_4_T_1.2mm.dxf',
+      'Z_Stage_Sheetmetal_Center_T_1.2mm.dxf',
+      'Z_Stage_Sheetmetal_Side_Brace_Mirror_T_1.2mm.dxf',
+      'Z_Stage_Sheetmetal_Side_Brace_T_1.2mm.dxf',
+    ];
+    for (const f of suite13Files) {
+      assert(fs.existsSync(path.join(FIXTURES_DIR, f)), `Fixture exists on disk: ${f}`);
+    }
+
+    const suite13Parts: Part[] = suite13Files.map((f, i) => {
+      const content = fs.readFileSync(path.join(FIXTURES_DIR, f), 'utf-8');
+      const part = { ...parseDXF(content).parts[0], id: `suite13-${i}`, quantity: 1 };
+      populatePartCaches(part);
+      return part;
+    });
+    const suite13PartsById = new Map(suite13Parts.map((p) => [p.id, p]));
+    const suite13Sheet: SheetConfig = { width: 1250, height: 1390, spacing: 3, borderGap: 5, sheetCount: 1 };
+
+    const suite13Result = nestBLF(suite13Parts, suite13Sheet);
+    assert(suite13Result.placed === 14 && suite13Result.requested === 14, `All 14 real parts placed (placed: ${suite13Result.placed}/${suite13Result.requested})`);
+    assert(suite13Result.sheets.length === 1, 'Everything fit on a single sheet');
+
+    let suite13Collisions = 0;
+    for (const sheetRes of suite13Result.sheets) {
+      const trueOutlines = sheetRes.placements.map((pl) => reconstructPlacedOutline(suite13PartsById.get(pl.partId)!, pl));
+      for (let i = 0; i < sheetRes.placements.length; i++) {
+        for (let j = i + 1; j < sheetRes.placements.length; j++) {
+          const a = sheetRes.placements[i];
+          const b = sheetRes.placements[j];
+          if (a.nestedInHoleOfPartId === b.partId || b.nestedInHoleOfPartId === a.partId) continue;
+          if (polygonsCollide(trueOutlines[i], trueOutlines[j], suite13Sheet.spacing)) suite13Collisions++;
+        }
+      }
+    }
+    assert(suite13Collisions === 0, 'Zero real collisions across all pairwise checks on the real 14-part job, post-compaction');
+  }
+
+  // ---------------------------------------------------------------------------
   // SUMMARY
   // ---------------------------------------------------------------------------
   console.log('\n===============================================================');

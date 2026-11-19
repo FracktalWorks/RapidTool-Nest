@@ -19,7 +19,7 @@ export function ImportThumbnailGrid() {
   return (
     <div className="h-full w-full overflow-auto bg-secondary/30">
       <div className="sticky top-0 z-10 border-b border-border bg-card/90 px-4 py-2 text-xs text-muted-foreground backdrop-blur-sm">
-        {parts.length} imported part{parts.length === 1 ? '' : 's'}
+        {parts.length} part{parts.length === 1 ? '' : 's'} imported
       </div>
 
       {parts.length === 0 ? (

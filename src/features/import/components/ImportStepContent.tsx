@@ -18,8 +18,13 @@ import { LayerMappingCard } from './LayerMappingCard';
 import { SAMPLE_SHEET_METAL_FIXTURES, type SampleFixture } from '../sampleFixtures';
 import { ingestParsedParts, type PartEntry } from '../utils/ingestParsedParts';
 
-/** docs/PRD.md §10 — starting bar borrowed from nest2d, revisit once real usage data exists. */
-const MAX_FILES = 20;
+/**
+ * No cap on file COUNT per batch — the browser's own file picker has none
+ * either, and `handleFiles`' per-file `await file.text()` loop already
+ * yields to the browser between files, keeping a large batch responsive
+ * without needing one. The per-file size check below still guards against
+ * a single malformed/huge file.
+ */
 const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024;
 
 /** Merges each file's already-computed layer summary — cheap, no DXF re-parse (see `dxfLayerInfoCache`'s own comment for why that matters). */
@@ -71,12 +76,6 @@ export function ImportStepContent() {
     async (fileList: FileList | null) => {
       if (!fileList || fileList.length === 0) return;
       const files = Array.from(fileList);
-
-      if (files.length > MAX_FILES) {
-        setErrors([`Too many files selected (${files.length}) — max ${MAX_FILES} at once.`]);
-        setWarnings([]);
-        return;
-      }
 
       setIsImporting(true);
       const newErrors: string[] = [];

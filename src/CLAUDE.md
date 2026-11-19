@@ -31,7 +31,7 @@ React component or hook?
 
 ```
 src/  →  @rapidtool/cad-ui  →  (nothing else in this repo)
-src/  →  @rapidtool/cad-core (narrow: downloadFile, bbox math only — see that package's CLAUDE.md)
+src/  →  @rapidtool/cad-core (narrow: downloadFile only — see that package's CLAUDE.md)
 src/  →  @rapidtool/nest-core (DXF I/O, polygon math, nesting algorithms)
 ```
 

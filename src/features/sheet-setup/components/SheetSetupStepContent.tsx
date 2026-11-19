@@ -104,8 +104,8 @@ export function SheetSetupStepContent() {
   // nesting a handful of small parts onto an oversized sheet and getting a
   // technically-correct but mostly-empty result. Only surfaced once a nest
   // hasn't already run for this config — once `result` exists, the Nest
-  // step's own post-nest "Tighten Sheet to Fit" (grounded in the actual
-  // placements, not an estimate) is the more accurate signal.
+  // step's own post-nest auto-tighten (`applyTightFitAfterNest`, grounded
+  // in the actual placements, not an estimate) has already taken over.
   const sizeRecommendation = useMemo(
     () => recommendSheetSize(requestedParts, spacing, borderGap, SHEET_SIZE_PRESETS),
     [requestedParts, spacing, borderGap],

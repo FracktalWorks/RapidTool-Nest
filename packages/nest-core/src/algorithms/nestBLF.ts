@@ -321,6 +321,7 @@ const MIN_SLIVER_DIM_MM = 10;
  */
 function candidateCollides(
   candidateShape: Polygon,
+  candidateHull: Polygon,
   instanceHasBendLines: boolean,
   dx: number,
   dy: number,
@@ -329,10 +330,28 @@ function candidateCollides(
   baseSpacing: number,
   bendClearance?: number,
 ): boolean {
+  // When the candidate itself isn't concave, `candidateShape` already IS
+  // `candidateHull` — the pre-filter below would then be testing the exact
+  // same hull-vs-hull pair a second time for any neighbor that also isn't
+  // concave (whose own `otherShape` is likewise its hull), so it's skipped
+  // for that combination rather than paying for a check that can't skip
+  // anything the main check below wouldn't already settle just as cheaply.
+  const candidateIsHull = candidateShape === candidateHull;
   let translated: Polygon | null = null;
+  let translatedHull: Polygon | null = null;
   for (const p of placed) {
     const spacing = effectiveSpacing(instanceHasBendLines, p.hasBendLines, baseSpacing, bendClearance);
     if (!rectsOverlap(candidateRect, p.rect, spacing)) continue;
+    // Cheap hull-vs-hull pre-filter before the (possibly much more
+    // expensive, for a concave part with a large real vertex count)
+    // `candidateShape`/`otherShape` check below — see
+    // `compactSheetPlacementsDownward`'s equivalent pre-filter for the full
+    // reasoning (a hull always contains its own outline, so hulls clearing
+    // proves the real shapes clear too, never an approximation).
+    if (!(candidateIsHull && !p.collisionIsConcave)) {
+      if (!translatedHull) translatedHull = translate(candidateHull, dx, dy);
+      if (!polygonsCollide(translatedHull, p.hull, spacing)) continue;
+    }
     if (!translated) translated = translate(candidateShape, dx, dy);
     const otherShape = p.collisionIsConcave ? p.outline : p.hull;
     if (polygonsCollide(translated, otherShape, spacing)) return true;
@@ -376,6 +395,7 @@ function generateShelfXCandidates(
 function findXOnShelf(
   xs: number[],
   candidateShape: Polygon,
+  candidateHull: Polygon,
   instanceHasBendLines: boolean,
   rotatedMin: Point,
   width: number,
@@ -391,7 +411,7 @@ function findXOnShelf(
     const candidateRect: PlacedRect = { x, y: shelfY, width, height };
     const dx = x - rotatedMin.x;
     const dy = shelfY - rotatedMin.y;
-    if (candidateCollides(candidateShape, instanceHasBendLines, dx, dy, candidateRect, placed, sheet.spacing, sheet.bendClearance)) continue;
+    if (candidateCollides(candidateShape, candidateHull, instanceHasBendLines, dx, dy, candidateRect, placed, sheet.spacing, sheet.bendClearance)) continue;
     return x;
   }
   return null;
@@ -459,7 +479,7 @@ function tryPlaceOnSheet(state: SheetState, instance: Instance, sheet: SheetConf
       if (height > shelf.height) continue; // wouldn't fit this shelf's already-fixed height
       const waste = shelf.height - height;
       if (waste > bestWaste) continue; // can't beat the current best from this shelf
-      const x = findXOnShelf(xs, collisionShape, instance.hasBendLines, rotatedMin, width, height, shelf.yStart, column.xStart, column.xStart + column.width, state.placed, sheet);
+      const x = findXOnShelf(xs, collisionShape, rotatedHull, instance.hasBendLines, rotatedMin, width, height, shelf.yStart, column.xStart, column.xStart + column.width, state.placed, sheet);
       if (x === null) continue;
       if (waste < bestWaste || (best && x < best.x)) {
         bestWaste = waste;
@@ -518,7 +538,7 @@ function tryPlaceOnSheet(state: SheetState, instance: Instance, sheet: SheetConf
         const dy = nextY - rotatedMin.y;
         const candidateRect: PlacedRect = { x: column.xStart, y: nextY, width, height };
         const collisionShape = instance.collisionIsConcave ? rotatedOutline : rotatedHull;
-        if (candidateCollides(collisionShape, instance.hasBendLines, dx, dy, candidateRect, state.placed, sheet.spacing, sheet.bendClearance)) continue;
+        if (candidateCollides(collisionShape, rotatedHull, instance.hasBendLines, dx, dy, candidateRect, state.placed, sheet.spacing, sheet.bendClearance)) continue;
         bestHeightInColumn = height;
         columnFit = { x: column.xStart, y: nextY, rotationDeg, width, height, rotatedHull, rotatedMin, column };
       }
@@ -607,7 +627,7 @@ function partFitsSheetInSomeRotation(part: Part, sheet: SheetConfig): boolean {
   });
 }
 
-/** The x-only half of `rectsOverlap` — used by `compactSheetPlacementsDownward` to pre-filter which settled neighbors could possibly block a downward slide, independent of the y value being probed (see that function). */
+/** The x-only half of `rectsOverlap` — used by `compactSheetPlacementsDownward` to pre-filter which x-overlapping neighbors could possibly block a downward slide, independent of the y value being probed (see that function). */
 function xRangesOverlap(a: PlacedRect, b: PlacedRect, spacing: number): boolean {
   const margin = spacing - FLOAT_EPSILON_MM;
   return !(a.x + a.width + margin <= b.x || b.x + b.width + margin <= a.x);
@@ -616,19 +636,20 @@ function xRangesOverlap(a: PlacedRect, b: PlacedRect, spacing: number): boolean 
 /**
  * Downward gravity compaction pass:
  * Takes the shelf-placed instances and slides them downward along Y as far
- * as geometrically possible without colliding with any settled items below or
- * crossing the usable sheet floor (y = 0).
+ * as geometrically possible without colliding with any OTHER item on the
+ * sheet (processed earlier or not — see below) or crossing the usable sheet
+ * floor (y = 0).
  *
  * This eliminates the dead vertical space caused by rigid shelf bounding-box
  * ceilings (e.g. where an irregular part's localized tab forces an entire
  * shelf upwards).
  *
- * Performance: only a settled item whose x-range overlaps this item's x-range
- * can ever block its downward slide, and that set doesn't change as the
- * coarse/fine search below probes different y values for the same item — so
- * it's filtered once per item, up front, rather than rescanning every settled
- * item at every single step. Every neighbor that could actually collide is
- * still checked at every step; nothing correctness-relevant is skipped.
+ * Correctness: every item is checked against every OTHER x-overlapping item
+ * on the sheet, regardless of whether that other item has had its own turn
+ * to compact yet — at any point in this pass, every item holds either its
+ * original, still-valid placement or its own newly-validated resting
+ * position, either way a real obstacle right now, so checking against all of
+ * them is always correct, never an approximation. Still an O(n²) pass.
  *
  * Collision here checks each item's real `outline`, not its `hull` (unlike
  * the placement search above) — this pass runs once per sheet, not once per
@@ -640,22 +661,49 @@ function xRangesOverlap(a: PlacedRect, b: PlacedRect, spacing: number): boolean 
 export function compactSheetPlacementsDownward(state: SheetState, sheet: SheetConfig): void {
   if (state.placed.length <= 1) return;
 
-  // Order indices by current rect.y ascending so lower items settle first
+  // Order indices by current rect.y ascending so lower items get first claim
+  // on sliding into any gap below them.
   const order = state.placed.map((_, i) => i).sort((a, b) => state.placed[a].rect.y - state.placed[b].rect.y);
-  const settledIndices: number[] = [];
 
   for (const idx of order) {
     const item = state.placed[idx];
     const initialY = item.rect.y;
     let bestY = initialY;
 
-    const xOverlapping = settledIndices
-      .map((sIdx) => {
-        const other = state.placed[sIdx];
+    // Every OTHER item is a real, currently-occupied obstacle, whether or
+    // not it's had its own turn to move yet — see this function's own doc
+    // comment above.
+    const xOverlapping = state.placed
+      .filter((_, i) => i !== idx)
+      .map((other) => {
         const spacing = effectiveSpacing(item.hasBendLines, other.hasBendLines, sheet.spacing, sheet.bendClearance);
         return { other, spacing };
       })
       .filter(({ other, spacing }) => xRangesOverlap(item.rect, other.rect, spacing));
+
+    // Skip the genuinely empty space above where any x-overlapping
+    // neighbor's REQUIRED CLEARANCE ZONE ends (that neighbor's top edge
+    // plus the spacing this specific pair requires — NOT the bare bbox
+    // top; below that margin `rectsOverlap` itself would still reject the
+    // position on separation alone). Strictly above this point,
+    // `rectsOverlap` is provably false for every neighbor regardless of
+    // shape, so every such Y would always have been accepted anyway.
+    //
+    // Snapped onto the SAME 5mm grid the coarse loop below would have
+    // walked from `initialY` — not jumped to the bare safe value itself —
+    // so the sequence of candidates tested from here on is identical to
+    // what the unmodified loop would have tested, just without wasting
+    // iterations on the guaranteed-safe ones in between. `Math.floor` (not
+    // `ceil`) keeps the snapped point at or above `highestSafeStart`.
+    let highestSafeStart = 0;
+    for (const { other, spacing } of xOverlapping) {
+      const otherSafeTop = other.rect.y + other.rect.height + spacing;
+      if (otherSafeTop > highestSafeStart) highestSafeStart = otherSafeTop;
+    }
+    if (highestSafeStart < bestY) {
+      const skippableSteps = Math.floor((bestY - highestSafeStart) / 5);
+      bestY -= skippableSteps * 5;
+    }
 
     // Fast coarse step down (5mm), then fine step down (1mm)
     for (const step of [5, 1]) {
@@ -663,11 +711,24 @@ export function compactSheetPlacementsDownward(state: SheetState, sheet: SheetCo
       while (targetY >= 0) {
         const dy = targetY - initialY;
         const testRect: PlacedRect = { ...item.rect, y: targetY };
-        const testOutline = translate(item.outline, 0, dy);
+        let testOutline: Polygon | null = null;
+        let testHull: Polygon | null = null;
 
         let collides = false;
         for (const { other, spacing } of xOverlapping) {
-          if (rectsOverlap(testRect, other.rect, spacing) && polygonsCollide(testOutline, other.outline, spacing)) {
+          if (!rectsOverlap(testRect, other.rect, spacing)) continue;
+          // Cheap hull-vs-hull pre-filter before the expensive exact
+          // outline check below: a convex hull always contains its own
+          // outline, so if the (cheaper) hulls don't collide, the real
+          // outlines provably can't either — never an approximation, only
+          // skipping work the exact check would have confirmed anyway.
+          // This matters enormously once a real part has thousands of
+          // outline vertices — its hull is far cheaper to rule out
+          // against than its raw outline.
+          if (!testHull) testHull = translate(item.hull, 0, dy);
+          if (!polygonsCollide(testHull, other.hull, spacing)) continue;
+          if (!testOutline) testOutline = translate(item.outline, 0, dy);
+          if (polygonsCollide(testOutline, other.outline, spacing)) {
             collides = true;
             break;
           }
@@ -685,7 +746,6 @@ export function compactSheetPlacementsDownward(state: SheetState, sheet: SheetCo
       item.outline = translate(item.outline, 0, totalDy);
       state.placements[idx].y += totalDy;
     }
-    settledIndices.push(idx);
   }
 }
 
@@ -761,12 +821,11 @@ function runWithInstances(instances: Instance[], parts: Part[], usableSheet: She
   // placed instance here is a plain new placement — no cut-order splice.
   //
   // Unlike a hole (provably empty by construction — holeSubNest.ts's own
-  // correctness argument), a sliver's bookkeeping predates
-  // `compactSheetPlacementsDownward` above: a different shelf's item, with
-  // no x-overlap against this sliver's own bordering item, can compact down
-  // into it without that collision ever being checked elsewhere. So every
-  // candidate gets an explicit real-geometry check against `state.placed`
-  // before it's trusted, same as the main loop's `candidateCollides` does.
+  // correctness argument), a sliver's own polygon (`deriveShelfSlivers`) is
+  // only a bbox-derived guess at free space, never cross-checked against the
+  // sheet's real geometry at derivation time. So every candidate gets an
+  // explicit real-geometry check against `state.placed` before it's
+  // trusted, same as the main loop's `candidateCollides` does.
   for (const state of sheetsState) {
     if (unplacedInstances.length === 0) break;
     for (const sliver of deriveShelfSlivers(state)) {

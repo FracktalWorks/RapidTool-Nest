@@ -24,7 +24,6 @@ function plateTooSmallMessage(largest: PartMeta, usableWidth: number, usableHeig
 export function useNest() {
   const [status, setStatus] = useState<Status>('idle');
   const [error, setError] = useState<string | null>(null);
-  const parts = useNestStore((s) => s.parts);
   const setResult = useNestStore((s) => s.setResult);
 
   // `isRunningRef` alone can't see a run owned by a DIFFERENT `useNest()`
@@ -32,24 +31,32 @@ export function useNest() {
   // their own) — the store-global `isNesting` check below closes that gap.
   const isRunningRef = useRef(false);
 
-  const generate = useCallback(async (sheetCountOverride?: number, algorithm?: 'blf' | 'nfp') => {
-    if (isRunningRef.current || useNestStore.getState().isNesting) return;
+  // Returns whether THIS call's own run landed a fully-placed result still
+  // valid for the sheet config it was computed against — callers that want
+  // to chain a follow-up action onto a genuine success (e.g. NestStepContent's
+  // auto-tighten) must check this rather than assume every call that didn't
+  // throw produced a fresh, complete result.
+  const generate = useCallback(async (sheetCountOverride?: number, algorithm?: 'blf' | 'nfp'): Promise<boolean> => {
+    if (isRunningRef.current || useNestStore.getState().isNesting) return false;
 
-    if (sheetCountOverride && sheetCountOverride > 0) {
-      useSheetStore.getState().updateSheet({ sheetCount: sheetCountOverride });
-    }
     const currentSheet = useSheetStore.getState();
+    // Read fresh at call time, not from a render-time closure — a store
+    // change that lands just before React re-renders (e.g. an undo/redo in
+    // the same tick as this click) would otherwise make `generate()` build
+    // the request from already-stale parts and then immediately discard its
+    // own result as "stale" below, for no real race at all.
+    const partsAtStart = useNestStore.getState().parts;
 
-    if (parts.length === 0) {
+    if (partsAtStart.length === 0) {
       setStatus('error');
       setError('No parts imported.');
-      return;
+      return false;
     }
-    const requestedParts = parts.filter((p) => p.quantity > 0);
+    const requestedParts = partsAtStart.filter((p) => p.quantity > 0);
     if (requestedParts.length === 0) {
       setStatus('error');
       setError('All quantities are zero.');
-      return;
+      return false;
     }
 
     // Belt-and-suspenders re-check of the step-3 gate (src/features/CLAUDE.md
@@ -63,7 +70,16 @@ export function useNest() {
     if (!fitsSheetInSomeRotation(largest.bbox, usableWidth, usableHeight)) {
       setStatus('error');
       setError(plateTooSmallMessage(largest, usableWidth, usableHeight));
-      return;
+      return false;
+    }
+
+    // Applied only now, after every validation guard above has passed — so a
+    // rejected run (no parts, zero quantities, plate too small) can't bump
+    // `sheetCount` and spuriously null `nestStore.result` via AppShell's
+    // invalidation subscription with no run and no feedback to show for it.
+    const effectiveSheetCount = sheetCountOverride && sheetCountOverride > 0 ? sheetCountOverride : currentSheet.sheetCount;
+    if (effectiveSheetCount !== currentSheet.sheetCount) {
+      useSheetStore.getState().updateSheet({ sheetCount: effectiveSheetCount });
     }
 
     isRunningRef.current = true;
@@ -75,13 +91,13 @@ export function useNest() {
     // needs a shared flag to pause against, not this instance's own status.
     useNestStore.getState().setIsNesting(true);
     try {
-      const fullParts = buildFullParts(parts);
+      const fullParts = buildFullParts(partsAtStart);
       const sheetConfig = {
         width: currentSheet.width,
         height: currentSheet.height,
         spacing: currentSheet.spacing,
         borderGap: currentSheet.borderGap,
-        sheetCount: currentSheet.sheetCount,
+        sheetCount: effectiveSheetCount,
         bendClearance: currentSheet.bendClearance,
       };
       const run = runNestInWorker(fullParts, sheetConfig, algorithm);
@@ -105,28 +121,61 @@ export function useNest() {
       });
       const result = await run.promise;
       registerActiveNestCancel(null);
+
+      // Either the sheet or the part set this run was computed against may
+      // no longer be what the store holds by the time it resolves — a
+      // sheet-setup edit, a quantity change, or another `generate()` call's
+      // `sheetCountOverride` can all land while this run is still in flight
+      // (the busy-guard above only blocks a *concurrent* run, not a store
+      // mutation from elsewhere). Committing a layout computed for a stale
+      // config would silently desync the displayed sheet/parts from the
+      // placements actually shown, so discard rather than commit in that
+      // case. `parts` reference inequality is a reliable staleness signal —
+      // immer's `set()` always produces a new array for every ancestor path
+      // up to a mutated leaf, so any real part/quantity edit changes it.
+      const sheetNow = useSheetStore.getState();
+      const staleSheet =
+        sheetNow.width !== sheetConfig.width ||
+        sheetNow.height !== sheetConfig.height ||
+        sheetNow.spacing !== sheetConfig.spacing ||
+        sheetNow.borderGap !== sheetConfig.borderGap ||
+        sheetNow.sheetCount !== sheetConfig.sheetCount ||
+        sheetNow.bendClearance !== sheetConfig.bendClearance;
+      const staleParts = useNestStore.getState().parts !== partsAtStart;
+      if (staleSheet || staleParts) {
+        // Distinct from a real Cancel (which also uses 'cancelled' but with
+        // no error text) — this run DID complete, it's just being discarded
+        // because the sheet or parts moved on while it was in flight, so
+        // the user needs to know to re-run, not think they clicked Cancel.
+        setStatus('error');
+        setError('Sheet or parts changed while nesting — click Nest again to apply the latest layout.');
+        return false;
+      }
+
       setResult(result);
 
       if (result.failureReason === 'plate_too_small') {
         setStatus('error');
         setError(plateTooSmallMessage(largest, usableWidth, usableHeight));
-        return;
+        return false;
       }
       if (result.failureReason === 'no_solution') {
         setStatus('error');
         setError(`No solution found, ${result.placed} of ${result.requested} parts placed.`);
-        return;
+        return false;
       }
       setStatus('success');
+      return true;
     } catch (err) {
       registerActiveNestCancel(null);
       setStatus('error');
       setError(err instanceof Error ? err.message : String(err));
+      return false;
     } finally {
       isRunningRef.current = false;
       useNestStore.getState().setIsNesting(false);
     }
-  }, [parts, setResult]);
+  }, [setResult]);
 
   // Cancels whichever `useNest()` instance currently owns the active run —
   // not necessarily this one. Safe to call from an idle instance: a no-op

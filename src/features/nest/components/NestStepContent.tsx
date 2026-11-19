@@ -1,12 +1,62 @@
 import { useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { Button, Card, Badge } from '@rapidtool/cad-ui';
-import { AlertTriangle, CheckCircle2, Sparkles, Plus, Layers, Shrink } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Sparkles, Plus, Layers } from 'lucide-react';
 import { useNestStore } from '@/stores/nestStore';
-import { useSheetStore } from '@/stores/sheetStore';
+import { useSheetStore, type SheetState } from '@/stores/sheetStore';
 import { estimateRequiredSheets } from '@/utils/sheetCalculation';
 import { calculateJobMetrics } from '@/utils/nestMetrics';
+import type { NestResult } from '@rapidtool/nest-core';
 import { useNest } from '../hooks/useNest';
+
+/**
+ * Pure, store-independent version of the tight-fit crop computation —
+ * reused from the result/sheet values `applyTightFitAfterNest` reads
+ * directly off the store. See that function's own comment for why this
+ * runs automatically now instead of waiting for a manual click.
+ */
+function computeTightFit(result: NestResult | null, sheet: SheetState): { width: number; height: number } | null {
+  const jobMetrics = calculateJobMetrics(result, sheet);
+  if (!jobMetrics || jobMetrics.sheets.length === 0) return null;
+  let tightW = 0;
+  let tightH = 0;
+  for (const sm of jobMetrics.sheets) {
+    if (!sm.remnant) return null;
+    tightW = Math.max(tightW, sm.remnant.verticalCutX);
+    tightH = Math.max(tightH, sm.remnant.horizontalCutY);
+  }
+  if (tightW <= 0 || tightH <= 0) return null;
+  // Round up to a clean 10mm increment (shop-practical, matches the
+  // rounding style of the existing Auto-Expand action) without ever
+  // exceeding the sheet as currently configured.
+  const roundedW = Math.min(sheet.width, Math.ceil(tightW / 10) * 10);
+  const roundedH = Math.min(sheet.height, Math.ceil(tightH / 10) * 10);
+  const shrinksEnough = roundedW <= sheet.width * 0.98 || roundedH <= sheet.height * 0.98;
+  return shrinksEnough ? { width: roundedW, height: roundedH } : null;
+}
+
+/**
+ * Auto-applies the tight-fit crop right after a nest completes, so a sheet
+ * never displays a full-span empty band on either axis without the user
+ * having to notice and click a fix. Reads store state directly (not React
+ * props/state) since this runs immediately after `await generate(...)`
+ * resolves, before any re-render. Caller must only invoke this after
+ * confirming `generate()`'s own run actually completed (see its call site).
+ */
+function applyTightFitAfterNest(): void {
+  const result = useNestStore.getState().result;
+  const sheet = useSheetStore.getState();
+  const tightFit = computeTightFit(result, sheet);
+  if (!tightFit) return;
+  // The placements themselves don't move — only the reported sheet boundary
+  // shrinks to hug them — so the just-computed NestResult is still
+  // perfectly valid. updateSheet() runs through AppShell's cross-store
+  // invalidation subscription (src/CLAUDE.md's invalidation contract),
+  // which nulls nestStore.result synchronously; restoring it right after
+  // avoids a pointless re-nest of a layout that hasn't actually changed.
+  useSheetStore.getState().updateSheet({ width: tightFit.width, height: tightFit.height });
+  useNestStore.getState().setResult(result);
+}
 
 export function NestStepContent() {
   const { status, error, generate, cancel } = useNest();
@@ -51,44 +101,15 @@ export function NestStepContent() {
   const isPartial = result && result.placed < result.requested;
   const isFull = result && result.placed === result.requested && result.placed > 0;
 
-  // Grounded in the actual placed geometry (reuses the same true rotated/
-  // translated bounds the remnant feature already computes — not a fresh
-  // estimate), not a pre-nest guess: the tight crop line that contains
-  // every real placement on every sheet in this job, with no full-span
-  // empty band left on either axis. One global SheetConfig covers every
-  // sheet in a multi-sheet job, so the crop must satisfy all of them —
-  // hence the max() across sheets rather than per-sheet dimensions.
-  const jobMetrics = useMemo(() => calculateJobMetrics(result ?? null, sheet), [result, sheet]);
-  const tightFit = useMemo(() => {
-    if (!jobMetrics || jobMetrics.sheets.length === 0) return null;
-    let tightW = 0;
-    let tightH = 0;
-    for (const sm of jobMetrics.sheets) {
-      if (!sm.remnant) return null;
-      tightW = Math.max(tightW, sm.remnant.verticalCutX);
-      tightH = Math.max(tightH, sm.remnant.horizontalCutY);
-    }
-    if (tightW <= 0 || tightH <= 0) return null;
-    // Round up to a clean 10mm increment (shop-practical, matches the
-    // rounding style of the existing Auto-Expand action) without ever
-    // exceeding the sheet as currently configured.
-    const roundedW = Math.min(sheet.width, Math.ceil(tightW / 10) * 10);
-    const roundedH = Math.min(sheet.height, Math.ceil(tightH / 10) * 10);
-    const shrinksEnough = roundedW <= sheet.width * 0.98 || roundedH <= sheet.height * 0.98;
-    return shrinksEnough ? { width: roundedW, height: roundedH } : null;
-  }, [jobMetrics, sheet.width, sheet.height]);
-
-  const applyTightFit = () => {
-    if (!tightFit) return;
-    // The placements themselves don't move — only the reported sheet
-    // boundary shrinks to hug them — so the just-computed NestResult is
-    // still perfectly valid. updateSheet() below runs through AppShell's
-    // cross-store subscription (src/CLAUDE.md's invalidation contract),
-    // which nulls nestStore.result synchronously; restoring it right after
-    // avoids a pointless re-nest of a layout that hasn't actually changed.
-    const prevResult = useNestStore.getState().result;
-    useSheetStore.getState().updateSheet({ width: tightFit.width, height: tightFit.height });
-    useNestStore.getState().setResult(prevResult);
+  // Scoped to this step's own `generate()` calls, not the shared `useNest()`
+  // hook — Viewport2D's live preview and Review's re-nest must not
+  // auto-shrink the sheet while the user is still configuring earlier
+  // steps. Only tightens when `generate()` reports its own run actually
+  // committed a full, non-stale result (see useNest.ts) — a guarded-out
+  // double-click or a partial/no-solution result must not shrink the sheet.
+  const generateAndTighten = async (sheetCountOverride?: number, algo?: 'blf' | 'nfp') => {
+    const completed = await generate(sheetCountOverride, algo);
+    if (completed) applyTightFitAfterNest();
   };
 
   return (
@@ -102,7 +123,7 @@ export function NestStepContent() {
           Cancel Nesting
         </Button>
       ) : (
-        <Button className="w-full" onClick={() => generate(undefined, algorithm)}>
+        <Button className="w-full" onClick={() => generateAndTighten(undefined, algorithm)}>
           {result ? 'Re-Nest' : 'Nest'}
         </Button>
       )}
@@ -128,36 +149,6 @@ export function NestStepContent() {
         <p className="text-xs text-muted-foreground">Nest cancelled.</p>
       )}
       {error && <p className="text-xs text-destructive">{error}</p>}
-
-      {/* Tighten Sheet to Fit — surfaced whenever the current sheet leaves a
-          real full-span gap beyond the actual placed footprint, on either
-          axis. Shown for both partial and full results (even a partial
-          placement's real footprint is worth tightening to), hidden only
-          while nesting. */}
-      {tightFit && !isNestingGlobally && (
-        <Card className="p-3 space-y-2 bg-primary/5 border-primary/20">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-            <Shrink className="h-3.5 w-3.5 text-primary shrink-0" />
-            <span>Sheet Leaves Unused Space</span>
-          </div>
-          <p className="text-[11px] text-muted-foreground leading-relaxed">
-            Placed parts only need{' '}
-            <span className="font-mono font-medium text-foreground">
-              {tightFit.width} × {tightFit.height} mm
-            </span>{' '}
-            of this {sheet.width} × {sheet.height} mm sheet — tightening removes the empty band
-            without moving any placed part.
-          </p>
-          <Button
-            variant="outline"
-            className="w-full text-xs gap-1.5 h-8 border-primary/40 hover:bg-primary/10 cursor-pointer"
-            onClick={applyTightFit}
-          >
-            <Shrink className="h-3.5 w-3.5" />
-            <span>Tighten Sheet to Fit ({tightFit.width} × {tightFit.height} mm)</span>
-          </Button>
-        </Card>
-      )}
 
       {/* Partial Placement Action Card — hidden while ANY instance is
           nesting (global flag), not just this one, so it can't show
@@ -186,7 +177,7 @@ export function NestStepContent() {
           <div className="pt-1 space-y-2">
             <Button
               className="w-full text-xs gap-1.5 h-8 bg-primary text-primary-foreground hover:bg-primary/90 font-medium cursor-pointer"
-              onClick={() => generate(estimatedSheets, algorithm)}
+              onClick={() => generateAndTighten(estimatedSheets, algorithm)}
               title={`Provision ${estimatedSheets} sheets and re-run nest`}
             >
               <Sparkles className="h-3.5 w-3.5" />
@@ -196,7 +187,7 @@ export function NestStepContent() {
             <Button
               variant="outline"
               className="w-full text-xs gap-1.5 h-8 border-border hover:bg-secondary cursor-pointer"
-              onClick={() => generate(sheet.sheetCount + 1, algorithm)}
+              onClick={() => generateAndTighten(sheet.sheetCount + 1, algorithm)}
               title="Add 1 additional sheet and re-nest"
             >
               <Plus className="h-3.5 w-3.5" />
