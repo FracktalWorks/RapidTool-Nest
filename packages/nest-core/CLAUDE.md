@@ -24,7 +24,7 @@ If a WASM engine is adopted later (`docs/PRD.md` §9.2 flags this as the v1.1 qu
 |---|---|
 | DXF parser | Reads closed polylines/entities (including arc/spline tessellation) into part outline polygons. |
 | DXF writer | Writes a `NestResult`'s placements back out as per-sheet DXF. |
-| `dxf/dxfCommon` | Shared DXF-writing primitives (`writeDxfHeader`, `formatCoord`) used by both the DXF writer and the remnant exporter — one place for the HEADER section and coordinate precision instead of each writer keeping its own. |
+| `dxf/dxfCommon` | Shared DXF-writing primitives (`writeDxfHeader` — DXF R12/`AC1009`, deliberately not R2000+, see its own comment — `formatCoord`, `writePolylineR12`) used by both the DXF writer and the remnant exporter — one place for the HEADER section, coordinate precision, and polyline entity format instead of each writer keeping its own. |
 | SVG export (`export/svgWriter`) | Cut-ready, multi-layer SVG export mirroring the DXF writer's layer/tab/common-cut handling. |
 | Polygon utils | Area, bounding box, rotation, translation, containment/overlap checks — 2D-native, no `THREE.*` types. |
 | `nestBLF` (v1) | Bottom-left-fill heuristic, axis-aligned bbox collision, 0°/90°/180°/270° rotation options, guillotine column splitting for parts whose width can never share a shelf with themselves. |

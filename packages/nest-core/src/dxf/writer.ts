@@ -41,7 +41,7 @@ import type { NestResult, Part, Point, Polygon } from '../types';
 import { applyTabs, centroid, rotateAbout, translate } from '../geometry/polygon';
 import { findSheetCommonCuts, type CommonCutSegment } from '../common-cut/commonCut';
 import { decomposePolygonOuterSegments } from '../common-cut/commonCutWriter';
-import { formatCoord, joinDxfLines, writeDxfHeader } from './dxfCommon';
+import { formatCoord, joinDxfLines, writeDxfHeader, writePolylineR12 } from './dxfCommon';
 
 const BEND_LAYER_NAME = 'BEND';
 export const COMMON_CUT_LAYER_NAME = 'COMMON_CUT';
@@ -55,14 +55,15 @@ export const INTERIOR_LAYER_NAME = 'INTERIOR_PROFILES';
  * parts from a boundary tabs/common-line-cutting just finished deliberately
  * damaging — see that file's header comment for the read side.
  *
- * Marked invisible three different standard ways at once — frozen (70 bit
- * 1), do-not-plot (290=0), and the pre-290, pre-frozen "layer off" signal
- * (negative color, § below) — because this relies on the same trust
- * assumption the BEND layer already does (that the target CAM/laser
- * software actually honors DXF layer state instead of blindly tracing every
- * entity in the file): BEND is meant to be scored or ignored, never cut,
- * and depends on exactly this. Confirm your CAM/laser software respects
- * layer visibility before relying on tabs or common-line cutting.
+ * Marked invisible two different standard ways at once — frozen (70 bit 1)
+ * and negative color (the R12-era "layer off" signal; do-not-plot, group
+ * code 290, is an R2000+ field this R12 file doesn't declare and so doesn't
+ * use) — because this relies on the same trust assumption the BEND layer
+ * already does (that the target CAM/laser software actually honors DXF
+ * layer state instead of blindly tracing every entity in the file): BEND is
+ * meant to be scored or ignored, never cut, and depends on exactly this.
+ * Confirm your CAM/laser software respects layer visibility before relying
+ * on tabs or common-line cutting.
  */
 export const SOURCE_OUTER_LAYER_NAME = 'RTK_SOURCE_OUTER';
 export const SOURCE_INTERIOR_LAYER_NAME = 'RTK_SOURCE_INTERIOR';
@@ -84,34 +85,21 @@ export interface DxfWriterOptions {
   commonLineCutting?: boolean;
 }
 
-function writeLwPolyline(lines: string[], outline: readonly Point[], closed: boolean, layer = OUTER_LAYER_NAME): void {
-  lines.push('0', 'LWPOLYLINE');
-  lines.push('8', layer);
-  lines.push('100', 'AcDbEntity');
-  lines.push('100', 'AcDbPolyline');
-  lines.push('90', String(outline.length));
-  lines.push('70', closed ? '1' : '0');
-  for (const p of outline) {
-    lines.push('10', formatCoord(p.x));
-    lines.push('20', formatCoord(p.y));
-  }
-}
-
 /**
- * Writes an outline as one closed LWPOLYLINE, or — when `tabConfig.enabled`
- * — as several open LWPOLYLINEs with a gap left at each tab position.
+ * Writes an outline as one closed polyline, or — when `tabConfig.enabled`
+ * — as several open polylines with a gap left at each tab position.
  */
 function writeOutlineWithTabs(lines: string[], outline: Polygon, tabConfig: TabConfig | undefined, layer = OUTER_LAYER_NAME): void {
   if (!tabConfig?.enabled) {
-    writeLwPolyline(lines, outline, true, layer);
+    writePolylineR12(lines, outline, true, layer);
     return;
   }
   const segments = applyTabs(outline, tabConfig.tabCount, tabConfig.tabWidthMM);
   if (segments.length === 1 && segments[0] === outline) {
-    writeLwPolyline(lines, outline, true, layer);
+    writePolylineR12(lines, outline, true, layer);
     return;
   }
-  for (const segment of segments) writeLwPolyline(lines, segment, false, layer);
+  for (const segment of segments) writePolylineR12(lines, segment, false, layer);
 }
 
 function writeBendLine(lines: string[], start: Point, end: Point): void {
@@ -164,12 +152,11 @@ export function writeDXF(
   lines.push('0', 'LAYER', '2', INTERIOR_LAYER_NAME, '70', '0', '62', '1', '6', 'CONTINUOUS');
   lines.push('0', 'LAYER', '2', BEND_LAYER_NAME, '70', '0', '62', '2', '6', 'DASHED');
   lines.push('0', 'LAYER', '2', COMMON_CUT_LAYER_NAME, '70', '0', '62', '4', '6', 'CONTINUOUS'); // Color 4 = Cyan
-  // Three independent "don't show or cut this" signals stacked on purpose —
-  // frozen ('70' bit 1), do-not-plot ('290'=0), and negative color (the
-  // original pre-'290' "layer off" convention, predating both) — so a reader
-  // only honoring the oldest of the three still gets it right.
-  lines.push('0', 'LAYER', '2', SOURCE_OUTER_LAYER_NAME, '70', '1', '62', '-8', '6', 'CONTINUOUS', '290', '0');
-  lines.push('0', 'LAYER', '2', SOURCE_INTERIOR_LAYER_NAME, '70', '1', '62', '-8', '6', 'CONTINUOUS', '290', '0');
+  // Two independent "don't show or cut this" signals stacked on purpose —
+  // frozen ('70' bit 1) and negative color (the R12-era "layer off"
+  // convention) — see this module's SOURCE_OUTER_LAYER_NAME comment above.
+  lines.push('0', 'LAYER', '2', SOURCE_OUTER_LAYER_NAME, '70', '1', '62', '-8', '6', 'CONTINUOUS');
+  lines.push('0', 'LAYER', '2', SOURCE_INTERIOR_LAYER_NAME, '70', '1', '62', '-8', '6', 'CONTINUOUS');
   lines.push('0', 'ENDTAB');
   lines.push('0', 'ENDSEC');
 
@@ -218,20 +205,20 @@ export function writeDXF(
       const outerPolylines = decomposePolygonOuterSegments(outline, mySegments);
       for (const polyline of outerPolylines) {
         if (polyline.length < 2) continue;
-        writeLwPolyline(lines, polyline, false, OUTER_LAYER_NAME);
+        writePolylineR12(lines, polyline, false, OUTER_LAYER_NAME);
       }
     } else {
       writeOutlineWithTabs(lines, outline, tabConfig, OUTER_LAYER_NAME);
     }
     // Untouched copy of this placement's outline, regardless of tabs/common-cut above — see this
     // module's SOURCE_OUTER_LAYER_NAME comment.
-    writeLwPolyline(lines, outline, true, SOURCE_OUTER_LAYER_NAME);
+    writePolylineR12(lines, outline, true, SOURCE_OUTER_LAYER_NAME);
 
-    // Holes ride along as their own closed LWPOLYLINE (never tabbed or common-cut) on INTERIOR_PROFILES layer
+    // Holes ride along as their own closed polyline (never tabbed or common-cut) on INTERIOR_PROFILES layer
     for (const hole of part.holes ?? []) {
       const placedHole = translate(rotateAbout(hole, placement.rotationDeg, pivot), placement.x, placement.y);
-      writeLwPolyline(lines, placedHole, true, INTERIOR_LAYER_NAME);
-      writeLwPolyline(lines, placedHole, true, SOURCE_INTERIOR_LAYER_NAME);
+      writePolylineR12(lines, placedHole, true, INTERIOR_LAYER_NAME);
+      writePolylineR12(lines, placedHole, true, SOURCE_INTERIOR_LAYER_NAME);
     }
     for (const bendLine of part.bendLines ?? []) {
       const [rotatedStart, rotatedEnd] = rotateAbout([bendLine.start, bendLine.end], placement.rotationDeg, pivot);

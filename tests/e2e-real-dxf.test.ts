@@ -10,7 +10,7 @@
  * 6. Material yield, scrap reduction, and linear cut length metrics calculation.
  * 7. Remnant / offcut stock tracking with guillotine shear cutoff coordinates.
  * 8. Common-line cutting (shared edges) detection and single-cut seam merging.
- * 9. Cut-ready DXF export (AutoCAD 2000 LWPOLYLINE, holding tabs, dashed bend lines).
+ * 9. Cut-ready DXF export (DXF R12 POLYLINE, holding tabs, dashed bend lines).
  * 10. Complete round-trip re-parsing verification to guarantee downstream CAM compliance.
  * 11. Cut-ready multi-layer SVG CAM export.
  */
@@ -286,7 +286,8 @@ async function runEndToEndTests() {
   const cleanDxfOutput = writeDXF(nestResult, sheetMetalParts, 0);
 
   assert(/\$INSUNITS\s+70\s+4/.test(cleanDxfOutput), 'Exported DXF declares $INSUNITS = 4 (millimeters)');
-  assert(cleanDxfOutput.includes('LWPOLYLINE'), 'Exported DXF contains cut LWPOLYLINE entities');
+  assert(/\$ACADVER\s+1\s+AC1009/.test(cleanDxfOutput), 'Exported DXF declares $ACADVER = AC1009 (DXF R12 — self-consistent, no handle/BLOCKS/OBJECTS requirement, see dxfCommon.ts)');
+  assert(cleanDxfOutput.includes('POLYLINE'), 'Exported DXF contains cut POLYLINE entities');
   assert(cleanDxfOutput.includes('BEND') && cleanDxfOutput.includes('DASHED'), 'Exported DXF contains BEND layer with DASHED linetype');
 
   // CRITICAL CAM VALIDATION: Round-trip re-parse the clean exported DXF
@@ -298,10 +299,10 @@ async function runEndToEndTests() {
   const tabbedDxfOutput = writeDXF(nestResult, sheetMetalParts, 0, {
     tabConfig: { enabled: true, tabCount: 4, tabWidthMM: 3 },
   });
-  const countLwPolylines = (dxf: string) => (dxf.match(/LWPOLYLINE/g) ?? []).length;
+  const countPolylines = (dxf: string) => (dxf.match(/^POLYLINE\r?$/gm) ?? []).length;
   assert(
-    countLwPolylines(tabbedDxfOutput) > countLwPolylines(cleanDxfOutput),
-    'Tabbed DXF contains more LWPOLYLINE segments than the clean export (each tabbed outline splits into several open polylines, proving tabs were actually applied, not just present by coincidence)',
+    countPolylines(tabbedDxfOutput) > countPolylines(cleanDxfOutput),
+    'Tabbed DXF contains more POLYLINE segments than the clean export (each tabbed outline splits into several open polylines, proving tabs were actually applied, not just present by coincidence)',
   );
 
   // SVG CAM Export Verification

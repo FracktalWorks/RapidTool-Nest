@@ -59,7 +59,7 @@ export function ExportStepContent() {
           >
             <div className="font-semibold text-xs">DXF (CAM Standard)</div>
             <div className="text-[10px] text-muted-foreground leading-tight mt-0.5">
-              AutoCAD 2000 LWPOLYLINE, CNC laser & plasma
+              DXF R12, CNC laser & plasma
             </div>
           </button>
           <button

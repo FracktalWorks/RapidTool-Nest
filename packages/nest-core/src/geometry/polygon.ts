@@ -292,7 +292,7 @@ export function polygonContainsPolygon(outer: Polygon, inner: Polygon): boolean 
  * position. Tabs are spaced evenly by ARC LENGTH around the perimeter (not
  * by vertex index), so they land at genuinely even physical intervals
  * regardless of how densely a given edge run was tessellated. The DXF
- * writer draws each returned segment as its own open LWPOLYLINE instead of
+ * writer draws each returned segment as its own open polyline instead of
  * one closed one; the gaps between segments are exactly where no cut path
  * exists, which is the tab.
  *

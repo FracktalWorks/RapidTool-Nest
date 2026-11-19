@@ -10,7 +10,7 @@
  */
 import type { NestSheet, Point, Polygon, SheetConfig } from '../types';
 import { centroid, rotateAbout, translate } from '../geometry/polygon';
-import { formatCoord, joinDxfLines, writeDxfHeader } from '../dxf/dxfCommon';
+import { joinDxfLines, writeDxfHeader, writePolylineR12 } from '../dxf/dxfCommon';
 
 export interface RemnantRect {
   x: number;
@@ -193,8 +193,9 @@ export function calculateSheetRemnant(
 }
 
 /**
- * Generates an AutoCAD 2000 DXF file representing the primary remnant sheet.
- * The remnant is normalized to origin (0, 0) so it can be loaded directly as
+ * Generates a DXF R12 file representing the primary remnant sheet (see
+ * `dxfCommon.ts`'s `writeDxfHeader` for why R12, not a newer version). The
+ * remnant is normalized to origin (0, 0) so it can be loaded directly as
  * a new sheet stock in future nesting jobs.
  */
 export function writeRemnantDXF(
@@ -217,24 +218,13 @@ export function writeRemnantDXF(
   lines.push('0', 'SECTION', '2', 'ENTITIES');
 
   // Closed rectangular boundary on SHEET_BOUNDARY layer (origin at 0, 0)
-  lines.push('0', 'LWPOLYLINE');
-  lines.push('8', 'SHEET_BOUNDARY');
-  lines.push('100', 'AcDbEntity');
-  lines.push('100', 'AcDbPolyline');
-  lines.push('90', '4');
-  lines.push('70', '1'); // closed
-
   const corners: Point[] = [
     { x: 0, y: 0 },
     { x: remnant.width, y: 0 },
     { x: remnant.width, y: remnant.height },
     { x: 0, y: remnant.height },
   ];
-
-  for (const pt of corners) {
-    lines.push('10', formatCoord(pt.x));
-    lines.push('20', formatCoord(pt.y));
-  }
+  writePolylineR12(lines, corners, true, 'SHEET_BOUNDARY');
 
   // Add descriptive TEXT annotation inside the remnant
   const textLabel = `REMNANT: ${remnant.width.toFixed(0)}x${remnant.height.toFixed(0)}mm (From Sheet ${sheetIndex + 1} ${originalSheetConfig.width}x${originalSheetConfig.height}mm)`;
