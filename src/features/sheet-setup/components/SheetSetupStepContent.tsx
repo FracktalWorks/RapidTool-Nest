@@ -3,13 +3,13 @@
  * part gap (spacing), sheet border gap, and available sheet count.
  */
 import { useMemo, useState } from 'react';
-import { ArrowLeftRight, Sparkles, Box, Scissors, AlertCircle, Maximize } from 'lucide-react';
+import { ArrowLeftRight, Sparkles, Box, Scissors, AlertCircle, Maximize, Shrink } from 'lucide-react';
 import { Card, NumberInput, Button, Badge } from '@rapidtool/cad-ui';
 import { useShallow } from 'zustand/react/shallow';
 import { useSheetStore } from '@/stores/sheetStore';
 import { useRemnantStore } from '@/stores/remnantStore';
 import { useNestStore } from '@/stores/nestStore';
-import { estimateRequiredSheets } from '@/utils/sheetCalculation';
+import { estimateRequiredSheets, recommendSheetSize } from '@/utils/sheetCalculation';
 import { fitsSheetInSomeRotation, largestByMaxDimension } from '@/utils/sheetFit';
 import {
   SHEET_SIZE_PRESETS,
@@ -100,6 +100,28 @@ export function SheetSetupStepContent() {
     return fitsSheetInSomeRotation(largestPart.bbox, usableWidth, usableHeight);
   }, [largestPart, usableWidth, usableHeight]);
 
+  // The inverse of "too small": nothing otherwise stops the user from
+  // nesting a handful of small parts onto an oversized sheet and getting a
+  // technically-correct but mostly-empty result. Only surfaced once a nest
+  // hasn't already run for this config — once `result` exists, the Nest
+  // step's own post-nest "Tighten Sheet to Fit" (grounded in the actual
+  // placements, not an estimate) is the more accurate signal.
+  const sizeRecommendation = useMemo(
+    () => recommendSheetSize(requestedParts, spacing, borderGap, SHEET_SIZE_PRESETS),
+    [requestedParts, spacing, borderGap],
+  );
+  const isOversized = useMemo(() => {
+    if (result || !sizeRecommendation) return false;
+    const recommendedArea = sizeRecommendation.width * sizeRecommendation.height;
+    const currentArea = width * height;
+    const sameAsCurrent =
+      (sizeRecommendation.width === width && sizeRecommendation.height === height) ||
+      (sizeRecommendation.width === height && sizeRecommendation.height === width);
+    // Only nudge when the recommended preset is meaningfully smaller (40%+
+    // less area) — avoids nagging over a reasonable, close-enough choice.
+    return !sameAsCurrent && recommendedArea < currentArea * 0.6;
+  }, [result, sizeRecommendation, width, height]);
+
   return (
     <div className="p-4 space-y-3.5">
       {/* Plate Too Small Warning & 1-Click Auto-Expand Action */}
@@ -133,6 +155,33 @@ export function SheetSetupStepContent() {
             <Maximize className="h-3.5 w-3.5" />
             <span>
               Auto-Expand Sheet ({Math.ceil(Math.min(largestPart.bbox.width, largestPart.bbox.height) + 2 * borderGap + 20)} × {Math.ceil(Math.max(largestPart.bbox.width, largestPart.bbox.height) + 2 * borderGap + 20)} mm)
+            </span>
+          </Button>
+        </Card>
+      )}
+
+      {/* Oversized-Sheet Recommendation & 1-Click Right-Size Action */}
+      {isOversized && sizeRecommendation && (
+        <Card className="p-3.5 space-y-2.5 bg-amber-500/10 border-amber-500/30 text-xs">
+          <div className="flex items-center gap-1.5 text-amber-700 dark:text-amber-400 font-semibold">
+            <Shrink className="h-4 w-4 shrink-0" />
+            <span>Sheet Looks Oversized for This Job</span>
+          </div>
+          <p className="text-muted-foreground leading-relaxed">
+            Current sheet is{' '}
+            <span className="font-mono font-medium text-foreground">{width} × {height} mm</span>, but{' '}
+            <span className="font-mono font-medium text-foreground">{sizeRecommendation.presetName}</span>{' '}
+            ({sizeRecommendation.width} × {sizeRecommendation.height} mm) already fits every requested
+            part — picking it now avoids nesting onto mostly-empty stock.
+          </p>
+          <Button
+            type="button"
+            onClick={() => updateSheet({ width: sizeRecommendation.width, height: sizeRecommendation.height })}
+            className="w-full text-xs gap-1.5 h-8 bg-amber-500 text-white hover:bg-amber-500/90 font-medium cursor-pointer"
+          >
+            <Shrink className="h-3.5 w-3.5" />
+            <span>
+              Use {sizeRecommendation.presetName} ({sizeRecommendation.width} × {sizeRecommendation.height} mm)
             </span>
           </Button>
         </Card>
