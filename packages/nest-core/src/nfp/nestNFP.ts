@@ -41,6 +41,29 @@
  * pass. Bounded by a wall-clock time budget (`NestNFPOptions.timeBudgetMs`,
  * default 8s — see `DEFAULT_TIME_BUDGET_MS`), not an instance-count cutoff:
  * the budget itself is the safety valve against a pathologically large job.
+ *
+ * Concavity & contact scoring (Phase 3, `findBestFit`): the old rule —
+ * lowest-(y, then x) wins, verified in that order, first safe one kept —
+ * can't tell a `0°` placement sitting on the floor apart from a `180°` one
+ * that tucks deep into a side-facing U-cavity at the same floor Y; nothing
+ * in "lowest Y" rewards horizontal compaction or pocket intrusion. Score-
+ * First, Verify-Lazy fixes this without paying for it: every rotation's own
+ * feasible-region vertices within a cheap Y-band (`globalMinFeasibleY` ..
+ * `+ that rotation's own height`) are collected and scored (bbox-overlap
+ * "intrusion" against already-placed neighbors, contact count, X/Y
+ * extents — all O(k) arithmetic, no polygon collision calls), sorted
+ * ascending, and only THEN is `verifyNoRealCollision` — the one genuinely
+ * expensive, unconditional safety check — run, in score order, stopping at
+ * the first safe one. The expensive call still only runs until the first
+ * success, same as before; everything scoring adds is cheap bbox math on a
+ * candidate pool that's a strict superset of what the old "lowest Y only"
+ * rule ever looked at (that rule's own winner is always still in the pool,
+ * guaranteed by construction — see `globalMinFeasibleY`'s definition). If
+ * every in-band candidate somehow fails verification (the same rare ray-
+ * casting-ambiguity edge case `verifyNoRealCollision`'s own comment
+ * describes), a fallback exhaustively walks every rotation's full vertex
+ * list the old way — completeness (parts placed) must never regress for a
+ * quality improvement, even in that edge case.
  */
 import type { NestResult, NestSheet, Part, Placement, Point, Polygon, SheetConfig } from '../types';
 import { boundingBox, boundingBoxMin, area, rotateAbout, centroid, translate, pointInPolygon, polygonsCollide, convexHull, FLOAT_EPSILON_MM } from '../geometry/polygon';
@@ -224,6 +247,58 @@ interface Fit {
 }
 
 /**
+ * Phase 3 scoring weights — starting points, not a derived optimum; tuned
+ * against the acceptance tests (a T-part seating into a U-frame, two
+ * C/L-notched parts interlocking) and the real 31-part benchmark job, the
+ * same honest "needs empirical adjustment" spirit as this file's other
+ * tuned constants (`NFP_VERTEX_CAP`, `nfpEpsilonForSpacing`). All five
+ * terms are kept in the same (mm) unit scale specifically so these weights
+ * are comparable, dimensionless multipliers rather than hiding a unit
+ * mismatch — see `scoreCandidate`'s own comment on why `aabbIntrusionArea`
+ * needs normalizing before it can be combined with the others at all.
+ */
+const SCORE_ALPHA_PART_MAX_Y = 0.1;
+/** Smaller than `SCORE_ALPHA_PART_MAX_Y` — horizontal compaction is a real secondary goal (this is the whole point of rewarding a 180° side-cavity tuck), but vertical compaction (how much of the sheet's own height is used) stays the primary signal via `usedHeightAfter`. */
+const SCORE_BETA_PART_MAX_X = 0.05;
+/** The main lever for concave-pocket tucking — large enough that a genuinely deep intrusion (tens of normalized mm) can outweigh a small `usedHeightAfter`/`partMaxY` increase, without letting it override a placement that would noticeably raise the sheet's own used height. */
+const SCORE_GAMMA_AABB_INTRUSION = 2.0;
+/** Flat bonus per already-placed neighbor the candidate's bbox touches — rewards interlocking against MULTIPLE neighbors at once, not just whichever single pocket is deepest. */
+const SCORE_DELTA_CONTACT_COUNT = 5.0;
+/** Extra slack (mm) added on top of the job's own `sheet.spacing` before two bboxes count as "touching" for `contactCount` — a plain `0` gap would miss the common case where a real placement sits at exactly the configured clearance, which is already "touching" in every practical sense for this domain. */
+const CONTACT_EPS_EXTRA_MM = 0.5;
+
+/**
+ * Cheap O(k) score for one already-feasible, NOT yet real-geometry-verified
+ * candidate — lower is better, see the file header's Phase 3 note for the
+ * formula's rationale. `candidateWorldBbox` is the candidate's own
+ * SIMPLIFIED-outline bbox (the same representation `NfpPlacedInstance.bbox`
+ * already uses for every placed neighbor) — this is a heuristic ranking
+ * signal, not a safety check, so the small conservatism from using the
+ * safety-grown outline instead of the true one doesn't matter here the way
+ * it does in `verifyNoRealCollision`.
+ */
+function scoreCandidate(candidateWorldBbox: Bbox, state: NfpSheetState, currentUsedHeight: number, normalizer: number, spacing: number): number {
+  const usedHeightAfter = Math.max(currentUsedHeight, candidateWorldBbox.maxY);
+  let aabbIntrusionArea = 0;
+  let contactCount = 0;
+  const contactEps = spacing + CONTACT_EPS_EXTRA_MM;
+  for (const placed of state.placed) {
+    const ox = Math.max(0, Math.min(candidateWorldBbox.maxX, placed.bbox.maxX) - Math.max(candidateWorldBbox.minX, placed.bbox.minX));
+    const oy = Math.max(0, Math.min(candidateWorldBbox.maxY, placed.bbox.maxY) - Math.max(candidateWorldBbox.minY, placed.bbox.minY));
+    if (ox > 0 && oy > 0) aabbIntrusionArea += ox * oy;
+    const xGap = Math.max(candidateWorldBbox.minX - placed.bbox.maxX, placed.bbox.minX - candidateWorldBbox.maxX);
+    const yGap = Math.max(candidateWorldBbox.minY - placed.bbox.maxY, placed.bbox.minY - candidateWorldBbox.maxY);
+    if (xGap <= contactEps && yGap <= contactEps) contactCount++;
+  }
+  const normalizedIntrusion = aabbIntrusionArea / normalizer;
+  return usedHeightAfter
+    + SCORE_ALPHA_PART_MAX_Y * candidateWorldBbox.maxY
+    + SCORE_BETA_PART_MAX_X * candidateWorldBbox.maxX
+    - SCORE_GAMMA_AABB_INTRUSION * normalizedIntrusion
+    - SCORE_DELTA_CONTACT_COUNT * contactCount;
+}
+
+/**
  * The real, final arbiter of safety: does translating `candidateTrueOutline`
  * (already rotated, not yet translated) by `(vx, vy)` actually keep it clear
  * of every already-placed instance's TRUE outline, at the real required
@@ -278,13 +353,33 @@ function verifyNoRealCollision(
   return true;
 }
 
+/** Everything `findBestFit`'s first (per-rotation) pass needs to retain for the second (merge/score) pass, without recomputing any of it. */
+interface RotationCandidateSet {
+  rotationDeg: number;
+  rotatedSimplified: Polygon;
+  rotatedTrueOutline: Polygon;
+  rotatedTrueHull: Polygon;
+  /** This rotation's own bbox height — the "band width" in the Y-band formula (see the file header's Phase 3 note), since a 90°-rotated non-square part has a different height than its 0° orientation. */
+  ch: number;
+  /** Converts a feasible-region vertex's `(dx,dy)` translation into world-frame Y: `localMinYOffset + v.y`. */
+  localMinYOffset: number;
+  feasible: Polygon[];
+  skipContainmentCheck: boolean;
+  /** Every feasible-region vertex, sorted by `(y, then x)` — unfiltered; the Y-band filter is applied in the merge pass below, once every rotation's own minimum is known. */
+  vertices: Point[];
+  /** This rotation's own cheapest CONTAINMENT-passed (NOT YET real-collision-verified) world-frame Y — cheap, since it only costs a ray-cast, not a full polygon collision check. */
+  localMinY: number;
+}
+
 /**
  * Tries every allowed rotation of `instance` against `state`'s already-
- * placed instances, returning the globally lowest-(y, then x) feasible
- * reference point found across all rotations, or null if none exists on
- * this sheet in any rotation. Every candidate vertex is re-verified against
- * real geometry (`verifyNoRealCollision`) before being accepted — see that
- * function's own comment for why the NFP-based search alone isn't enough.
+ * placed instances. Score-First, Verify-Lazy (see the file header's Phase 3
+ * note): collects every rotation's feasible-region vertices that fall
+ * within a cheap Y-band, scores all of them, and only then runs the
+ * expensive `verifyNoRealCollision` check, in score order, stopping at the
+ * first safe one. Falls back to the old exhaustive lowest-(y,x)-first walk
+ * if every in-band candidate fails verification, so this can never place
+ * fewer parts than the pre-Phase-3 version did.
  */
 function findBestFit(
   state: NfpSheetState,
@@ -297,14 +392,6 @@ function findBestFit(
 ): Fit | null {
   const baseSimplified = getBaseSimplifiedOutline(part, epsilon, baseSimplifiedCache);
   const sheetWorldBbox: Bbox = { minX: 0, minY: 0, maxX: sheet.width, maxY: sheet.height };
-  let best: Fit | null = null;
-  // World-frame Y (not a `(dx,dy)` reference-point translation — those are
-  // rotation-frame-relative and can't be compared directly across different
-  // rotations' local bboxes) of the best-so-far candidate's simplified-outline
-  // bbox bottom. Lets later rotations prune neighbors that provably cannot
-  // produce anything at least as good as what's already been found — see
-  // the per-neighbor check below.
-  let bestWorldMinY: number | null = null;
 
   // Shared pivot (the TRUE outline's own centroid) for BOTH the simplified
   // and true-outline rotations below — rotating each about its own
@@ -315,18 +402,28 @@ function findBestFit(
   // but a real search-accuracy one, worth closing outright.
   const pivot = centroid(instance.outline);
 
+  // Phase A — one pass per rotation: compute its feasible region and its
+  // own cheap (unverified) local minimum. `runningBandFloor` is a
+  // deliberately GENEROUS, continuously-tightening NFP-fetch prune bound —
+  // not an exact "best so far" the way the pre-Phase-3 version had, since
+  // nothing is accepted yet at this point to prune precisely against (that
+  // only happens in Phase C, after every rotation's region is already
+  // built). A neighbor whose bbox sits entirely above
+  // `runningBandFloor + 2*ch + spacing` cannot be reached by ANY candidate
+  // within this rotation's own eventual Y-band
+  // (`runningBandFloor` .. `runningBandFloor + ch`), so skipping its NFP
+  // here can't exclude anything Phase B would otherwise have kept.
+  const rotationSets: RotationCandidateSet[] = [];
+  let runningBandFloor: number | null = null;
+
   for (const rotationDeg of instance.rotations) {
     const rotatedSimplified = rotateAbout(baseSimplified, rotationDeg, pivot);
     const rotatedTrueOutline = rotateAbout(instance.outline, rotationDeg, pivot);
-    // Computed once per rotation, not per candidate vertex — `findBestFit`
-    // can call `verifyNoRealCollision` many times per rotation (once per
-    // vertex tried before one passes), and the candidate's own shape is
-    // identical across all of them. Computed unconditionally, even for a
-    // near-convex instance: "non-concave" only bounds AREA difference
-    // (`CONCAVITY_AREA_RATIO`), not vertex count — the real fixture that
-    // motivated this pre-filter (2135 true-outline vertices) is itself
-    // non-concave, so skipping the hull computation here would skip the
-    // exact case this exists to fix.
+    // Computed unconditionally, even for a near-convex instance:
+    // "non-concave" only bounds AREA difference (`CONCAVITY_AREA_RATIO`),
+    // not vertex count — the real fixture that motivated this pre-filter
+    // (2135 true-outline vertices) is itself non-concave, so skipping the
+    // hull computation here would skip the exact case this exists to fix.
     const rotatedTrueHull = convexHull(rotatedTrueOutline);
     const range = sheetBoundaryRange(rotatedSimplified, sheet.width, sheet.height);
     if (!range) continue;
@@ -334,21 +431,12 @@ function findBestFit(
     const candidateShape: SimplifiedShape = { partId: instance.partId, rotationDeg, outline: rotatedSimplified };
     const { width: cw, height: ch } = boundingBox(rotatedSimplified);
     const candidateReach = Math.max(cw, ch);
-    const localMinY = boundingBoxMin(rotatedSimplified).y;
+    const localMinYOffset = boundingBoxMin(rotatedSimplified).y;
 
     const forbiddenPaths: Polygon[] = [];
     for (const placed of state.placed) {
       const spacing = effectiveSpacing(instance.hasBendLines, placed.hasBendLines, sheet.spacing, sheet.bendClearance);
-      // A neighbor whose own bbox sits entirely above
-      // `bestWorldMinY + ch + spacing` cannot be reached by any candidate
-      // placement at or below the best Y already found — the candidate's
-      // own bbox (height `ch`) would have to extend above that neighbor's
-      // bottom (minus spacing) to ever overlap it, which only happens at a
-      // worse (higher) Y than `bestWorldMinY`. Skipping its NFP entirely
-      // can't lose a genuinely better result, only neighbors that are
-      // provably irrelevant to beating what's already been found. No
-      // pruning happens until a first `best` exists (`bestWorldMinY` null).
-      if (bestWorldMinY !== null && placed.bbox.minY > bestWorldMinY + ch + spacing) continue;
+      if (runningBandFloor !== null && placed.bbox.minY > runningBandFloor + 2 * ch + spacing) continue;
       if (!couldAffectRange(placed.bbox, candidateReach + spacing, sheetWorldBbox)) continue;
       const stationaryShape: SimplifiedShape = { partId: placed.partId, rotationDeg: placed.rotationDeg, outline: placed.localSimplifiedOutline };
       const nfp = nfpCache.getOrCompute(stationaryShape, candidateShape, spacing);
@@ -366,26 +454,86 @@ function findBestFit(
     // `range` degenerate (zero width or height), and ray-casting
     // `pointInPolygon` is unreliable on a zero-area polygon — confirmed
     // directly, it wrongly rejected the sheet's own corner point. The real
-    // safety guarantee here is `verifyNoRealCollision` below regardless.
+    // safety guarantee here is `verifyNoRealCollision` regardless.
     const skipContainmentCheck = forbiddenPaths.length === 0;
 
     // A piecewise-linear region's lowest-(y,then x) point is always
-    // achieved at a vertex — enumerating every vertex of every path
-    // (outer and hole boundaries alike) is complete, not a heuristic
-    // sample. Vertices that fail the real-geometry re-check are skipped,
-    // not trusted — the next vertex in sorted order is tried instead.
+    // achieved at a vertex — enumerating every vertex of every path (outer
+    // and hole boundaries alike) is complete, not a heuristic sample.
     const vertices = feasible.flat().slice().sort((a, b) => a.y - b.y || a.x - b.x);
+    let localMinY: number | null = null;
     for (const v of vertices) {
       if (!skipContainmentCheck && !insideRegion(v, feasible)) continue;
-      if (!verifyNoRealCollision(rotatedTrueOutline, rotatedTrueHull, instance.collisionIsConcave, instance.hasBendLines, v.x, v.y, state, sheet)) continue;
-      if (!best || v.y < best.y || (v.y === best.y && v.x < best.x)) {
-        best = { x: v.x, y: v.y, rotationDeg };
-        bestWorldMinY = localMinY + v.y;
-      }
+      localMinY = localMinYOffset + v.y;
       break;
     }
+    if (localMinY === null) continue; // every vertex failed containment — nothing usable from this rotation
+
+    rotationSets.push({ rotationDeg, rotatedSimplified, rotatedTrueOutline, rotatedTrueHull, ch, localMinYOffset, feasible, skipContainmentCheck, vertices, localMinY });
+    runningBandFloor = runningBandFloor === null ? localMinY : Math.min(runningBandFloor, localMinY);
   }
-  return best;
+
+  if (rotationSets.length === 0) return null;
+
+  // Phase B — now that every rotation's own minimum is known, the true
+  // cross-rotation floor is known too. Collect every rotation's vertices
+  // that fall within ITS OWN Y-band (`globalMinFeasibleY` ..
+  // `+ that rotation's own ch`) into one merged, scored pool. The rotation
+  // that actually achieves `globalMinFeasibleY` always contributes at least
+  // its own cheapest vertex (trivially `<= globalMinFeasibleY + ch`), so
+  // this pool is a strict superset of what the pre-Phase-3 "lowest Y wins"
+  // rule ever considered — a safe, correctness-preserving generalization,
+  // never a narrowing.
+  const globalMinFeasibleY = Math.min(...rotationSets.map((r) => r.localMinY));
+  const currentUsedHeight = state.placed.reduce((max, p) => Math.max(max, p.bbox.maxY), 0);
+  const normalizer = Math.max(1, Math.sqrt(instance.areaValue));
+
+  interface ScoredCandidate {
+    x: number;
+    y: number;
+    rotationDeg: number;
+    rotatedTrueOutline: Polygon;
+    rotatedTrueHull: Polygon;
+    score: number;
+  }
+  const candidates: ScoredCandidate[] = [];
+
+  for (const rs of rotationSets) {
+    const bandTop = globalMinFeasibleY + rs.ch;
+    for (const v of rs.vertices) {
+      const worldY = rs.localMinYOffset + v.y;
+      if (worldY > bandTop) continue;
+      if (!rs.skipContainmentCheck && !insideRegion(v, rs.feasible)) continue;
+      const candidateWorldBbox = outlineBbox(translate(rs.rotatedSimplified, v.x, v.y));
+      const score = scoreCandidate(candidateWorldBbox, state, currentUsedHeight, normalizer, sheet.spacing);
+      candidates.push({ x: v.x, y: v.y, rotationDeg: rs.rotationDeg, rotatedTrueOutline: rs.rotatedTrueOutline, rotatedTrueHull: rs.rotatedTrueHull, score });
+    }
+  }
+
+  // Phase C — the only expensive check, run lazily in score order; the
+  // first candidate to pass wins. Never skipped, never approximated: this
+  // is the same unconditional safety gate as before, just visited in a
+  // different (score-driven, not pure-Y) order.
+  candidates.sort((a, b) => a.score - b.score);
+  for (const c of candidates) {
+    if (!verifyNoRealCollision(c.rotatedTrueOutline, c.rotatedTrueHull, instance.collisionIsConcave, instance.hasBendLines, c.x, c.y, state, sheet)) continue;
+    return { x: c.x, y: c.y, rotationDeg: c.rotationDeg };
+  }
+
+  // Fallback — every in-band candidate failed verification (rare: the same
+  // ray-casting-ambiguity edge case `verifyNoRealCollision`'s own comment
+  // describes). Re-walk every rotation's FULL vertex list the old,
+  // exhaustive lowest-(y,x)-first way, reusing the regions already built in
+  // Phase A — no new NFP computation, just cheap containment+verify checks
+  // on vertices outside the band Phase B never got to.
+  for (const rs of rotationSets) {
+    for (const v of rs.vertices) {
+      if (!rs.skipContainmentCheck && !insideRegion(v, rs.feasible)) continue;
+      if (!verifyNoRealCollision(rs.rotatedTrueOutline, rs.rotatedTrueHull, instance.collisionIsConcave, instance.hasBendLines, v.x, v.y, state, sheet)) continue;
+      return { x: v.x, y: v.y, rotationDeg: rs.rotationDeg };
+    }
+  }
+  return null;
 }
 
 /** Shared construction logic for an `NfpPlacedInstance` — used both by the main search's own commit path and by the hole-rescue conversion below, so the two can never drift on what "placed" bookkeeping means. Rotates the simplified AND true outlines about the SAME pivot (the true outline's own centroid) — see `findBestFit`'s matching comment on why a shared pivot matters here. */

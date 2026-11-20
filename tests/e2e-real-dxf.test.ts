@@ -1158,6 +1158,118 @@ async function runEndToEndTests() {
     assert(suite13Collisions === 0, 'Zero real collisions across all pairwise checks on the real 14-part job, post-compaction');
   }
 
+  console.log('\n--- SUITE 14: nestNFP Phase 3 Concavity/Contact Scoring — Rotation Into a Concave Pocket ---');
+  {
+    // Scenario (a): a side-facing U-frame (host) with a right-opening
+    // rectangular notch, and a T-shaped part whose "wrong" default
+    // orientation points its stem away from the notch. Sized so NO rotation
+    // at 0 degrees can place both parts on this sheet at all (the host's
+    // own 100x100 footprint plus a 30mm free strip leaves zero slack
+    // anywhere else) — the only way to place both is for the T to rotate
+    // into an orientation that lets its stem occupy the notch while its bar
+    // sits in the free strip beyond the host's right edge. Confirmed
+    // directly (scratch, deleted after) that a 180-degree rotation, while
+    // geometrically plausible by hand, isn't the one the real vertex
+    // enumeration actually finds for this exact shape — 90 degrees is,
+    // genuinely engaging the same notch from a different approach angle.
+    // The assertion below checks the OUTCOME (rotation was used, AND the
+    // resulting placement genuinely overlaps the notch), not a specific
+    // hardcoded angle, since that's what Phase 3 is actually meant to
+    // guarantee — a part threading into a concave pocket via rotation,
+    // rather than only ever sitting at its default orientation.
+    const hostOutline: Polygon = [
+      { x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 30 }, { x: 50, y: 30 },
+      { x: 50, y: 70 }, { x: 100, y: 70 }, { x: 100, y: 100 }, { x: 0, y: 100 },
+    ];
+    const notchRange = { minX: 50, maxX: 100, minY: 30, maxY: 70 };
+    // T shape, "wrong" default orientation — bar on the left (x:[0,20]),
+    // stem protruding RIGHT (x:[20,30]) — away from the host's notch.
+    const tOutline: Polygon = [
+      { x: 0, y: 0 }, { x: 20, y: 0 }, { x: 20, y: 60 }, { x: 0, y: 60 },
+      { x: 0, y: 40 }, { x: 30, y: 40 }, { x: 30, y: 20 }, { x: 0, y: 20 },
+    ];
+    const hostPart: Part = { id: 'u-host', sourceFileName: 'UHost.dxf', outline: hostOutline, bbox: boundingBox(hostOutline), quantity: 1, rotationAllowed: [0] };
+    const tPart: Part = { id: 't-part', sourceFileName: 'TPart.dxf', outline: tOutline, bbox: boundingBox(tOutline), quantity: 1, rotationAllowed: [0, 90, 180, 270] };
+    populatePartCaches(hostPart);
+    populatePartCaches(tPart);
+    const notchSheet: SheetConfig = { width: 130, height: 100, spacing: 2, borderGap: 0, sheetCount: 1 };
+
+    const notchResult = await nestNFP([hostPart, tPart], notchSheet);
+    assert(notchResult.placed === 2 && notchResult.requested === 2, `T-part and U-frame host both placed (placed: ${notchResult.placed}/${notchResult.requested})`);
+    assert(notchResult.sheets.length === 1, 'Everything fit on a single sheet');
+
+    const tPlacement = notchResult.sheets[0]?.placements.find((p) => p.partId === 't-part');
+    assert(tPlacement !== undefined, 'T-part has a placement on the sheet');
+    if (tPlacement) {
+      assert(tPlacement.rotationDeg !== 0, `T-part used a non-default rotation to seat into the notch (got ${tPlacement.rotationDeg} deg)`);
+      const placedTOutline = reconstructPlacedOutline(tPart, tPlacement);
+      const placedBbox = boundingBox(placedTOutline);
+      const placedMin = boundingBoxMin(placedTOutline);
+      const overlapsNotch =
+        placedMin.x < notchRange.maxX && placedMin.x + placedBbox.width > notchRange.minX &&
+        placedMin.y < notchRange.maxY && placedMin.y + placedBbox.height > notchRange.minY;
+      assert(overlapsNotch, 'The rotated T-part\'s placement genuinely overlaps the host\'s concave notch region, not just sitting elsewhere on the sheet');
+    }
+
+    const notchPartsById = new Map([[hostPart.id, hostPart], [tPart.id, tPart]]);
+    const notchOutlines = (notchResult.sheets[0]?.placements ?? []).map((pl) => reconstructPlacedOutline(notchPartsById.get(pl.partId)!, pl));
+    let notchCollisions = 0;
+    for (let i = 0; i < notchOutlines.length; i++) {
+      for (let j = i + 1; j < notchOutlines.length; j++) {
+        if (polygonsCollide(notchOutlines[i], notchOutlines[j], notchSheet.spacing)) notchCollisions++;
+      }
+    }
+    assert(notchCollisions === 0, 'Zero real collisions between the T-part and the U-frame host');
+  }
+
+  console.log('\n--- SUITE 14b: nestNFP Phase 3 Concavity/Contact Scoring — Two Notched Parts Interlocking ---');
+  {
+    // Scenario (b): two congruent L-shaped parts, each a 100x100 square
+    // missing a 50x50 corner. Without using each other's concavity, two
+    // such parts need >=200mm of sheet height to stack (each has a 100mm
+    // bbox height). Sized to 170mm — a real 30mm margin below the 200mm
+    // simple-stacking floor, confirmed directly (scratch, deleted after) to
+    // still be comfortably achievable with real interlocking (empirically
+    // verified feasible down to 160mm) — proving the second L genuinely
+    // rotates into the first L's own notch rather than merely sitting
+    // beside it.
+    const lOutline: Polygon = [
+      { x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 50 }, { x: 50, y: 50 }, { x: 50, y: 100 }, { x: 0, y: 100 },
+    ];
+    const l1Part: Part = { id: 'l1-part', sourceFileName: 'L1.dxf', outline: lOutline, bbox: boundingBox(lOutline), quantity: 1, rotationAllowed: [0, 90, 180, 270] };
+    const l2Part: Part = { id: 'l2-part', sourceFileName: 'L2.dxf', outline: lOutline, bbox: boundingBox(lOutline), quantity: 1, rotationAllowed: [0, 90, 180, 270] };
+    populatePartCaches(l1Part);
+    populatePartCaches(l2Part);
+    const interlockSheet: SheetConfig = { width: 105, height: 170, spacing: 2, borderGap: 0, sheetCount: 1 };
+
+    const interlockResult = await nestNFP([l1Part, l2Part], interlockSheet);
+    assert(interlockResult.placed === 2 && interlockResult.requested === 2, `Both L-parts placed on a sheet too short for simple non-interlocking stacking (placed: ${interlockResult.placed}/${interlockResult.requested})`);
+    assert(interlockResult.sheets.length === 1, 'Everything fit on a single sheet');
+
+    const interlockPartsById = new Map([[l1Part.id, l1Part], [l2Part.id, l2Part]]);
+    const interlockOutlines = (interlockResult.sheets[0]?.placements ?? []).map((pl) => reconstructPlacedOutline(interlockPartsById.get(pl.partId)!, pl));
+    let interlockCollisions = 0;
+    for (let i = 0; i < interlockOutlines.length; i++) {
+      for (let j = i + 1; j < interlockOutlines.length; j++) {
+        if (polygonsCollide(interlockOutlines[i], interlockOutlines[j], interlockSheet.spacing)) interlockCollisions++;
+      }
+    }
+    assert(interlockCollisions === 0, 'Zero real collisions between the two interlocked L-parts');
+
+    // Each L's own bbox is 100mm tall — if the two placements' Y-ranges
+    // didn't genuinely overlap, this would just be ordinary stacking, not
+    // interlocking (and wouldn't fit in a 170mm sheet at all, but this
+    // checks the MECHANISM, not just the outcome already proven above).
+    const yRanges = (interlockResult.sheets[0]?.placements ?? []).map((pl) => {
+      const outline = reconstructPlacedOutline(interlockPartsById.get(pl.partId)!, pl);
+      const bbox = boundingBox(outline);
+      const min = boundingBoxMin(outline);
+      return { minY: min.y, maxY: min.y + bbox.height };
+    });
+    const genuineYOverlap = yRanges.length === 2 && yRanges[0].minY < yRanges[1].maxY && yRanges[1].minY < yRanges[0].maxY;
+    assert(genuineYOverlap, 'The two L-parts\' placed Y-ranges genuinely overlap — real interlocking, not simple non-overlapping stacking');
+  }
+
   // ---------------------------------------------------------------------------
   // SUMMARY
   // ---------------------------------------------------------------------------
