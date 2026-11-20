@@ -30,11 +30,17 @@
  * — an NFP placement is already touching-tight by construction at the
  * moment it's placed, so a post-hoc "slide down" pass has nothing
  * legitimate left to close, and risks reintroducing float-edge
- * disagreements between two different placement mechanisms. Multi-start
- * ordering is also not used here (a single, area-descending ordering
- * only) — NFP's per-candidate cost is much higher than `nestBLF`'s, so
- * tripling it for a proportionally smaller quality gain isn't the right
- * default until real numbers say otherwise.
+ * disagreements between two different placement mechanisms.
+ *
+ * Multi-start (Phase 2): unlike `nestBLF`, where each ordering is cheap
+ * enough alone that multi-start is a flat 3x cost, every ordering pass here
+ * shares ONE `NfpCache` — since every pass explores the same fixed universe
+ * of `(partId, rotation)` pairs regardless of sequence, an NFP computed by
+ * an earlier pass is simply reused by every later one, making 4 orderings +
+ * up to 3 overflow-targeted perturbations cost far less than 7x a single
+ * pass. Bounded by a wall-clock time budget (`NestNFPOptions.timeBudgetMs`,
+ * default 8s — see `DEFAULT_TIME_BUDGET_MS`), not an instance-count cutoff:
+ * the budget itself is the safety valve against a pathologically large job.
  */
 import type { NestResult, NestSheet, Part, Placement, Point, Polygon, SheetConfig } from '../types';
 import { boundingBox, boundingBoxMin, area, rotateAbout, centroid, translate, pointInPolygon, polygonsCollide, convexHull, FLOAT_EPSILON_MM } from '../geometry/polygon';
@@ -44,6 +50,9 @@ import {
   usableSheetConfig,
   spliceSubNestResultsBeforeHosts,
   instanceTemplateForPart,
+  expandInstancesRaw,
+  ORDERING_STRATEGIES,
+  CONCAVITY_DESCENDING_ORDERING,
   type Instance,
 } from '../algorithms/placementUtils';
 import { subNestIntoHoles } from '../algorithms/holeSubNest';
@@ -454,36 +463,30 @@ function rescueIntoHoles(
   return converted.length;
 }
 
+interface NfpPassResult {
+  sheetsState: NfpSheetState[];
+  placedCount: number;
+}
+
 /**
- * Async — unlike `nestBLF` — because `nfpConstruct.ts`'s Minkowski-sum/
- * offset calls now run through `clipper2-wasm` (`clipper2Interop.ts`),
- * whose WASM module loads asynchronously. Awaited once, here, before any of
- * this function's own (synchronous) placement logic runs; every embind
- * call made after that point is a plain, synchronous function call, so
- * nothing downstream of this await needed to change shape.
+ * One full placement pass over `instances` — the entire body `nestNFP` used
+ * to run unconditionally exactly once; now the unit `runPass` below repeats
+ * per ordering/perturbation, sharing `partsById`/`baseSimplifiedCache`/
+ * `nfpCache` across every call (none of those three depend on ordering).
  */
-export async function nestNFP(parts: Part[], sheet: SheetConfig): Promise<NestResult> {
-  await ensureClipper2ModuleLoaded();
-  const requested = parts.reduce((sum, p) => sum + Math.max(0, p.quantity), 0);
-  if (requested === 0) {
-    return { sheets: [], requested: 0, placed: 0, failureReason: 'no_solution' };
-  }
-
-  const borderGap = Math.max(0, sheet.borderGap);
-  const usableSheet = usableSheetConfig(sheet);
-  const maxSheets = Math.max(1, sheet.sheetCount);
-  const epsilon = nfpEpsilonForSpacing(sheet.spacing);
-
-  const partsById = new Map(parts.map((p) => [p.id, p]));
-  const baseSimplifiedCache = new Map<string, Polygon>();
-  const nfpCache = new NfpCache();
-
-  // Single, area-descending ordering only — see file header.
-  const instances = buildInstanceOrderings(parts)[0];
-
+function runOneNfpPass(
+  instances: Instance[],
+  parts: Part[],
+  partsById: Map<string, Part>,
+  usableSheet: SheetConfig,
+  epsilon: number,
+  baseSimplifiedCache: Map<string, Polygon>,
+  nfpCache: NfpCache,
+  maxSheets: number,
+): NfpPassResult {
   const sheetsState: NfpSheetState[] = [];
   let placedCount = 0;
-  // Instances the main search couldn't place anywhere at all — handed to
+  // Instances this pass couldn't place anywhere at all — handed to
   // hole-rescue below as the only candidates it's allowed to try (same
   // shared-shrinking-pool contract `nestBLF.ts`'s own rescue pass uses).
   const unplacedInstances: Instance[] = [];
@@ -529,9 +532,181 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig): Promise<NestRe
     placedCount += rescueIntoHoles(state, parts, unplacedInstances, usableSheet, epsilon, baseSimplifiedCache);
   }
 
-  const sheets: NestSheet[] = sheetsState.map((state) => ({
+  return { sheetsState, placedCount };
+}
+
+/** The TRUE top-Y extent actually occupied on the last (highest-index) sheet — the specific thing Sheet-2-overflow perturbations are trying to shrink, not a cross-sheet total (`nestBLF.ts`'s own multi-start tie-break sums across all sheets instead, a different question: "most compact overall," not "is the tail sheet nearly empty"). */
+function lastSheetUsedHeight(sheetsState: NfpSheetState[]): number {
+  if (sheetsState.length === 0) return 0;
+  const last = sheetsState[sheetsState.length - 1];
+  let maxY = 0;
+  for (const p of last.placed) {
+    const { height } = boundingBox(p.trueOutline);
+    maxY = Math.max(maxY, boundingBoxMin(p.trueOutline).y + height);
+  }
+  return maxY;
+}
+
+/** (most placed, fewest sheets, smallest used height on the tail sheet) — same priority order as `nestBLF.ts`'s own multi-start tie-break, with the third criterion swapped for the tail-sheet-specific measure above. */
+function isBetterPass(candidate: NfpPassResult, best: NfpPassResult | null): boolean {
+  if (!best) return true;
+  if (candidate.placedCount !== best.placedCount) return candidate.placedCount > best.placedCount;
+  if (candidate.sheetsState.length !== best.sheetsState.length) return candidate.sheetsState.length < best.sheetsState.length;
+  return lastSheetUsedHeight(candidate.sheetsState) < lastSheetUsedHeight(best.sheetsState);
+}
+
+/** Consumes one matching-`partId` instance per overflow placement from `ordering` (by object identity, not just partId) — correct even when a repeated-quantity part has some instances on the tail sheet and others elsewhere, since each is claimed at most once. */
+function pickOverflowInstances(ordering: Instance[], overflowPlacements: Placement[]): Instance[] {
+  const remaining = [...ordering];
+  const picked: Instance[] = [];
+  for (const placement of overflowPlacements) {
+    const idx = remaining.findIndex((inst) => inst.partId === placement.partId);
+    if (idx === -1) continue; // bookkeeping mismatch should be unreachable; never crash a perturbation attempt over it
+    picked.push(remaining[idx]);
+    remaining.splice(idx, 1);
+  }
+  return picked;
+}
+
+function promoteToFront(ordering: Instance[], toPromote: Instance[]): Instance[] {
+  const promotedSet = new Set(toPromote);
+  const rest = ordering.filter((inst) => !promotedSet.has(inst));
+  return [...toPromote, ...rest];
+}
+
+function insertAfterAnchors(ordering: Instance[], toInsert: Instance[], anchorCount: number): Instance[] {
+  const insertSet = new Set(toInsert);
+  const anchors = ordering.slice(0, anchorCount).filter((inst) => !insertSet.has(inst));
+  const restAfter = ordering.slice(anchorCount).filter((inst) => !insertSet.has(inst));
+  return [...anchors, ...toInsert, ...restAfter];
+}
+
+/**
+ * Builds up to 3 perturbed orderings targeting whatever landed on `best`'s
+ * tail sheet — always built from the area-descending base ordering (its
+ * first few elements are the natural "anchor parts" variant (b) inserts
+ * after), regardless of which ordering actually produced `best`, so the
+ * three variants stay directly comparable to each other. A single
+ * promoted-to-front tiny part can fragment the floor (nothing left to
+ * anchor a shelf against), hence three different positions rather than only
+ * ever dumping overflow at index 0.
+ */
+function buildOverflowPerturbations(areaDescendingBase: Instance[], best: NfpPassResult): Array<{ label: string; ordering: Instance[] }> {
+  if (best.sheetsState.length < 2) return [];
+  const overflowPlacements = best.sheetsState[best.sheetsState.length - 1].placements;
+  if (overflowPlacements.length === 0) return [];
+
+  const overflowInstances = pickOverflowInstances(areaDescendingBase, overflowPlacements);
+  if (overflowInstances.length === 0) return [];
+  const largest = overflowInstances.reduce((a, b) => (b.areaValue > a.areaValue ? b : a));
+  const sortedOverflowDesc = [...overflowInstances].sort((a, b) => b.areaValue - a.areaValue);
+
+  return [
+    { label: 'promote-largest-overflow', ordering: promoteToFront(areaDescendingBase, [largest]) },
+    { label: 'insert-overflow-after-anchors', ordering: insertAfterAnchors(areaDescendingBase, sortedOverflowDesc, 4) },
+    { label: 'promote-all-overflow', ordering: promoteToFront(areaDescendingBase, sortedOverflowDesc) },
+  ];
+}
+
+/** Default wall-clock budget for `nestNFP`'s whole multi-start search (4 base orderings + up to 3 overflow perturbations). Pass #1 (area-descending) still takes ~3s cold on a real 31-part job even after Phase 1's speedup, and later passes have some cold `NfpCache` misses of their own (`bestY` pruning means no single pass explores every pair) — 8s leaves real room for orderings #2-4 plus perturbations once pass #1's cache-warming is accounted for, not just the raw per-pass cost. Configurable via `NestNFPOptions.timeBudgetMs` so tests can pass a tight budget instead of waiting out the default. */
+const DEFAULT_TIME_BUDGET_MS = 8000;
+
+export interface NestNFPPassTelemetry {
+  label: string;
+  elapsedMs: number;
+  cacheHits: number;
+  cacheMisses: number;
+  placed: number;
+  requested: number;
+  sheets: number;
+}
+
+export interface NestNFPOptions {
+  /** Wall-clock budget, in ms, for the whole multi-start search — see `DEFAULT_TIME_BUDGET_MS`. Pass #1 always runs regardless of this value (there must always be a real result); every later pass checks the deadline before starting, never mid-pass. */
+  timeBudgetMs?: number;
+  /** Fires once per ordering/perturbation pass actually run — purely an observability hook (benchmarking, debugging cache amortization), never consulted by `nestNFP` itself. Omit it in production call sites; every existing caller already does. */
+  onPassComplete?: (telemetry: NestNFPPassTelemetry) => void;
+}
+
+/**
+ * Async — unlike `nestBLF` — because `nfpConstruct.ts`'s Minkowski-sum/
+ * offset calls now run through `clipper2-wasm` (`clipper2Interop.ts`),
+ * whose WASM module loads asynchronously. Awaited once, here, before any of
+ * this function's own (synchronous) placement logic runs; every embind
+ * call made after that point is a plain, synchronous function call, so
+ * nothing downstream of this await needed to change shape.
+ */
+export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestNFPOptions): Promise<NestResult> {
+  await ensureClipper2ModuleLoaded();
+  const requested = parts.reduce((sum, p) => sum + Math.max(0, p.quantity), 0);
+  if (requested === 0) {
+    return { sheets: [], requested: 0, placed: 0, failureReason: 'no_solution' };
+  }
+
+  const borderGap = Math.max(0, sheet.borderGap);
+  const usableSheet = usableSheetConfig(sheet);
+  const maxSheets = Math.max(1, sheet.sheetCount);
+  const epsilon = nfpEpsilonForSpacing(sheet.spacing);
+  const deadline = Date.now() + (options?.timeBudgetMs ?? DEFAULT_TIME_BUDGET_MS);
+
+  const partsById = new Map(parts.map((p) => [p.id, p]));
+  const baseSimplifiedCache = new Map<string, Polygon>();
+  // Shared across every ordering/perturbation pass below — the whole point
+  // of multi-start here (unlike `nestBLF`'s, where each ordering is cheap
+  // enough alone not to need this): every pass explores the same fixed
+  // universe of `(partId, rotation)` pairs, so an NFP computed by an
+  // earlier pass is reused by every later one instead of recomputed.
+  const nfpCache = new NfpCache();
+
+  const baseOrderingLabels = ['area-desc', 'perimeter-desc', 'max-dim-desc', 'concavity-desc'];
+  const baseOrderings = [...ORDERING_STRATEGIES, CONCAVITY_DESCENDING_ORDERING].map((cmp) => expandInstancesRaw(parts).sort(cmp));
+
+  function runPass(label: string, instances: Instance[]): NfpPassResult {
+    const t0 = performance.now();
+    const before = nfpCache.stats;
+    const result = runOneNfpPass(instances, parts, partsById, usableSheet, epsilon, baseSimplifiedCache, nfpCache, maxSheets);
+    const after = nfpCache.stats;
+    options?.onPassComplete?.({
+      label,
+      elapsedMs: performance.now() - t0,
+      cacheHits: after.hits - before.hits,
+      cacheMisses: after.misses - before.misses,
+      placed: result.placedCount,
+      requested,
+      sheets: result.sheetsState.length,
+    });
+    return result;
+  }
+
+  // Pass #1 always runs unconditionally, regardless of the time budget —
+  // there must always be at least one real result, the same "never worse
+  // than before" guarantee every perf change in this file has kept so far.
+  let best = runPass(baseOrderingLabels[0], baseOrderings[0]);
+
+  for (let i = 1; i < baseOrderings.length; i++) {
+    if (Date.now() >= deadline) break;
+    const pass = runPass(baseOrderingLabels[i], baseOrderings[i]);
+    if (isBetterPass(pass, best)) best = pass;
+  }
+
+  // Only worth trying when the 4 fixed orderings left something spilled
+  // onto a 2nd+ sheet — already-1-sheet (the common "exit early" case) has
+  // nothing left for a reordering pass to usefully target; squeezing the
+  // one sheet's own used height further is Phase 3's job (per-vertex
+  // scoring), not a reordering lever.
+  if (best.sheetsState.length > 1 && Date.now() < deadline) {
+    const perturbations = buildOverflowPerturbations(baseOrderings[0], best);
+    for (const { label, ordering } of perturbations) {
+      if (Date.now() >= deadline) break;
+      const pass = runPass(label, ordering);
+      if (isBetterPass(pass, best)) best = pass;
+    }
+  }
+
+  const sheets: NestSheet[] = best.sheetsState.map((state) => ({
     placements: state.placements.map((p) => ({ ...p, x: p.x + borderGap, y: p.y + borderGap })),
   }));
+  const placedCount = best.placedCount;
 
   let failureReason: NestResult['failureReason'] = null;
   if (placedCount === 0) {

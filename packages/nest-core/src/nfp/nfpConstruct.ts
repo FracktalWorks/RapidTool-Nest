@@ -93,6 +93,8 @@ function clonePaths(paths: Polygon[]): Polygon[] {
 export class NfpCache {
   private cache = new Map<string, Polygon[]>();
   private knownOutlines = new Map<string, Polygon>();
+  private hitCount = 0;
+  private missCount = 0;
 
   private checkConsistent(shape: SimplifiedShape): void {
     const key = shapeKey(shape);
@@ -125,6 +127,7 @@ export class NfpCache {
 
     let result = this.cache.get(cacheKey);
     if (!result) {
+      this.missCount++;
       const grownStationary = spacing > 0 ? offsetPolygonOutwardMiter(stationary.outline, spacing / 2) : stationary.outline;
       const grownMoving = spacing > 0 ? offsetPolygonOutwardMiter(moving.outline, spacing / 2) : moving.outline;
       // Canonical computation order matches the cache key's order (smaller
@@ -132,6 +135,8 @@ export class NfpCache {
       const raw = swapped ? minkowskiSumRaw(grownMoving, grownStationary) : minkowskiSumRaw(grownStationary, grownMoving);
       result = raw.map(forcePositiveWinding);
       this.cache.set(cacheKey, result);
+    } else {
+      this.hitCount++;
     }
     // Always a fresh copy — a caller mutating the returned polygons must
     // never be able to corrupt what's cached for the next lookup.
@@ -143,8 +148,15 @@ export class NfpCache {
     return this.cache.size;
   }
 
+  /** Cumulative hit/miss counts since this cache was created (or last `clear()`d) — `nestNFP.ts`'s multi-start loop snapshots this before/after each ordering pass to report per-pass cache amortization. */
+  get stats(): { hits: number; misses: number } {
+    return { hits: this.hitCount, misses: this.missCount };
+  }
+
   clear(): void {
     this.cache.clear();
     this.knownOutlines.clear();
+    this.hitCount = 0;
+    this.missCount = 0;
   }
 }
