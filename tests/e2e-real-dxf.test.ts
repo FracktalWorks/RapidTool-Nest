@@ -997,7 +997,7 @@ async function runEndToEndTests() {
     const nfpSheet: SheetConfig = { width: 1250, height: 2500, spacing: 3, borderGap: 5, sheetCount: 1, bendClearance: 0 };
 
     const nfpT0 = performance.now();
-    const nfpResult = nestNFP(nfpParts, nfpSheet);
+    const nfpResult = await nestNFP(nfpParts, nfpSheet);
     const nfpDurationMs = performance.now() - nfpT0;
     console.log(`  [Performance] nestNFP placed ${nfpResult.placed}/${nfpResult.requested} real parts in ${nfpDurationMs.toFixed(1)}ms`);
     // Generous starting ceiling (see PROGRESS.md's Phase 4e notes) — this
@@ -1059,7 +1059,7 @@ async function runEndToEndTests() {
     // test still exercises that real edge case, not a padded-around one.
     const nfpRescueSheet: SheetConfig = { width: 40, height: 40, spacing: 3, borderGap: 0, sheetCount: 1 };
 
-    const nfpRescueResult = nestNFP([nfpHostPart, nfpSmallPart], nfpRescueSheet);
+    const nfpRescueResult = await nestNFP([nfpHostPart, nfpSmallPart], nfpRescueSheet);
     assert(nfpRescueResult.placed === 2 && nfpRescueResult.requested === 2, `Host + small part both placed via hole-rescue (placed: ${nfpRescueResult.placed}/${nfpRescueResult.requested})`);
     assert(nfpRescueResult.sheets.length === 1, 'Everything fit on a single sheet');
 

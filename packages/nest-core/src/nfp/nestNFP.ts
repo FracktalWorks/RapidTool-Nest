@@ -50,6 +50,7 @@ import { subNestIntoHoles } from '../algorithms/holeSubNest';
 import { simplifyOutlineSafe, nfpEpsilonForSpacing } from './safeSimplify';
 import { NfpCache, type SimplifiedShape } from './nfpConstruct';
 import { unionPolygons, differencePolygons } from './clipperInterop';
+import { ensureClipper2ModuleLoaded } from './clipper2Interop';
 
 interface Bbox {
   minX: number;
@@ -453,7 +454,16 @@ function rescueIntoHoles(
   return converted.length;
 }
 
-export function nestNFP(parts: Part[], sheet: SheetConfig): NestResult {
+/**
+ * Async — unlike `nestBLF` — because `nfpConstruct.ts`'s Minkowski-sum/
+ * offset calls now run through `clipper2-wasm` (`clipper2Interop.ts`),
+ * whose WASM module loads asynchronously. Awaited once, here, before any of
+ * this function's own (synchronous) placement logic runs; every embind
+ * call made after that point is a plain, synchronous function call, so
+ * nothing downstream of this await needed to change shape.
+ */
+export async function nestNFP(parts: Part[], sheet: SheetConfig): Promise<NestResult> {
+  await ensureClipper2ModuleLoaded();
   const requested = parts.reduce((sum, p) => sum + Math.max(0, p.quantity), 0);
   if (requested === 0) {
     return { sheets: [], requested: 0, placed: 0, failureReason: 'no_solution' };

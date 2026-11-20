@@ -15,7 +15,7 @@ test.describe('Import step — Quick-Load sample fixtures', () => {
     await page.getByRole('button', { name: /Industrial Sheet Metal/ }).click();
 
     // Main-workspace grid header (ImportThumbnailGrid).
-    await expect(page.getByText('5 imported parts')).toBeVisible();
+    await expect(page.getByText('5 parts imported')).toBeVisible();
     // Sidebar panel count (ImportStepContent).
     await expect(page.getByText('5 part(s) imported')).toBeVisible();
 

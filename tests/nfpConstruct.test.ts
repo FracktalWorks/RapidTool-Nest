@@ -1,14 +1,23 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeAll } from 'vitest';
 import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { NfpCache, type SimplifiedShape } from '../packages/nest-core/src/nfp/nfpConstruct';
 import { minkowskiSumRaw } from '../packages/nest-core/src/nfp/clipperInterop';
+import { ensureClipper2ModuleLoaded } from '../packages/nest-core/src/nfp/clipper2Interop';
 import { simplifyOutlineSafe, nfpEpsilonForSpacing } from '../packages/nest-core/src/nfp/safeSimplify';
 import { parseDXF } from '../packages/nest-core/src/dxf/parser';
 import { area, polygonMinDistance, polygonsOverlap, pointInPolygon } from '../packages/nest-core/src/geometry/polygon';
 import type { Polygon } from '../packages/nest-core/src/types';
 
 const FIXTURES_DIR = join(__dirname, 'fixtures');
+
+// `NfpCache.getOrCompute` now calls through to `clipper2-wasm`
+// (`clipper2Interop.ts`) for its Minkowski-sum/offset steps — unlike
+// `nestNFP()`, this test file calls `NfpCache` directly, so it must load the
+// WASM module itself before any test in this file runs.
+beforeAll(async () => {
+  await ensureClipper2ModuleLoaded();
+});
 
 function extents(paths: Polygon[]): { minX: number; maxX: number; minY: number; maxY: number } {
   const all = paths.flat();

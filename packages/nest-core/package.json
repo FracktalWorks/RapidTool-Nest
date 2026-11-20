@@ -13,7 +13,8 @@
   },
   "dependencies": {
     "dxf": "^5.3.1",
-    "clipper-lib": "^6.4.2"
+    "clipper-lib": "^6.4.2",
+    "clipper2-wasm": "^0.4.0"
   },
   "devDependencies": {
     "typescript": "^5.6.3"

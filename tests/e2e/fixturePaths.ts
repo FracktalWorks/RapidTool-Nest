@@ -24,5 +24,5 @@ export const BAUHAUS_FIXTURE = fixturePath(
 export async function loadIndustrialFixture(page: Page): Promise<void> {
   await page.goto('/');
   await page.getByRole('button', { name: /Industrial Sheet Metal/ }).click();
-  await expect(page.getByText('5 imported parts')).toBeVisible();
+  await expect(page.getByText('5 parts imported')).toBeVisible();
 }

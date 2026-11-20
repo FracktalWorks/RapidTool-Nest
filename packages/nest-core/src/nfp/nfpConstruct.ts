@@ -34,7 +34,7 @@
  */
 import type { Point, Polygon } from '../types';
 import { area } from '../geometry/polygon';
-import { offsetPolygonOutwardMiter, minkowskiSumRaw } from './clipperInterop';
+import { offsetPolygonOutwardMiter2 as offsetPolygonOutwardMiter, minkowskiSumRaw2 as minkowskiSumRaw } from './clipper2Interop';
 
 /** Re-winds a path to positive (CCW) area if it isn't already — see the module header's safety contract. */
 function forcePositiveWinding(path: Polygon): Polygon {

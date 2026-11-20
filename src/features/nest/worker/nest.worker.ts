@@ -22,10 +22,13 @@ interface DedicatedWorkerScope {
 
 const ctx = self as unknown as DedicatedWorkerScope;
 
-ctx.onmessage = (event) => {
+ctx.onmessage = async (event) => {
   try {
+    // `nestNFP` is async (its own `clipper2-wasm` module load), `nestBLF`
+    // isn't — `await` on a plain, already-resolved value is a no-op, so this
+    // handles both without branching on which path was taken.
     const result = event.data.algorithm === 'nfp'
-      ? nestNFP(event.data.parts, event.data.sheet)
+      ? await nestNFP(event.data.parts, event.data.sheet)
       : nestBLF(event.data.parts, event.data.sheet);
     ctx.postMessage({ type: 'success', result });
   } catch (err) {
