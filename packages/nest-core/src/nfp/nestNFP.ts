@@ -37,12 +37,13 @@
  * default until real numbers say otherwise.
  */
 import type { NestResult, NestSheet, Part, Placement, Point, Polygon, SheetConfig } from '../types';
-import { boundingBox, boundingBoxMin, area, rotateAbout, centroid, translate, pointInPolygon, polygonsCollide } from '../geometry/polygon';
+import { boundingBox, boundingBoxMin, area, rotateAbout, centroid, translate, pointInPolygon, polygonsCollide, convexHull, FLOAT_EPSILON_MM } from '../geometry/polygon';
 import {
   effectiveSpacing,
   buildInstanceOrderings,
   usableSheetConfig,
   spliceSubNestResultsBeforeHosts,
+  instanceTemplateForPart,
   type Instance,
 } from '../algorithms/placementUtils';
 import { subNestIntoHoles } from '../algorithms/holeSubNest';
@@ -72,6 +73,10 @@ interface NfpPlacedInstance {
   dy: number;
   /** Placed (translated) real outline — the ground truth every new candidate is exactly re-verified against before being committed (see `verifyNoRealCollision`), and kept for e2e collision checks and hole-sub-nest reuse; never substituted for the simplified version in NFP math. */
   trueOutline: Polygon;
+  /** Convex hull of `trueOutline` — lets `verifyNoRealCollision` pre-filter against a cheap hull before paying for the full true-outline check, same "hull always contains outline" discipline `nestBLF.ts` already uses. */
+  trueHull: Polygon;
+  /** Whether this PART (not its placement) is concave enough that its hull can't stand in for its outline in a final collision check — see `placementUtils.ts`'s `CONCAVITY_AREA_RATIO`. Precomputed once per instance, not derived from vertex count, since a high-vertex shape can still be near-convex (e.g. a finely-tessellated arc). */
+  collisionIsConcave: boolean;
   /** Placed (translated) bbox of `localSimplifiedOutline` — what the bbox pre-filter below checks against. */
   bbox: Bbox;
   hasBendLines: boolean;
@@ -82,11 +87,43 @@ interface NfpSheetState {
   placements: Placement[];
 }
 
-/** Per-part safety-simplified base outline (rotation 0), computed once and reused for every rotation/instance of that part — rotating an already-simplified outline is cheap and exact; re-simplifying per rotation would be redundant, wasted work. */
+/**
+ * Above this many vertices, a part's Minkowski-sum cost against its
+ * neighbors starts to dominate `nestNFP`'s own runtime disproportionately —
+ * profiled directly against a real 31-part job where the one outlier above
+ * this threshold (2135 raw vertices, 107 after the job's own safety
+ * epsilon) accounted for a large share of total Minkowski-sum time. Chosen
+ * comfortably above the ~32-vertex average the same job's other 30 parts
+ * land at post-simplification, so only genuine outliers get the extra
+ * epsilon step below, not the common case.
+ */
+const NFP_VERTEX_CAP = 45;
+
+/** Ceiling on how far `getBaseSimplifiedOutline` will adaptively grow epsilon past the job's own `nfpEpsilonForSpacing` value — stops an extreme outlier from eroding real small features into nothing just to hit `NFP_VERTEX_CAP`. Safe at any value up to this: `simplifyOutlineSafe`'s containment proof holds for any epsilon, and `verifyNoRealCollision` (always against the true, unsimplified outline) is what actually guarantees no real overlap — raising epsilon only costs placement-search coarseness for that one part, never safety. */
+const NFP_MAX_ADAPTIVE_EPSILON_MM = 1.0;
+
+/**
+ * Per-part safety-simplified base outline (rotation 0), computed once and
+ * reused for every rotation/instance of that part — rotating an
+ * already-simplified outline is cheap and exact; re-simplifying per
+ * rotation would be redundant, wasted work.
+ *
+ * Starts at the job's own `epsilon` (`nfpEpsilonForSpacing`, shared by every
+ * part); if the result is still above `NFP_VERTEX_CAP`, doubles epsilon and
+ * re-simplifies, repeating up to `NFP_MAX_ADAPTIVE_EPSILON_MM` — bounded to
+ * a handful of iterations regardless of outcome, and applied per-part (only
+ * the actual outlier pays the extra cost), not as a single global epsilon
+ * bump that would needlessly coarsen every already-small part in the job.
+ */
 function getBaseSimplifiedOutline(part: Part, epsilon: number, cache: Map<string, Polygon>): Polygon {
   const cached = cache.get(part.id);
   if (cached) return cached;
-  const simplified = simplifyOutlineSafe(part.outline, epsilon);
+  let simplified = simplifyOutlineSafe(part.outline, epsilon);
+  let stepEpsilon = epsilon > 0 ? epsilon : 0.05;
+  while (simplified.length > NFP_VERTEX_CAP && stepEpsilon < NFP_MAX_ADAPTIVE_EPSILON_MM) {
+    stepEpsilon = Math.min(NFP_MAX_ADAPTIVE_EPSILON_MM, stepEpsilon * 2);
+    simplified = simplifyOutlineSafe(part.outline, stepEpsilon);
+  }
   cache.set(part.id, simplified);
   return simplified;
 }
@@ -107,6 +144,27 @@ function couldAffectRange(placedBbox: Bbox, reach: number, range: Bbox): boolean
     placedBbox.minX - reach > range.maxX ||
     placedBbox.maxY + reach < range.minY ||
     placedBbox.minY - reach > range.maxY
+  );
+}
+
+/**
+ * Cheap bbox-vs-bbox pre-filter for `verifyNoRealCollision` — mirrors
+ * `nestBLF.ts`'s `rectsOverlap`, including its `FLOAT_EPSILON_MM` margin
+ * (an NFP-derived candidate vertex sits deliberately exactly on a boundary,
+ * same as a shelf x-candidate does, so this can't be more optimistic than
+ * `polygonsCollide`'s own tolerance without risking a skipped real
+ * violation). Safe regardless of which side is a true-geometry bbox and
+ * which is a superset (e.g. `placed.bbox`, the safety-simplified outline's
+ * bbox): a superset bbox clearing `spacing` apart proves the real geometry
+ * it contains clears too.
+ */
+function bboxesOverlap(a: Bbox, b: Bbox, spacing: number): boolean {
+  const margin = spacing - FLOAT_EPSILON_MM;
+  return !(
+    a.maxX + margin <= b.minX ||
+    b.maxX + margin <= a.minX ||
+    a.maxY + margin <= b.minY ||
+    b.maxY + margin <= a.minY
   );
 }
 
@@ -173,16 +231,39 @@ interface Fit {
  */
 function verifyNoRealCollision(
   candidateTrueOutline: Polygon,
+  candidateHull: Polygon,
+  candidateIsConcave: boolean,
   candidateHasBendLines: boolean,
   vx: number,
   vy: number,
   state: NfpSheetState,
   sheet: SheetConfig,
 ): boolean {
-  const translated = translate(candidateTrueOutline, vx, vy);
+  // Same "hull stands in for outline when near-convex" convention
+  // `nestBLF.ts`'s `candidateCollides` already applies — a genuinely concave
+  // shape keeps its full outline (so a neighbor can still thread into ITS
+  // own notch), a near-convex one collapses to its hull for every check
+  // below, including the final one, since within `CONCAVITY_AREA_RATIO` the
+  // two are the same practical shape and this file's own profiling found
+  // one real fixture with 2135 true-outline vertices that's otherwise
+  // non-concave — checking against its hull instead is the actual fix.
+  const candidateShape = candidateIsConcave ? candidateTrueOutline : candidateHull;
+  const translatedShape = translate(candidateShape, vx, vy);
+  const translatedHull = candidateIsConcave ? translate(candidateHull, vx, vy) : translatedShape;
+  const candidateBbox = outlineBbox(translatedShape);
   for (const placed of state.placed) {
     const spacing = effectiveSpacing(candidateHasBendLines, placed.hasBendLines, sheet.spacing, sheet.bendClearance);
-    if (polygonsCollide(translated, placed.trueOutline, spacing)) return false;
+    // Bbox pre-filter against `placed.bbox` (the safety-simplified outline's
+    // bbox, a superset of its true geometry) before paying for any polygon
+    // check at all.
+    if (!bboxesOverlap(candidateBbox, placed.bbox, spacing)) continue;
+    // Hull-vs-hull pre-filter, skipped only when BOTH sides are already
+    // hull-substituted (then it would just repeat the final check below).
+    if (!(!candidateIsConcave && !placed.collisionIsConcave)) {
+      if (!polygonsCollide(translatedHull, placed.trueHull, spacing)) continue;
+    }
+    const otherShape = placed.collisionIsConcave ? placed.trueOutline : placed.trueHull;
+    if (polygonsCollide(translatedShape, otherShape, spacing)) return false;
   }
   return true;
 }
@@ -207,6 +288,13 @@ function findBestFit(
   const baseSimplified = getBaseSimplifiedOutline(part, epsilon, baseSimplifiedCache);
   const sheetWorldBbox: Bbox = { minX: 0, minY: 0, maxX: sheet.width, maxY: sheet.height };
   let best: Fit | null = null;
+  // World-frame Y (not a `(dx,dy)` reference-point translation — those are
+  // rotation-frame-relative and can't be compared directly across different
+  // rotations' local bboxes) of the best-so-far candidate's simplified-outline
+  // bbox bottom. Lets later rotations prune neighbors that provably cannot
+  // produce anything at least as good as what's already been found — see
+  // the per-neighbor check below.
+  let bestWorldMinY: number | null = null;
 
   // Shared pivot (the TRUE outline's own centroid) for BOTH the simplified
   // and true-outline rotations below — rotating each about its own
@@ -220,16 +308,37 @@ function findBestFit(
   for (const rotationDeg of instance.rotations) {
     const rotatedSimplified = rotateAbout(baseSimplified, rotationDeg, pivot);
     const rotatedTrueOutline = rotateAbout(instance.outline, rotationDeg, pivot);
+    // Computed once per rotation, not per candidate vertex — `findBestFit`
+    // can call `verifyNoRealCollision` many times per rotation (once per
+    // vertex tried before one passes), and the candidate's own shape is
+    // identical across all of them. Computed unconditionally, even for a
+    // near-convex instance: "non-concave" only bounds AREA difference
+    // (`CONCAVITY_AREA_RATIO`), not vertex count — the real fixture that
+    // motivated this pre-filter (2135 true-outline vertices) is itself
+    // non-concave, so skipping the hull computation here would skip the
+    // exact case this exists to fix.
+    const rotatedTrueHull = convexHull(rotatedTrueOutline);
     const range = sheetBoundaryRange(rotatedSimplified, sheet.width, sheet.height);
     if (!range) continue;
 
     const candidateShape: SimplifiedShape = { partId: instance.partId, rotationDeg, outline: rotatedSimplified };
     const { width: cw, height: ch } = boundingBox(rotatedSimplified);
     const candidateReach = Math.max(cw, ch);
+    const localMinY = boundingBoxMin(rotatedSimplified).y;
 
     const forbiddenPaths: Polygon[] = [];
     for (const placed of state.placed) {
       const spacing = effectiveSpacing(instance.hasBendLines, placed.hasBendLines, sheet.spacing, sheet.bendClearance);
+      // A neighbor whose own bbox sits entirely above
+      // `bestWorldMinY + ch + spacing` cannot be reached by any candidate
+      // placement at or below the best Y already found — the candidate's
+      // own bbox (height `ch`) would have to extend above that neighbor's
+      // bottom (minus spacing) to ever overlap it, which only happens at a
+      // worse (higher) Y than `bestWorldMinY`. Skipping its NFP entirely
+      // can't lose a genuinely better result, only neighbors that are
+      // provably irrelevant to beating what's already been found. No
+      // pruning happens until a first `best` exists (`bestWorldMinY` null).
+      if (bestWorldMinY !== null && placed.bbox.minY > bestWorldMinY + ch + spacing) continue;
       if (!couldAffectRange(placed.bbox, candidateReach + spacing, sheetWorldBbox)) continue;
       const stationaryShape: SimplifiedShape = { partId: placed.partId, rotationDeg: placed.rotationDeg, outline: placed.localSimplifiedOutline };
       const nfp = nfpCache.getOrCompute(stationaryShape, candidateShape, spacing);
@@ -258,9 +367,10 @@ function findBestFit(
     const vertices = feasible.flat().slice().sort((a, b) => a.y - b.y || a.x - b.x);
     for (const v of vertices) {
       if (!skipContainmentCheck && !insideRegion(v, feasible)) continue;
-      if (!verifyNoRealCollision(rotatedTrueOutline, instance.hasBendLines, v.x, v.y, state, sheet)) continue;
+      if (!verifyNoRealCollision(rotatedTrueOutline, rotatedTrueHull, instance.collisionIsConcave, instance.hasBendLines, v.x, v.y, state, sheet)) continue;
       if (!best || v.y < best.y || (v.y === best.y && v.x < best.x)) {
         best = { x: v.x, y: v.y, rotationDeg };
+        bestWorldMinY = localMinY + v.y;
       }
       break;
     }
@@ -269,24 +379,27 @@ function findBestFit(
 }
 
 /** Shared construction logic for an `NfpPlacedInstance` — used both by the main search's own commit path and by the hole-rescue conversion below, so the two can never drift on what "placed" bookkeeping means. Rotates the simplified AND true outlines about the SAME pivot (the true outline's own centroid) — see `findBestFit`'s matching comment on why a shared pivot matters here. */
-function buildNfpPlacedInstance(partId: string, rotationDeg: number, x: number, y: number, unrotatedTrueOutline: Polygon, baseSimplified: Polygon, hasBendLines: boolean): NfpPlacedInstance {
+function buildNfpPlacedInstance(partId: string, rotationDeg: number, x: number, y: number, unrotatedTrueOutline: Polygon, baseSimplified: Polygon, hasBendLines: boolean, collisionIsConcave: boolean): NfpPlacedInstance {
   const pivot = centroid(unrotatedTrueOutline);
   const rotatedSimplified = rotateAbout(baseSimplified, rotationDeg, pivot);
   const rotatedTrueOutline = rotateAbout(unrotatedTrueOutline, rotationDeg, pivot);
+  const trueOutline = translate(rotatedTrueOutline, x, y);
   return {
     partId,
     rotationDeg,
     localSimplifiedOutline: rotatedSimplified,
     dx: x,
     dy: y,
-    trueOutline: translate(rotatedTrueOutline, x, y),
+    trueOutline,
+    trueHull: convexHull(trueOutline),
+    collisionIsConcave,
     bbox: outlineBbox(translate(rotatedSimplified, x, y)),
     hasBendLines,
   };
 }
 
 function commitPlacement(state: NfpSheetState, instance: Instance, fit: Fit, baseSimplified: Polygon): void {
-  const placed = buildNfpPlacedInstance(instance.partId, fit.rotationDeg, fit.x, fit.y, instance.outline, baseSimplified, instance.hasBendLines);
+  const placed = buildNfpPlacedInstance(instance.partId, fit.rotationDeg, fit.x, fit.y, instance.outline, baseSimplified, instance.hasBendLines, instance.collisionIsConcave);
   state.placed.push(placed);
   state.placements.push({ partId: instance.partId, x: fit.x, y: fit.y, rotationDeg: fit.rotationDeg });
 }
@@ -333,7 +446,7 @@ function rescueIntoHoles(
     const part = parts.find((p) => p.id === r.placement.partId);
     if (!part) throw new Error(`rescueIntoHoles: subNestIntoHoles returned a result for partId "${r.placement.partId}", which isn't in the parts list this nestNFP call was given — this should be unreachable.`);
     const baseSimplified = getBaseSimplifiedOutline(part, epsilon, baseSimplifiedCache);
-    const placed = buildNfpPlacedInstance(r.placement.partId, r.placement.rotationDeg, r.placement.x, r.placement.y, part.outline, baseSimplified, part.bendLines !== undefined && part.bendLines.length > 0);
+    const placed = buildNfpPlacedInstance(r.placement.partId, r.placement.rotationDeg, r.placement.x, r.placement.y, part.outline, baseSimplified, part.bendLines !== undefined && part.bendLines.length > 0, instanceTemplateForPart(part).collisionIsConcave);
     return { placed, placement: r.placement, insertBeforeHost: r.insertBeforeHost };
   });
   spliceSubNestResultsBeforeHosts(state, converted);
