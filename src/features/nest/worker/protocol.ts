@@ -8,7 +8,7 @@ import type { NestResult, Part, SheetConfig } from '@rapidtool/nest-core';
 export interface NestRequest {
   parts: Part[];
   sheet: SheetConfig;
-  /** `'blf'` (default, omitted) runs `nestBLF`'s shelf packing; `'nfp'` runs the slower, precision-over-speed `nestNFP` engine — the user-facing "Precise Nest" opt-in (NestStepContent.tsx), not auto-selected. */
+  /** `'blf'` (omitted) runs `nestBLF`'s shelf packing; `'nfp'` runs the precision-over-speed `nestNFP` engine — auto-routed in by `NestStepContent.tsx` for jobs at or under its own `NFP_AUTO_ROUTE_MAX_INSTANCES` threshold, with a manual "Fast Nest" checkbox to force `'blf'` regardless of job size. */
   algorithm?: 'blf' | 'nfp';
 }
 

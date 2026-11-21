@@ -58,16 +58,21 @@ function applyTightFitAfterNest(): void {
   useNestStore.getState().setResult(result);
 }
 
+/**
+ * Above this many requested instances, `nestNFP` is no longer auto-routed
+ * to by default — its own multi-start search (Phase 2/3) is real time
+ * well-spent for a typical shop job (a real 31-part job: ~3s end to end,
+ * post Phase 1's clipper2-wasm swap), but its cost grows with instance
+ * count in a way `nestBLF`'s shelf-packing doesn't, and nothing has
+ * benchmarked this auto-routing choice past the real jobs seen so far.
+ * Revisit once real usage data exists for jobs in this size range, per
+ * root `CLAUDE.md`'s own "benchmark real job sizes before deciding" note —
+ * this is a starting threshold, not a derived optimum.
+ */
+const NFP_AUTO_ROUTE_MAX_INSTANCES = 40;
+
 export function NestStepContent() {
   const { status, error, generate, cancel } = useNest();
-  // Manual opt-in only (no auto-routing) — the user's own explicit rollout
-  // choice for the new NFP engine. Local, not store-global: this is a
-  // per-click choice for the Nest step's own button(s), not a setting other
-  // `useNest()` instances (Viewport2D's live preview, Review's own re-nest)
-  // need to inherit — the preview in particular must stay on the fast
-  // default regardless, since it reruns on every input change.
-  const [precise, setPrecise] = useState(false);
-  const algorithm = precise ? 'nfp' : undefined;
   const result = useNestStore((s) => s.result);
   const parts = useNestStore((s) => s.parts);
   // Store-global (src/stores/nestStore.ts) — a run started from Viewport2D's
@@ -92,6 +97,26 @@ export function NestStepContent() {
     () => parts.reduce((sum, p) => sum + Math.max(0, p.quantity), 0),
     [parts],
   );
+
+  // Fast Nest is a manual OVERRIDE, not the primary choice anymore —
+  // `nestNFP` auto-routes in by default for jobs at or under
+  // `NFP_AUTO_ROUTE_MAX_INSTANCES` (real jobs this size are already fast
+  // enough post Phase 1-3, and `nestNFP` finds placements `nestBLF`'s
+  // shelf/hull model structurally cannot — see this step's own CLAUDE.md
+  // Compute Architecture section and `packages/nest-core/CLAUDE.md`).
+  // Checking it forces the faster `nestBLF` path regardless of job size,
+  // for a user who wants speed over placement quality on a given run.
+  // Local, not store-global: a per-click choice for this step's own
+  // button(s) only — `Viewport2D`'s live preview and Review's own re-nest
+  // must stay on their own independent defaults regardless, since the
+  // preview in particular reruns on every input change and can't afford
+  // `nestNFP`'s cost there even on a small job.
+  const [fastNest, setFastNest] = useState(false);
+  const algorithm: 'blf' | 'nfp' | undefined = fastNest
+    ? 'blf'
+    : totalRequested > 0 && totalRequested <= NFP_AUTO_ROUTE_MAX_INSTANCES
+      ? 'nfp'
+      : undefined;
 
   const estimatedSheets = useMemo(
     () => estimateRequiredSheets(parts, sheet, result),
@@ -132,12 +157,17 @@ export function NestStepContent() {
         <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
           <input
             type="checkbox"
-            checked={precise}
-            onChange={(e) => setPrecise(e.target.checked)}
+            checked={fastNest}
+            onChange={(e) => setFastNest(e.target.checked)}
             className="accent-primary"
           />
-          Precise Nest (slower, tighter packing — true no-fit-polygon placement)
+          Fast Nest (skip precise placement — use the quicker engine)
         </label>
+      )}
+      {!isNestingGlobally && !fastNest && totalRequested > NFP_AUTO_ROUTE_MAX_INSTANCES && (
+        <p className="text-[11px] text-muted-foreground">
+          This batch ({totalRequested} parts) is large enough to use the faster engine automatically.
+        </p>
       )}
 
       {isNestingGlobally && (

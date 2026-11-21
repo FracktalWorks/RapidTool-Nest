@@ -4,9 +4,12 @@ import { loadIndustrialFixture } from './fixturePaths';
 // Confirms the clipper2-wasm swap (nfpConstruct.ts's Minkowski-sum/offset
 // calls) actually loads and executes inside a REAL browser Web Worker, not
 // just under Node/Vitest — the one risk a bundle-level `vite build` check
-// can't rule out on its own. "Precise Nest" is the only UI path that routes
-// through `nestNFP`, hence `clipper2-wasm`.
-test('Precise Nest (nestNFP) completes successfully with clipper2-wasm loaded in the real browser Worker', async ({ page }) => {
+// can't rule out on its own. `nestNFP` now auto-routes in by default for
+// any job at or under NestStepContent.tsx's own `NFP_AUTO_ROUTE_MAX_INSTANCES`
+// threshold (the 5-part Industrial Sheet Metal fixture is comfortably under
+// it), so a plain Nest click already exercises the real nestNFP/clipper2-wasm
+// path — no "Fast Nest" checkbox interaction needed to reach it anymore.
+test('nestNFP auto-routes in by default and completes with clipper2-wasm loaded in the real browser Worker', async ({ page }) => {
   const consoleErrors: string[] = [];
   page.on('console', (msg) => {
     if (msg.type() === 'error') consoleErrors.push(msg.text());
@@ -20,7 +23,8 @@ test('Precise Nest (nestNFP) completes successfully with clipper2-wasm loaded in
   await page.getByRole('button', { name: 'Next' }).click();
   await page.getByRole('button', { name: 'Next' }).click();
 
-  await page.getByText('Precise Nest', { exact: false }).click();
+  // "Fast Nest" left unchecked — confirms the DEFAULT path (auto-routed
+  // nestNFP for this small a job), not an opt-in.
   await page.locator('button.w-full', { hasText: 'Nest' }).click();
 
   await expect(page.getByText('All Parts Placed', { exact: true })).toBeVisible({ timeout: 30000 });
