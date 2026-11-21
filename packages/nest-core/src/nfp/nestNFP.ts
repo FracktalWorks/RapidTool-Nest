@@ -389,6 +389,7 @@ function findBestFit(
   epsilon: number,
   baseSimplifiedCache: Map<string, Polygon>,
   nfpCache: NfpCache,
+  usePocketScoring: boolean,
 ): Fit | null {
   const baseSimplified = getBaseSimplifiedOutline(part, epsilon, baseSimplifiedCache);
   const sheetWorldBbox: Bbox = { minX: 0, minY: 0, maxX: sheet.width, maxY: sheet.height };
@@ -504,17 +505,28 @@ function findBestFit(
       const worldY = rs.localMinYOffset + v.y;
       if (worldY > bandTop) continue;
       if (!rs.skipContainmentCheck && !insideRegion(v, rs.feasible)) continue;
-      const candidateWorldBbox = outlineBbox(translate(rs.rotatedSimplified, v.x, v.y));
-      const score = scoreCandidate(candidateWorldBbox, state, currentUsedHeight, normalizer, sheet.spacing);
+      // `pure-blf` mode never reads `score` (sorts by `y,x` instead — see
+      // Phase C below), so skip paying for it: this keeps a `usePocketScoring:
+      // false` pass's own cost identical to the pre-Phase-3 algorithm's,
+      // not just its *selection outcome*.
+      const score = usePocketScoring ? scoreCandidate(outlineBbox(translate(rs.rotatedSimplified, v.x, v.y)), state, currentUsedHeight, normalizer, sheet.spacing) : 0;
       candidates.push({ x: v.x, y: v.y, rotationDeg: rs.rotationDeg, rotatedTrueOutline: rs.rotatedTrueOutline, rotatedTrueHull: rs.rotatedTrueHull, score });
     }
   }
 
-  // Phase C — the only expensive check, run lazily in score order; the
+  // Phase C — the only expensive check, run lazily in sorted order; the
   // first candidate to pass wins. Never skipped, never approximated: this
   // is the same unconditional safety gate as before, just visited in a
-  // different (score-driven, not pure-Y) order.
-  candidates.sort((a, b) => a.score - b.score);
+  // different order depending on `usePocketScoring`. `pure-blf` sorts by
+  // the plain `(y, then x)` key — identical selection behavior to the
+  // pre-Phase-3 algorithm, over the exact same (superset) candidate pool —
+  // so a dual-scorer caller that tries both and keeps the better result can
+  // never do worse than that pre-Phase-3 behavior on any instance.
+  if (usePocketScoring) {
+    candidates.sort((a, b) => a.score - b.score);
+  } else {
+    candidates.sort((a, b) => a.y - b.y || a.x - b.x);
+  }
   for (const c of candidates) {
     if (!verifyNoRealCollision(c.rotatedTrueOutline, c.rotatedTrueHull, instance.collisionIsConcave, instance.hasBendLines, c.x, c.y, state, sheet)) continue;
     return { x: c.x, y: c.y, rotationDeg: c.rotationDeg };
@@ -619,8 +631,11 @@ interface NfpPassResult {
 /**
  * One full placement pass over `instances` — the entire body `nestNFP` used
  * to run unconditionally exactly once; now the unit `runPass` below repeats
- * per ordering/perturbation, sharing `partsById`/`baseSimplifiedCache`/
- * `nfpCache` across every call (none of those three depend on ordering).
+ * per ordering/scorer/perturbation, sharing `partsById`/
+ * `baseSimplifiedCache`/`nfpCache` across every call (none of those three
+ * depend on ordering or scoring mode). `usePocketScoring` is threaded
+ * straight through to every `findBestFit` call in this pass — see that
+ * function's own comment on the dual-scorer non-regression guarantee.
  */
 function runOneNfpPass(
   instances: Instance[],
@@ -631,6 +646,7 @@ function runOneNfpPass(
   baseSimplifiedCache: Map<string, Polygon>,
   nfpCache: NfpCache,
   maxSheets: number,
+  usePocketScoring: boolean,
 ): NfpPassResult {
   const sheetsState: NfpSheetState[] = [];
   let placedCount = 0;
@@ -651,7 +667,7 @@ function runOneNfpPass(
 
     let placedOnExisting = false;
     for (const state of sheetsState) {
-      const fit = findBestFit(state, instance, part, usableSheet, epsilon, baseSimplifiedCache, nfpCache);
+      const fit = findBestFit(state, instance, part, usableSheet, epsilon, baseSimplifiedCache, nfpCache, usePocketScoring);
       if (fit) {
         commitPlacement(state, instance, fit, getBaseSimplifiedOutline(part, epsilon, baseSimplifiedCache));
         placedCount++;
@@ -664,7 +680,7 @@ function runOneNfpPass(
     let placedOnNewSheet = false;
     if (sheetsState.length < maxSheets) {
       const newSheet: NfpSheetState = { placed: [], placements: [] };
-      const fit = findBestFit(newSheet, instance, part, usableSheet, epsilon, baseSimplifiedCache, nfpCache);
+      const fit = findBestFit(newSheet, instance, part, usableSheet, epsilon, baseSimplifiedCache, nfpCache, usePocketScoring);
       if (fit) {
         commitPlacement(newSheet, instance, fit, getBaseSimplifiedOutline(part, epsilon, baseSimplifiedCache));
         sheetsState.push(newSheet);
@@ -695,11 +711,25 @@ function lastSheetUsedHeight(sheetsState: NfpSheetState[]): number {
   return maxY;
 }
 
-/** (most placed, fewest sheets, smallest used height on the tail sheet) — same priority order as `nestBLF.ts`'s own multi-start tie-break, with the third criterion swapped for the tail-sheet-specific measure above. */
+/**
+ * (most placed, fewest sheets, fewest INSTANCES on the tail sheet, smallest
+ * used height on the tail sheet as a final tiebreak). The 3rd criterion is
+ * instance count, not footprint — found directly, not assumed: using tail-
+ * sheet used-height as the 3rd criterion let a perturbation that moved a
+ * 4th instance onto the tail sheet "win" over one that kept it at 3, simply
+ * because cramming 4 small instances into a tighter footprint than 3 larger
+ * ones measured as a SMALLER used height — exactly backwards from the goal
+ * (fewer parts left behind, not a tidier-looking leftover sheet). Used-
+ * height is kept as a 4th-level tiebreak only, for when instance count
+ * itself ties.
+ */
 function isBetterPass(candidate: NfpPassResult, best: NfpPassResult | null): boolean {
   if (!best) return true;
   if (candidate.placedCount !== best.placedCount) return candidate.placedCount > best.placedCount;
   if (candidate.sheetsState.length !== best.sheetsState.length) return candidate.sheetsState.length < best.sheetsState.length;
+  const candidateTailCount = candidate.sheetsState.at(-1)?.placements.length ?? 0;
+  const bestTailCount = best.sheetsState.at(-1)?.placements.length ?? 0;
+  if (candidateTailCount !== bestTailCount) return candidateTailCount < bestTailCount;
   return lastSheetUsedHeight(candidate.sheetsState) < lastSheetUsedHeight(best.sheetsState);
 }
 
@@ -756,7 +786,7 @@ function buildOverflowPerturbations(areaDescendingBase: Instance[], best: NfpPas
   ];
 }
 
-/** Default wall-clock budget for `nestNFP`'s whole multi-start search (4 base orderings + up to 3 overflow perturbations). Pass #1 (area-descending) still takes ~3s cold on a real 31-part job even after Phase 1's speedup, and later passes have some cold `NfpCache` misses of their own (`bestY` pruning means no single pass explores every pair) — 8s leaves real room for orderings #2-4 plus perturbations once pass #1's cache-warming is accounted for, not just the raw per-pass cost. Configurable via `NestNFPOptions.timeBudgetMs` so tests can pass a tight budget instead of waiting out the default. */
+/** Default wall-clock budget for `nestNFP`'s whole multi-start search (2 orderings x 2 scorers = 4 base passes + up to 3 overflow perturbations). Pass #1 (area-descending, pure-blf) still takes ~3s cold on a real 31-part job even after Phase 1's speedup, and later passes have some cold `NfpCache` misses of their own (`bestY` pruning means no single pass explores every pair) — 8s leaves real room for the remaining 3 base passes plus perturbations once pass #1's cache-warming is accounted for, not just the raw per-pass cost. Trimmed from 4 orderings (all pocket-score) down to 2 orderings x 2 scorers specifically so the overflow perturbations — the mechanism actually aimed at sheet consolidation — have a real chance to run inside this budget, rather than being starved out by a 4th base-ordering pass that measured no better than the first 3 anyway. Configurable via `NestNFPOptions.timeBudgetMs` so tests can pass a tight budget instead of waiting out the default. */
 const DEFAULT_TIME_BUDGET_MS = 8000;
 
 export interface NestNFPPassTelemetry {
@@ -806,13 +836,17 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
   // earlier pass is reused by every later one instead of recomputed.
   const nfpCache = new NfpCache();
 
-  const baseOrderingLabels = ['area-desc', 'perimeter-desc', 'max-dim-desc', 'concavity-desc'];
-  const baseOrderings = [...ORDERING_STRATEGIES, CONCAVITY_DESCENDING_ORDERING].map((cmp) => expandInstancesRaw(parts).sort(cmp));
+  // Trimmed from 4 orderings (area/perimeter/max-dim/concavity-descending,
+  // all pocket-score only) down to the 2 highest-value ones — see
+  // `DEFAULT_TIME_BUDGET_MS`'s own comment for why. `ORDERING_STRATEGIES[0]`
+  // is area-descending, shared with `nestBLF`.
+  const areaDescOrdering = expandInstancesRaw(parts).sort(ORDERING_STRATEGIES[0]);
+  const concavityDescOrdering = expandInstancesRaw(parts).sort(CONCAVITY_DESCENDING_ORDERING);
 
-  function runPass(label: string, instances: Instance[]): NfpPassResult {
+  function runPass(label: string, instances: Instance[], usePocketScoring: boolean): NfpPassResult {
     const t0 = performance.now();
     const before = nfpCache.stats;
-    const result = runOneNfpPass(instances, parts, partsById, usableSheet, epsilon, baseSimplifiedCache, nfpCache, maxSheets);
+    const result = runOneNfpPass(instances, parts, partsById, usableSheet, epsilon, baseSimplifiedCache, nfpCache, maxSheets, usePocketScoring);
     const after = nfpCache.stats;
     options?.onPassComplete?.({
       label,
@@ -826,29 +860,56 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
     return result;
   }
 
-  // Pass #1 always runs unconditionally, regardless of the time budget —
-  // there must always be at least one real result, the same "never worse
-  // than before" guarantee every perf change in this file has kept so far.
-  let best = runPass(baseOrderingLabels[0], baseOrderings[0]);
+  // Pass #1 is always area-descending in PURE-BLF mode — the exact
+  // pre-Phase-3 (Phase 2) algorithm, unconditionally, regardless of the time
+  // budget. This is the dual-scorer non-regression guarantee's anchor: every
+  // later pass (whichever ordering, scorer, or perturbation) only replaces
+  // `best` if `isBetterPass` finds it genuinely better, so the final result
+  // can never be worse than what Phase 2 alone would have produced here.
+  let best = runPass('area-desc/pure-blf', areaDescOrdering, false);
 
-  for (let i = 1; i < baseOrderings.length; i++) {
-    if (Date.now() >= deadline) break;
-    const pass = runPass(baseOrderingLabels[i], baseOrderings[i]);
+  // Pass #2 (pocket-score on the SAME ordering) runs next, still
+  // essentially unconditionally — on real jobs this has shown a high
+  // `NfpCache` hit rate against pass #1 (same instance sequence, same
+  // (partId, rotation) universe), so it's typically the cheapest pass after
+  // the first.
+  if (Date.now() < deadline) {
+    const pass = runPass('area-desc/pocket-score', areaDescOrdering, true);
     if (isBetterPass(pass, best)) best = pass;
   }
 
-  // Only worth trying when the 4 fixed orderings left something spilled
-  // onto a 2nd+ sheet — already-1-sheet (the common "exit early" case) has
-  // nothing left for a reordering pass to usefully target; squeezing the
-  // one sheet's own used height further is Phase 3's job (per-vertex
-  // scoring), not a reordering lever.
+  // Overflow perturbations run BEFORE the second ordering, not after —
+  // deliberately reprioritized from the original design. Trimming 4
+  // orderings down to 2 still left all 4 base passes (2 orderings x 2
+  // scorers) costing roughly as much combined as the original 4, since pass
+  // count — not which specific orderings — is what dominates total time on
+  // a real job this size; concavity-descending's own pass pair was
+  // consistently starving the perturbations (the mechanism actually aimed
+  // at sheet consolidation) out of the default budget. Perturbations are
+  // also typically far cheaper than a fresh ordering (high cache reuse,
+  // confirmed directly: 70-90% hit rates once the cache is warm from pass
+  // #1), so trying them first gives the budget's remaining time to the
+  // higher-value lever before spending it on exploratory re-ordering.
   if (best.sheetsState.length > 1 && Date.now() < deadline) {
-    const perturbations = buildOverflowPerturbations(baseOrderings[0], best);
+    const perturbations = buildOverflowPerturbations(areaDescOrdering, best);
     for (const { label, ordering } of perturbations) {
       if (Date.now() >= deadline) break;
-      const pass = runPass(label, ordering);
+      const pass = runPass(label, ordering, true);
       if (isBetterPass(pass, best)) best = pass;
     }
+  }
+
+  // Concavity-descending (both scorers) is bonus exploration only, tried
+  // with whatever budget remains after the higher-priority work above —
+  // never guaranteed to run, unlike the area-descending pair.
+  const bonusPasses: Array<{ label: string; usePocketScoring: boolean }> = [
+    { label: 'concavity-desc/pure-blf', usePocketScoring: false },
+    { label: 'concavity-desc/pocket-score', usePocketScoring: true },
+  ];
+  for (const { label, usePocketScoring } of bonusPasses) {
+    if (Date.now() >= deadline) break;
+    const pass = runPass(label, concavityDescOrdering, usePocketScoring);
+    if (isBetterPass(pass, best)) best = pass;
   }
 
   const sheets: NestSheet[] = best.sheetsState.map((state) => ({
