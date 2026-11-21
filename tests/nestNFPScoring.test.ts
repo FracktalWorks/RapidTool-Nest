@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { scoreCandidate } from '../packages/nest-core/src/nfp/nestNFP';
+import { scoreCandidate, buildConcaveHostSeeds } from '../packages/nest-core/src/nfp/nestNFP';
+import type { Instance } from '../packages/nest-core/src/algorithms/placementUtils';
 
 /**
  * Isolated unit test of `scoreCandidate`'s `INTRUSION_MIN_AREA_FRACTION`
@@ -64,5 +65,58 @@ describe('scoreCandidate — INTRUSION_MIN_AREA_FRACTION gate', () => {
     // (more preferred) than the gated-to-zero graze (4%), proving the gate
     // only suppresses incidental grazes, not genuine intrusion depth.
     expect(deepScore).toBeLessThan(grazeScore);
+  });
+});
+
+/**
+ * Isolated unit test of `buildConcaveHostSeeds`'s gating and seed
+ * construction — found via a real competitor gap: area-descending ordering
+ * alone can place a genuinely concave host late in the sequence relative to
+ * other large parts, missing a chance to nest one of them in its cavity.
+ * Tests the SEED-BUILDING logic directly, since proving seeding specifically
+ * (as opposed to LAHC's own random mutation) caused a given end-to-end
+ * result isn't practical to isolate through the full `nestNFP()` entry
+ * point — see `tests/e2e-real-dxf.test.ts`'s own concave-host-seeding suite
+ * for the end-to-end demonstration.
+ */
+describe('buildConcaveHostSeeds', () => {
+  function rectInstance(partId: string, w: number, h: number, collisionIsConcave: boolean): Instance {
+    return {
+      partId,
+      outline: [{ x: 0, y: 0 }, { x: w, y: 0 }, { x: w, y: h }, { x: 0, y: h }],
+      areaValue: w * h,
+      rotations: [0],
+      hasBendLines: false,
+      collisionIsConcave,
+    };
+  }
+
+  it('returns no seeds when nothing in the job is genuinely concave', () => {
+    const ordering = [rectInstance('a', 100, 100, false), rectInstance('b', 50, 50, false)];
+    expect(buildConcaveHostSeeds(ordering)).toEqual([]);
+  });
+
+  it('moves the single concave host toward the front in every seed, when exactly one instance is concave', () => {
+    // "host" is last in the base ordering (as if area-descending placed two
+    // bigger convex parts ahead of it) — every seed must still promote it.
+    const host = rectInstance('host', 50, 50, true);
+    const ordering = [rectInstance('big-convex', 200, 200, false), rectInstance('medium-convex', 100, 100, false), host];
+    const seeds = buildConcaveHostSeeds(ordering);
+    expect(seeds.length).toBeGreaterThanOrEqual(2);
+    for (const seed of seeds) {
+      expect(seed).toHaveLength(ordering.length); // no instance lost or duplicated
+      const hostIndex = seed.findIndex((inst) => inst.partId === 'host');
+      expect(hostIndex).toBeLessThanOrEqual(1); // at index 0, or right after whatever's first
+    }
+  });
+
+  it('produces a 3rd seed promoting BOTH concave hosts together, when the job has two distinct concave parts', () => {
+    const hostA = rectInstance('host-a', 60, 60, true);
+    const hostB = rectInstance('host-b', 50, 50, true);
+    const ordering = [rectInstance('big-convex', 200, 200, false), hostA, hostB];
+    const seeds = buildConcaveHostSeeds(ordering);
+    expect(seeds.length).toBe(3);
+    const bothFirst = seeds[2].slice(0, 2).map((inst) => inst.partId).sort();
+    expect(bothFirst).toEqual(['host-a', 'host-b']);
   });
 });

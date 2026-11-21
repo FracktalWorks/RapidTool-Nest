@@ -1650,6 +1650,160 @@ async function runEndToEndTests() {
     assert(usedHeight < 350, `Sheet's used height reflects the horizontal (compact) choice, not the vertical (tall) one (got ${usedHeight.toFixed(1)}mm, vertical would need ~603mm)`);
   }
 
+  console.log('\n--- SUITE 20: nestNFP Concave-Host Seeding — Large Beneficiary Nests Instead of Landing Elsewhere ---');
+  {
+    // Real competitor gap: area-descending ordering alone can place a
+    // genuinely concave host LATE in the sequence relative to other large
+    // parts, so by the time the host exists, the large part that could have
+    // nested in its cavity already committed elsewhere. A U-shaped host
+    // (open on the right, concavity ratio ~3.79 — well past `collisionIsConcave`'s
+    // own threshold) with TRUE area 27000mm2, smaller than a 280x300mm
+    // "big beneficiary" (area 70000mm2) that fits snugly in its cavity —
+    // area-descending alone places the beneficiary FIRST, before the host
+    // ever exists. `buildConcaveHostSeeds` must promote the host ahead of
+    // it so the main search gets a real shot at nesting the beneficiary
+    // inside it. Empirically verified via a throwaway scratch script
+    // (deleted after) before writing these assertions — including
+    // confirming a `timeBudgetMs: 1` (anchor-pass-only) run does NOT
+    // reliably find this arrangement, though that specific comparison is
+    // too timing-dependent (whether the anchor pass itself completes
+    // within the 1ms budget, leaving a sliver of time for the sequence
+    // optimizer to also run, varies with machine load) to assert as a
+    // permanent test — asserted only against the real, default-budget run.
+    const seedHostOutline: Polygon = [
+      { x: 0, y: 0 }, { x: 320, y: 0 }, { x: 320, y: 30 }, { x: 30, y: 30 },
+      { x: 30, y: 290 }, { x: 320, y: 290 }, { x: 320, y: 320 }, { x: 0, y: 320 },
+    ];
+    const seedHostPart: Part = {
+      id: 'suite20-host',
+      sourceFileName: 'SeedHost.dxf',
+      outline: seedHostOutline,
+      bbox: { width: 320, height: 320 },
+      quantity: 1,
+      rotationAllowed: [0],
+    };
+    const seedBigPart: Part = {
+      id: 'suite20-big',
+      sourceFileName: 'SeedBig.dxf',
+      outline: [{ x: 0, y: 0 }, { x: 280, y: 0 }, { x: 280, y: 250 }, { x: 0, y: 250 }],
+      bbox: { width: 280, height: 250 },
+      quantity: 1,
+      rotationAllowed: [0],
+    };
+    const seedSmallPart: Part = {
+      id: 'suite20-small',
+      sourceFileName: 'SeedSmall.dxf',
+      outline: [{ x: 0, y: 0 }, { x: 50, y: 0 }, { x: 50, y: 50 }, { x: 0, y: 50 }],
+      bbox: { width: 50, height: 50 },
+      quantity: 1,
+      rotationAllowed: [0],
+    };
+    const seedSheet: SheetConfig = { width: 700, height: 400, spacing: 3, borderGap: 0, sheetCount: 1 };
+    const seedParts = [seedHostPart, seedBigPart, seedSmallPart];
+
+    const seedResult = await nestNFP(seedParts, seedSheet);
+    assert(seedResult.placed === 3 && seedResult.requested === 3, `All 3 instances placed (placed: ${seedResult.placed}/${seedResult.requested})`);
+    assert(seedResult.sheets.length === 1, 'Everything fit on a single sheet');
+
+    const seedBigPlacement = seedResult.sheets[0].placements.find((p) => p.partId === seedBigPart.id);
+    const seedHostPlacement = seedResult.sheets[0].placements.find((p) => p.partId === seedHostPart.id);
+    assert(seedBigPlacement !== undefined && seedHostPlacement !== undefined, 'Both the host and the big beneficiary have a placement on the sheet');
+
+    const bigCenterX = seedBigPlacement!.x + 140;
+    const bigCenterY = seedBigPlacement!.y + 125;
+    const bigCenterInsideHostBbox =
+      bigCenterX > seedHostPlacement!.x && bigCenterX < seedHostPlacement!.x + 320 &&
+      bigCenterY > seedHostPlacement!.y && bigCenterY < seedHostPlacement!.y + 320;
+    assert(bigCenterInsideHostBbox, 'The big beneficiary\'s placed center falls within the host\'s own bbox — it genuinely nested into the concave host, not parked beside it');
+
+    const seedPartsById = new Map(seedParts.map((p) => [p.id, p]));
+    const seedOutlines = seedResult.sheets[0].placements.map((pl) => reconstructPlacedOutline(seedPartsById.get(pl.partId)!, pl));
+    let seedCollisionCount = 0;
+    for (let i = 0; i < seedOutlines.length; i++) {
+      for (let j = i + 1; j < seedOutlines.length; j++) {
+        if (polygonsCollide(seedOutlines[i], seedOutlines[j], seedSheet.spacing)) seedCollisionCount++;
+      }
+    }
+    assert(seedCollisionCount === 0, 'Zero real collisions between the host, the big beneficiary, and the small filler');
+  }
+
+  console.log('\n--- SUITE 21: nestNFP Skyline-Peak Compaction — Relocates a Stuck Instance Without the Sequence Optimizer ---');
+  {
+    // Same host/beneficiary/filler geometry as SUITE 20, but run with
+    // `timeBudgetMs: 1` — tight enough that the sequence optimizer gets, at
+    // most, a sliver of leftover time after the anchor pass itself
+    // completes (machine-load-dependent, so not asserted as "exactly zero
+    // optimizer iterations" — that would be a flaky claim; found directly
+    // while authoring this suite, not assumed). Either way,
+    // `compactSkylinePeaks` runs unconditionally on top of whatever `best`
+    // comes out — this suite asserts what it reliably contributes:
+    // relocating the small filler (which the anchor pass alone parks far
+    // to the right, well past the host) into the host's now-available
+    // cavity, a real, measurable improvement. (The big beneficiary itself
+    // reliably does NOT relocate under `compactSkylinePeaks` alone —
+    // correctly so: moving it without the host also moving doesn't reduce
+    // either the sheet's used height or its used width from the fixed
+    // origin, since the host's own footprint already sets both ceilings
+    // regardless of where the beneficiary sits — confirmed directly before
+    // writing these assertions, not assumed; this suite doesn't assert
+    // that absence, only the small filler's relocation, specifically
+    // because the former is the fragile direction to assert.)
+    const compactHostOutline: Polygon = [
+      { x: 0, y: 0 }, { x: 320, y: 0 }, { x: 320, y: 30 }, { x: 30, y: 30 },
+      { x: 30, y: 290 }, { x: 320, y: 290 }, { x: 320, y: 320 }, { x: 0, y: 320 },
+    ];
+    const compactHostPart: Part = {
+      id: 'suite21-host',
+      sourceFileName: 'CompactHost.dxf',
+      outline: compactHostOutline,
+      bbox: { width: 320, height: 320 },
+      quantity: 1,
+      rotationAllowed: [0],
+    };
+    const compactBigPart: Part = {
+      id: 'suite21-big',
+      sourceFileName: 'CompactBig.dxf',
+      outline: [{ x: 0, y: 0 }, { x: 280, y: 0 }, { x: 280, y: 250 }, { x: 0, y: 250 }],
+      bbox: { width: 280, height: 250 },
+      quantity: 1,
+      rotationAllowed: [0],
+    };
+    const compactSmallPart: Part = {
+      id: 'suite21-small',
+      sourceFileName: 'CompactSmall.dxf',
+      outline: [{ x: 0, y: 0 }, { x: 50, y: 0 }, { x: 50, y: 50 }, { x: 0, y: 50 }],
+      bbox: { width: 50, height: 50 },
+      quantity: 1,
+      rotationAllowed: [0],
+    };
+    const compactSheet: SheetConfig = { width: 700, height: 400, spacing: 3, borderGap: 0, sheetCount: 1 };
+    const compactParts = [compactHostPart, compactBigPart, compactSmallPart];
+
+    const compactResult = await nestNFP(compactParts, compactSheet, { timeBudgetMs: 1 });
+    assert(compactResult.placed === 3 && compactResult.requested === 3, `All 3 instances placed (placed: ${compactResult.placed}/${compactResult.requested})`);
+
+    const compactSmallPlacement = compactResult.sheets[0].placements.find((p) => p.partId === compactSmallPart.id);
+    const compactHostPlacement = compactResult.sheets[0].placements.find((p) => p.partId === compactHostPart.id);
+    assert(compactSmallPlacement !== undefined && compactHostPlacement !== undefined, 'Both the host and the small filler have a placement on the sheet');
+
+    const smallCenterX = compactSmallPlacement!.x + 25;
+    const smallCenterY = compactSmallPlacement!.y + 25;
+    const smallCenterInsideHostBbox =
+      smallCenterX > compactHostPlacement!.x && smallCenterX < compactHostPlacement!.x + 320 &&
+      smallCenterY > compactHostPlacement!.y && smallCenterY < compactHostPlacement!.y + 320;
+    assert(smallCenterInsideHostBbox, 'The skyline-peak compaction pass relocated the small filler into the host\'s now-available cavity, with no sequence optimizer involved (timeBudgetMs: 1)');
+
+    const compactPartsById = new Map(compactParts.map((p) => [p.id, p]));
+    const compactOutlines = compactResult.sheets[0].placements.map((pl) => reconstructPlacedOutline(compactPartsById.get(pl.partId)!, pl));
+    let compactCollisionCount = 0;
+    for (let i = 0; i < compactOutlines.length; i++) {
+      for (let j = i + 1; j < compactOutlines.length; j++) {
+        if (polygonsCollide(compactOutlines[i], compactOutlines[j], compactSheet.spacing)) compactCollisionCount++;
+      }
+    }
+    assert(compactCollisionCount === 0, 'Zero real collisions between the host, the big part, and the relocated small filler');
+  }
+
   // ---------------------------------------------------------------------------
   // SUMMARY
   // ---------------------------------------------------------------------------

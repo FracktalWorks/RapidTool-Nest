@@ -1088,6 +1088,127 @@ function backfillTopIntoHoles(
   spliceSubNestResultsBeforeHosts(sheet1, acceptedResults);
 }
 
+/** How many of `sheetsState`'s own top-of-skyline placements `compactSkylinePeaks` tries relocating — a real user-reported gap: a single small/narrow part sitting alone at the skyline's peak can hold the WHOLE sheet's used height up by itself, even though every bigger part below it is already packed tightly. Checking a few, not just the single tallest, since relocating the tallest one can reveal the SECOND-tallest as the new bottleneck in the very same pass. */
+const SKYLINE_PEAK_COMPACTION_COUNT = 3;
+
+/**
+ * Lightweight post-placement compaction, applied once to the final winning
+ * pass (same timing as `backfillTopIntoHoles`, right after it): take the
+ * top `SKYLINE_PEAK_COMPACTION_COUNT` highest-placed (true-outline `maxY`)
+ * regular placements across EVERY sheet, and for each one, try relocating
+ * it via a fresh `findBestFit` call against everything ELSE already
+ * placed (every rotation the part's own job configuration allows — never
+ * more, see this function's own `instanceTemplateForPart` reuse — including
+ * any interior pocket/cavity a DIFFERENT already-placed instance now
+ * exposes with this peak temporarily out of the way). Commits the
+ * relocation only if `totalUsedHeight` across the WHOLE arrangement
+ * strictly decreases; otherwise reverts the peak to its exact original
+ * placement, unchanged.
+ *
+ * Skips any placement that's hole-nested itself, or that HOSTS a
+ * hole-nested child (array-order-adjacency, same convention
+ * `backfillTopIntoHoles` already uses) — relocating either would silently
+ * break the hole-nest position/cut-order invariant this file otherwise
+ * guarantees, and this pass has no mechanism to carry a host's children
+ * along with it.
+ */
+function compactSkylinePeaks(
+  sheetsState: NfpSheetState[],
+  parts: Part[],
+  usableSheet: SheetConfig,
+  epsilon: number,
+  baseSimplifiedCache: Map<string, Polygon>,
+  nfpCache: NfpCache,
+): void {
+  const partsById = new Map(parts.map((p) => [p.id, p]));
+
+  interface PeakCandidate {
+    sheetIdx: number;
+    placementRef: Placement;
+    trueMaxY: number;
+  }
+  const peaks: PeakCandidate[] = [];
+  for (let si = 0; si < sheetsState.length; si++) {
+    const state = sheetsState[si];
+    const hostsWithChildren = new Set<Placement>();
+    for (let i = 0; i < state.placements.length; i++) {
+      if (!state.placements[i].nestedInHoleOfPartId) continue;
+      for (let j = i + 1; j < state.placements.length; j++) {
+        if (!state.placements[j].nestedInHoleOfPartId) {
+          hostsWithChildren.add(state.placements[j]);
+          break;
+        }
+      }
+    }
+    for (let pi = 0; pi < state.placements.length; pi++) {
+      const placement = state.placements[pi];
+      if (placement.nestedInHoleOfPartId) continue;
+      if (hostsWithChildren.has(placement)) continue;
+      const { height } = boundingBox(state.placed[pi].trueOutline);
+      const trueMaxY = boundingBoxMin(state.placed[pi].trueOutline).y + height;
+      peaks.push({ sheetIdx: si, placementRef: placement, trueMaxY });
+    }
+  }
+  peaks.sort((a, b) => b.trueMaxY - a.trueMaxY);
+
+  for (const peak of peaks.slice(0, SKYLINE_PEAK_COMPACTION_COUNT)) {
+    const state = sheetsState[peak.sheetIdx];
+    // Re-resolved by object identity, not the original snapshot's numeric
+    // index — an earlier peak's own successful relocation on the SAME
+    // sheet shifts every later index via splice/push.
+    const idx = state.placements.indexOf(peak.placementRef);
+    if (idx === -1) continue; // defensive only — distinct object refs should never collide
+    const part = partsById.get(peak.placementRef.partId);
+    if (!part) continue;
+
+    const beforeUsedHeight = totalUsedHeight(sheetsState);
+    const beforeUsedWidth = totalUsedWidth(sheetsState);
+
+    const removedPlacement = state.placements[idx];
+    const removedPlaced = state.placed[idx];
+    state.placements.splice(idx, 1);
+    state.placed.splice(idx, 1);
+
+    const template = instanceTemplateForPart(part);
+    const instanceObj: Instance = { partId: part.id, outline: part.outline, ...template };
+    const baseSimplified = getBaseSimplifiedOutline(part, epsilon, baseSimplifiedCache);
+    const fit = findBestFit(state, instanceObj, part, usableSheet, epsilon, baseSimplifiedCache, nfpCache, true);
+
+    let committed = false;
+    if (fit) {
+      const relocatedPlaced = buildNfpPlacedInstance(part.id, fit.rotationDeg, fit.x, fit.y, part.outline, baseSimplified, instanceObj.hasBendLines, instanceObj.collisionIsConcave);
+      state.placements.push({ partId: part.id, x: fit.x, y: fit.y, rotationDeg: fit.rotationDeg });
+      state.placed.push(relocatedPlaced);
+      // Same `usedWidth` tie-break `compareCost` needs, for the identical
+      // reason: whenever some OTHER already-placed instance already sets
+      // the sheet's own height ceiling, this peak's own `maxY` can be
+      // strictly better (nested into a concave neighbor) while
+      // `totalUsedHeight` reports an exact tie — found directly, not
+      // assumed, via the same real scenario `compareCost`'s own fix
+      // addressed (a part that could nest inside a taller neighbor's
+      // cavity vs. one parked beside it).
+      const afterUsedHeight = totalUsedHeight(sheetsState);
+      const improvedHeight = afterUsedHeight < beforeUsedHeight - HEIGHT_TIE_EPSILON_MM;
+      const tiedHeight = Math.abs(afterUsedHeight - beforeUsedHeight) <= HEIGHT_TIE_EPSILON_MM;
+      const improvedWidth = tiedHeight && totalUsedWidth(sheetsState) < beforeUsedWidth - HEIGHT_TIE_EPSILON_MM;
+      if (improvedHeight || improvedWidth) {
+        committed = true;
+      } else {
+        state.placements.pop();
+        state.placed.pop();
+      }
+    }
+    if (!committed) {
+      // Restore the original placement exactly — this placement was
+      // neither a host nor a hole-nested child, so its own position in
+      // the array never mattered for the cut-order invariant; re-inserting
+      // at its original index is just the simplest way to put it back.
+      state.placements.splice(idx, 0, removedPlacement);
+      state.placed.splice(idx, 0, removedPlaced);
+    }
+  }
+}
+
 /**
  * Max Y actually occupied, across EVERY sheet, measured against each
  * instance's TRUE (unsimplified) outline — the single compactness number a
@@ -1166,6 +1287,60 @@ function promoteToFront(ordering: Instance[], toPromote: Instance[]): Instance[]
   const promotedSet = new Set(toPromote);
   const rest = ordering.filter((inst) => !promotedSet.has(inst));
   return [...toPromote, ...rest];
+}
+
+/** Moves `toInsert` to right after whatever currently sits at `afterIndex` (clamped to the ordering's own length) — used by `buildConcaveHostSeeds` to pair a concave host with the largest-area part without disturbing everything else's relative order. */
+function insertAfterIndex(ordering: Instance[], toInsert: Instance, afterIndex: number): Instance[] {
+  const withoutInsert = ordering.filter((inst) => inst !== toInsert);
+  const at = Math.min(afterIndex + 1, withoutInsert.length);
+  return [...withoutInsert.slice(0, at), toInsert, ...withoutInsert.slice(at)];
+}
+
+/**
+ * Deterministic seed orderings tried as `optimizeSequence`'s very first
+ * iterations, before any random mutation — found via a real competitor gap:
+ * area-descending ordering alone can place a genuinely concave host (e.g.
+ * `XY_Stage_Sheetmetal`'s own U-cavity) LATE in the sequence relative to
+ * other large parts, so by the time the host is placed, nothing large is
+ * left needing its cavity — those parts already landed elsewhere, often at
+ * the opposite end of the sheet. Moving the single most-concave instance
+ * (`hullArea - area`, largest) toward the FRONT of the sequence gives it a
+ * chance to be placed early, so the main search's own candidate pool (which
+ * already supports threading into a previously-placed host's concave
+ * notch — see the file header's Phase 3 note) gets a real shot at nesting
+ * a still-large remaining part inside it.
+ *
+ * Returns `[]` (no seeding) when nothing in the job is genuinely concave —
+ * a seed built from a merely-slightly-concave instance wouldn't expose any
+ * real cavity worth testing, and would just cost a pass for no benefit.
+ *
+ * Exported for `tests/nestNFPScoring.test.ts` only — a direct, isolated
+ * unit test of the gating/seed-construction logic, same reasoning as
+ * `scoreCandidate`'s own export. Not on the public barrel.
+ */
+export function buildConcaveHostSeeds(baseOrdering: Instance[]): Instance[][] {
+  // `collisionIsConcave` (precomputed per instance, same `CONCAVITY_AREA_RATIO`
+  // threshold `findBestFit`'s own collision pre-filter uses) gates
+  // ELIGIBILITY — found directly, not assumed: a naive "hullArea > area"
+  // check let a nearly-convex part (e.g. a flat plate with only a few bolt
+  // holes, hullArea ~1.3% over area) qualify as "the most concave instance,"
+  // spending 2-3 real passes seeding a cavity that's too shallow to ever
+  // matter. `concavityOf` still ranks WHICH genuinely-concave instance is
+  // most worth seeding first, among those that already pass the gate.
+  const concaveCandidates = baseOrdering.filter((inst) => inst.collisionIsConcave);
+  if (concaveCandidates.length === 0) return [];
+  if (baseOrdering.length < 2) return [];
+  const concavityOf = (inst: Instance) => Math.abs(area(convexHull(inst.outline))) - inst.areaValue;
+  const sortedByConcavity = [...concaveCandidates].sort((a, b) => concavityOf(b) - concavityOf(a));
+  const mostConcave = sortedByConcavity[0];
+  const secondConcave = sortedByConcavity.find((inst) => inst !== mostConcave && inst.partId !== mostConcave.partId) ?? null;
+
+  const seeds: Instance[][] = [
+    promoteToFront(baseOrdering, [mostConcave]), // the concave host first, ahead of everything (including the largest-area part)
+    insertAfterIndex(baseOrdering, mostConcave, 0), // the concave host right after whatever's currently first (the largest-area part under area-descending)
+  ];
+  if (secondConcave) seeds.push(promoteToFront(baseOrdering, [mostConcave, secondConcave])); // both of the two most-concave hosts first, for a job with more than one real cavity
+  return seeds;
 }
 
 /**
@@ -1264,8 +1439,23 @@ function defaultTimeBudgetMs(requested: number): number {
   return 15000;
 }
 
-/** Stop the LAHC loop early once `best` hasn't improved in this many consecutive iterations — most of a job's achievable improvement is found early; burning the rest of a large budget on a search that's already converged just delays the result for no benefit. Doesn't apply to the time budget itself, only to `optimizeSequence`'s own loop — a job that's still actively improving keeps going right up to the deadline regardless. */
-const LAHC_STAGNATION_LIMIT = 10;
+/**
+ * Stop the LAHC loop early once `best` hasn't improved in this many
+ * consecutive iterations — most of a job's achievable improvement is found
+ * early; burning the rest of a large budget on a search that's already
+ * converged just delays the result for no benefit. Doesn't apply to the
+ * time budget itself, only to `optimizeSequence`'s own loop — a job that's
+ * still actively improving keeps going right up to the deadline regardless.
+ *
+ * Scales with job size — found directly, not assumed: a flat `10` cut a
+ * real 30+ instance job off after only a few seconds of its full 15s
+ * budget, well before the search had actually converged (a larger job's
+ * mutation space is bigger, so 10 non-improving tries in a row is far less
+ * conclusive evidence of convergence than it is for a 10-instance job).
+ */
+function lahcStagnationLimit(requested: number): number {
+  return requested <= 15 ? 10 : 25;
+}
 
 /**
  * Time-budgeted Late Acceptance Hill Climbing over the part PERMUTATION
@@ -1293,6 +1483,7 @@ function optimizeSequence(
   requested: number,
   deadline: number,
   runPass: (label: string, instances: Instance[]) => NfpPassResult,
+  seeds: Instance[][] = [],
 ): NfpPassResult {
   const rand = mulberry32(42);
   let best = initialPass;
@@ -1303,10 +1494,16 @@ function optimizeSequence(
   const history: PassCost[] = new Array(LAHC_HISTORY_LENGTH).fill(bestCost);
   let iter = 0;
   let sinceImprovement = 0;
+  const stagnationLimit = lahcStagnationLimit(requested);
 
-  while (Date.now() < deadline && sinceImprovement < LAHC_STAGNATION_LIMIT) {
-    const candidateSequence = mutateSequence(currentSequence, current, rand);
-    const candidatePass = runPass(`lahc-iter-${iter}`, candidateSequence);
+  while (Date.now() < deadline && sinceImprovement < stagnationLimit) {
+    // The first few iterations try `seeds` (deterministic concave-host
+    // orderings — see `buildConcaveHostSeeds`) before falling through to
+    // random mutation; they go through the exact same acceptance/best-
+    // tracking rules as any other candidate, just with a specific starting
+    // point instead of a mutation of `currentSequence`.
+    const candidateSequence = iter < seeds.length ? seeds[iter] : mutateSequence(currentSequence, current, rand);
+    const candidatePass = runPass(iter < seeds.length ? `lahc-seed-${iter}` : `lahc-iter-${iter}`, candidateSequence);
     const candidateCost = passCost(candidatePass, requested);
 
     if (compareCost(candidateCost, bestCost) < 0) {
@@ -1412,7 +1609,8 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
   // sequence it tries.
   let best = anchorPass;
   if (Date.now() < deadline) {
-    best = optimizeSequence(areaDescOrdering, anchorPass, requested, deadline, (label, instances) => runPass(label, instances, true));
+    const concaveHostSeeds = buildConcaveHostSeeds(areaDescOrdering);
+    best = optimizeSequence(areaDescOrdering, anchorPass, requested, deadline, (label, instances) => runPass(label, instances, true), concaveHostSeeds);
   }
 
   // Applied once, to the final winning pass only — see
@@ -1420,6 +1618,10 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
   // run inside every ordering attempt the way `nestBLF.ts`'s equivalent is.
   backfillTopIntoHoles(best.sheetsState, best.hostsAlreadyTouched.get(best.sheetsState[0]), parts, usableSheet, epsilon, baseSimplifiedCache);
   const nonEmptySheets = best.sheetsState.filter((state) => state.placements.length > 0);
+  // Runs on the FINAL, post-backfill skyline — a backfilled hole can shift
+  // which placement is actually the tallest, so this must see the up-to-date
+  // picture, not a stale pre-backfill one.
+  compactSkylinePeaks(nonEmptySheets, parts, usableSheet, epsilon, baseSimplifiedCache, nfpCache);
 
   const sheets: NestSheet[] = nonEmptySheets.map((state) => ({
     placements: state.placements.map((p) => ({ ...p, x: p.x + borderGap, y: p.y + borderGap })),
