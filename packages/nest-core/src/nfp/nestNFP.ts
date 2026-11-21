@@ -86,7 +86,7 @@ import {
   CONCAVITY_DESCENDING_ORDERING,
   type Instance,
 } from '../algorithms/placementUtils';
-import { subNestIntoHoles } from '../algorithms/holeSubNest';
+import { subNestIntoHoles, packInstancesIntoHost, type HostCandidate } from '../algorithms/holeSubNest';
 import { simplifyOutlineSafe, nfpEpsilonForSpacing } from './safeSimplify';
 import { NfpCache, type SimplifiedShape } from './nfpConstruct';
 import { unionPolygons, differencePolygons } from './clipperInterop';
@@ -672,8 +672,89 @@ function rescueIntoHoles(
 interface NfpPassResult {
   sheetsState: NfpSheetState[];
   placedCount: number;
-  /** Which host placements `rescueIntoHoles` already put something into, per sheet — `backfillTopIntoHoles` must exclude these from its own host pool, see that function's own comment. */
-  hostsUsedByRescue: Map<NfpSheetState, Set<Placement>>;
+  /** Which host placements this pass already put something into (via `packLargestIntoHostHoles` or `rescueIntoHoles`), per sheet — `backfillTopIntoHoles` must exclude these from its own host pool, see that function's own comment. */
+  hostsAlreadyTouched: Map<NfpSheetState, Set<Placement>>;
+}
+
+/**
+ * Largest-fitting-first hole packing, inline: the moment a holed host is
+ * committed during the main placement loop below, immediately try to pack
+ * the LARGEST still-unplaced instances (by area — not `backfillTopIntoHoles`'s
+ * own topmost-first ordering, a different goal) into its interior holes, so
+ * a part big enough to be worth a whole host's hole capacity never even
+ * gets a chance to consume separate main-sheet space first. Found via a
+ * real competitor comparison: `backfillTopIntoHoles` alone only ever pulled
+ * small top-row scraps into a host's hole, leaving most of a large interior
+ * hole empty, where a real nesting job wants the single largest part that
+ * fits placed there directly (e.g. an electronics plate inside a top
+ * plate's own cutout).
+ *
+ * Calls `packInstancesIntoHost` directly (not `subNestIntoHoles`'s thin
+ * per-call wrapper around it) specifically so `PackedInstance.instance`
+ * gives back the exact `Instance` object reference each result came from —
+ * lets the caller mark it consumed by object identity, with none of
+ * `backfillTopIntoHoles`'s own per-partId origin-stack bookkeeping (that
+ * workaround exists only because `subNestIntoHoles` discards this
+ * reference; calling the lower-level function directly avoids needing it).
+ *
+ * `pool` is a fresh array built fresh by the caller each time (every
+ * instance not yet placed anywhere, area-descending) — this function
+ * mutates it via `packInstancesIntoHost`'s own in-place splice contract,
+ * but the caller is responsible for reflecting any removal back into the
+ * real `unplacedInstances`/`consumed` bookkeeping, since this function has
+ * no visibility into which instances the pool was built from.
+ */
+function packLargestIntoHostHoles(
+  state: NfpSheetState,
+  hostPlacement: Placement,
+  hostPart: Part,
+  pool: Instance[],
+  partsById: Map<string, Part>,
+  epsilon: number,
+  baseSimplifiedCache: Map<string, Polygon>,
+  sheet: SheetConfig,
+): Instance[] {
+  if (!hostPart.holes?.length || pool.length === 0) return [];
+
+  const pivot = centroid(hostPart.outline);
+  const hostHasBendLines = (hostPart.bendLines?.length ?? 0) > 0;
+  const holeCandidates: HostCandidate[] = hostPart.holes
+    .map((hole) => {
+      const placedHole = translate(rotateAbout(hole, hostPlacement.rotationDeg, pivot), hostPlacement.x, hostPlacement.y);
+      const { width, height } = boundingBox(placedHole);
+      return { polygon: placedHole, bboxWidth: width, bboxHeight: height, bboxMin: boundingBoxMin(placedHole), hostHasBendLines };
+    })
+    .sort((a, b) => b.bboxWidth * b.bboxHeight - a.bboxWidth * a.bboxHeight);
+
+  const results: Array<{ placed: NfpPlacedInstance; placement: Placement; insertBeforeHost: Placement }> = [];
+  const packedInstances: Instance[] = [];
+  for (const hole of holeCandidates) {
+    if (pool.length === 0) break;
+    const packed = packInstancesIntoHost(hole, pool, sheet);
+    for (const p of packed) {
+      const part = partsById.get(p.partId);
+      if (!part) throw new Error(`packLargestIntoHostHoles: packInstancesIntoHost returned a result for partId "${p.partId}", which isn't in the parts list this nestNFP call was given — this should be unreachable.`);
+      const baseSimplified = getBaseSimplifiedOutline(part, epsilon, baseSimplifiedCache);
+      const placedInstance = buildNfpPlacedInstance(
+        p.partId,
+        p.rotationDeg,
+        p.x,
+        p.y,
+        part.outline,
+        baseSimplified,
+        part.bendLines !== undefined && part.bendLines.length > 0,
+        instanceTemplateForPart(part).collisionIsConcave,
+      );
+      results.push({
+        placed: placedInstance,
+        placement: { partId: p.partId, x: p.x, y: p.y, rotationDeg: p.rotationDeg, nestedInHoleOfPartId: hostPlacement.partId },
+        insertBeforeHost: hostPlacement,
+      });
+      packedInstances.push(p.instance);
+    }
+  }
+  if (results.length > 0) spliceSubNestResultsBeforeHosts(state, results);
+  return packedInstances;
 }
 
 /**
@@ -702,8 +783,25 @@ function runOneNfpPass(
   // hole-rescue below as the only candidates it's allowed to try (same
   // shared-shrinking-pool contract `nestBLF.ts`'s own rescue pass uses).
   const unplacedInstances: Instance[] = [];
+  // Instances consumed by `packLargestIntoHostHoles` below — by object
+  // identity, not partId, since a later index in `instances` might be a
+  // DIFFERENT instance of the same partId that's still perfectly eligible
+  // for ordinary main-sheet placement. Checked at the top of the loop so an
+  // instance pulled into an earlier host's hole (possibly from AHEAD of its
+  // own position in `instances`) is never also attempted on the main sheet.
+  const consumedByHolePack = new Set<Instance>();
+  const hostsAlreadyTouched = new Map<NfpSheetState, Set<Placement>>();
 
-  for (const instance of instances) {
+  const recordHostsTouched = (state: NfpSheetState, hosts: Set<Placement>) => {
+    if (hosts.size === 0) return;
+    const existing = hostsAlreadyTouched.get(state);
+    if (existing) for (const h of hosts) existing.add(h);
+    else hostsAlreadyTouched.set(state, new Set(hosts));
+  };
+
+  for (let idx = 0; idx < instances.length; idx++) {
+    const instance = instances[idx];
+    if (consumedByHolePack.has(instance)) continue;
     const part = partsById.get(instance.partId);
     if (!part) {
       // Unreachable today (`instances` is always expanded from this same
@@ -713,6 +811,29 @@ function runOneNfpPass(
       continue;
     }
 
+    const afterHostCommitted = (state: NfpSheetState, hostPlacement: Placement) => {
+      if (!part.holes?.length) return;
+      // "Remaining unplaced" = whatever this pass has already failed to
+      // place so far, PLUS whatever it hasn't reached yet in `instances` —
+      // area-descending regardless of this pass's own main ordering, since
+      // the goal here ("the single largest thing that still fits in this
+      // hole") is a different question than whatever heuristic is ordering
+      // the main sheet-placement sweep.
+      const pool = unplacedInstances
+        .concat(instances.slice(idx + 1).filter((i) => !consumedByHolePack.has(i)))
+        .sort((a, b) => b.areaValue - a.areaValue);
+      if (pool.length === 0) return;
+      const packed = packLargestIntoHostHoles(state, hostPlacement, part, pool, partsById, epsilon, baseSimplifiedCache, usableSheet);
+      if (packed.length === 0) return;
+      placedCount += packed.length;
+      for (const inst of packed) {
+        consumedByHolePack.add(inst);
+        const idxInUnplaced = unplacedInstances.indexOf(inst);
+        if (idxInUnplaced !== -1) unplacedInstances.splice(idxInUnplaced, 1);
+      }
+      recordHostsTouched(state, new Set([hostPlacement]));
+    };
+
     let placedOnExisting = false;
     for (const state of sheetsState) {
       const fit = findBestFit(state, instance, part, usableSheet, epsilon, baseSimplifiedCache, nfpCache, usePocketScoring);
@@ -720,6 +841,7 @@ function runOneNfpPass(
         commitPlacement(state, instance, fit, getBaseSimplifiedOutline(part, epsilon, baseSimplifiedCache));
         placedCount++;
         placedOnExisting = true;
+        afterHostCommitted(state, state.placements[state.placements.length - 1]);
         break;
       }
     }
@@ -734,20 +856,20 @@ function runOneNfpPass(
         sheetsState.push(newSheet);
         placedCount++;
         placedOnNewSheet = true;
+        afterHostCommitted(newSheet, newSheet.placements[newSheet.placements.length - 1]);
       }
     }
     if (!placedOnNewSheet) unplacedInstances.push(instance);
   }
 
-  const hostsUsedByRescue = new Map<NfpSheetState, Set<Placement>>();
   for (const state of sheetsState) {
     if (unplacedInstances.length === 0) break;
     const rescued = rescueIntoHoles(state, parts, unplacedInstances, usableSheet, epsilon, baseSimplifiedCache);
     placedCount += rescued.placedCount;
-    if (rescued.hostsUsed.size > 0) hostsUsedByRescue.set(state, rescued.hostsUsed);
+    recordHostsTouched(state, rescued.hostsUsed);
   }
 
-  return { sheetsState, placedCount, hostsUsedByRescue };
+  return { sheetsState, placedCount, hostsAlreadyTouched };
 }
 
 /**
@@ -784,14 +906,16 @@ function runOneNfpPass(
  * uses; since same-part instances are physically fungible, which specific
  * one gets removed is inconsequential to correctness, only to bookkeeping.
  * (2) Whether a host's hole capacity was already partially consumed by an
- * EARLIER, separate `subNestIntoHoles` call this same pass made (rescue) —
- * `hostsUsedByRescue` (passed in from the winning pass) is excluded from
- * this function's own host pool for exactly that reason, mirroring
- * `nestBLF.ts`'s identical `hostsUsedByRescue` safeguard.
+ * EARLIER, separate call this same pass made — either `rescueIntoHoles` or
+ * `packLargestIntoHostHoles`'s own inline pack. `hostsAlreadyTouched`
+ * (passed in from the winning pass) is excluded from this function's own
+ * host pool for exactly that reason, mirroring `nestBLF.ts`'s own
+ * `hostsUsedByRescue` safeguard (there, only one earlier pass needs
+ * excluding; here, two do).
  */
 function backfillTopIntoHoles(
   sheetsState: NfpSheetState[],
-  hostsUsedByRescue: Set<Placement> | undefined,
+  hostsAlreadyTouched: Set<Placement> | undefined,
   parts: Part[],
   sheet: SheetConfig,
   epsilon: number,
@@ -803,7 +927,7 @@ function backfillTopIntoHoles(
   const isHost = (placement: Placement) => (partsById.get(placement.partId)?.holes?.length ?? 0) > 0;
 
   const backfillHosts = sheet1.placements.filter(
-    (p) => isHost(p) && !p.nestedInHoleOfPartId && !hostsUsedByRescue?.has(p),
+    (p) => isHost(p) && !p.nestedInHoleOfPartId && !hostsAlreadyTouched?.has(p),
   );
   if (backfillHosts.length === 0) return;
 
@@ -1107,7 +1231,7 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
   // Applied once, to the final winning pass only — see
   // `backfillTopIntoHoles`'s own comment for why this is deliberately NOT
   // run inside every ordering attempt the way `nestBLF.ts`'s equivalent is.
-  backfillTopIntoHoles(best.sheetsState, best.hostsUsedByRescue.get(best.sheetsState[0]), parts, usableSheet, epsilon, baseSimplifiedCache);
+  backfillTopIntoHoles(best.sheetsState, best.hostsAlreadyTouched.get(best.sheetsState[0]), parts, usableSheet, epsilon, baseSimplifiedCache);
   const nonEmptySheets = best.sheetsState.filter((state) => state.placements.length > 0);
 
   const sheets: NestSheet[] = nonEmptySheets.map((state) => ({

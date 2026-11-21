@@ -1426,6 +1426,109 @@ async function runEndToEndTests() {
     assert(backfillTopCollisionCount === 0, 'Zero real collisions on the sheet, excluding the expected host<->relocated-filler containment pair');
   }
 
+  console.log('\n--- SUITE 17: nestNFP Largest-Fitting-First Inline Hole Packing ---');
+  {
+    // Competitor benchmark gap (Nest&Cut): `backfillTopIntoHoles` alone only
+    // ever pulled small top-row scraps into a host's hole, leaving most of a
+    // large interior hole empty — a real nesting job wants the single
+    // largest part that fits placed there directly (e.g. an electronics
+    // plate inside a top plate's own cutout), with smaller parts filling
+    // whatever hole space is left over. `packLargestIntoHostHoles` runs
+    // inline the moment a holed host is placed (not as a final sweep), so a
+    // large filler never even gets a chance to consume separate main-sheet
+    // space first — empirically verified via a throwaway scratch script
+    // (deleted after) before writing these assertions.
+    //
+    // 300x300 host with a 200x200 interior hole, sheet usable width 320mm —
+    // just 20mm wider than the host, not enough for the 150x150 large
+    // filler (needs 300+3+150mm) or even a 30x30 small filler (needs
+    // 300+3+30mm) to sit beside it on the main sheet. Three 30x30 small
+    // fillers are included to confirm the large filler doesn't crowd out
+    // ALL remaining hole capacity.
+    const inlineHostOutline: Polygon = [
+      { x: 0, y: 0 }, { x: 300, y: 0 }, { x: 300, y: 300 }, { x: 0, y: 300 },
+    ];
+    const inlineHostHole: Polygon = [
+      { x: 50, y: 50 }, { x: 250, y: 50 }, { x: 250, y: 250 }, { x: 50, y: 250 },
+    ];
+    const inlineHostPart: Part = {
+      id: 'suite17-host',
+      sourceFileName: 'InlineHost.dxf',
+      outline: inlineHostOutline,
+      holes: [inlineHostHole],
+      bbox: { width: 300, height: 300 },
+      quantity: 1,
+      rotationAllowed: [0],
+    };
+    const inlineLargeFillerPart: Part = {
+      id: 'suite17-large-filler',
+      sourceFileName: 'InlineLarge.dxf',
+      outline: [{ x: 0, y: 0 }, { x: 150, y: 0 }, { x: 150, y: 150 }, { x: 0, y: 150 }],
+      bbox: { width: 150, height: 150 },
+      quantity: 1,
+      rotationAllowed: [0],
+    };
+    const inlineSmallFillerOutline: Polygon = [
+      { x: 0, y: 0 }, { x: 30, y: 0 }, { x: 30, y: 30 }, { x: 0, y: 30 },
+    ];
+    const inlineSmallFillerParts: Part[] = [0, 1, 2].map((i) => ({
+      id: `suite17-small-filler-${i}`,
+      sourceFileName: `InlineSmall${i}.dxf`,
+      outline: inlineSmallFillerOutline,
+      bbox: { width: 30, height: 30 },
+      quantity: 1,
+      rotationAllowed: [0],
+    }));
+    const inlineSheet: SheetConfig = { width: 320, height: 900, spacing: 3, borderGap: 0, sheetCount: 1 };
+
+    const inlineParts = [inlineHostPart, inlineLargeFillerPart, ...inlineSmallFillerParts];
+    const inlineResult = await nestNFP(inlineParts, inlineSheet);
+    assert(inlineResult.placed === 5 && inlineResult.requested === 5, `All 5 instances placed (placed: ${inlineResult.placed}/${inlineResult.requested})`);
+    assert(inlineResult.sheets.length === 1, 'Everything fit on a single sheet');
+
+    const inlinePlacements = inlineResult.sheets[0].placements;
+    const largeFillerPlacement = inlinePlacements.find((p) => p.partId === inlineLargeFillerPart.id);
+    assert(largeFillerPlacement?.nestedInHoleOfPartId === inlineHostPart.id, 'The large filler was placed directly into the host\'s hole, not stacked on the main sheet');
+
+    const smallFillerPlacements = inlinePlacements.filter((p) => p.partId.startsWith('suite17-small-filler-'));
+    assert(
+      smallFillerPlacements.every((p) => p.nestedInHoleOfPartId === inlineHostPart.id),
+      `All 3 small fillers also landed in the host's hole, filling leftover capacity (got ${smallFillerPlacements.filter((p) => p.nestedInHoleOfPartId === inlineHostPart.id).length}/3)`,
+    );
+
+    const largeFillerIndex = inlinePlacements.findIndex((p) => p.partId === inlineLargeFillerPart.id);
+    const inlineHostIndex = inlinePlacements.findIndex((p) => p.partId === inlineHostPart.id);
+    assert(largeFillerIndex !== -1 && inlineHostIndex !== -1 && largeFillerIndex < inlineHostIndex, 'Cut-order invariant holds: the large filler precedes its host in placement array order');
+
+    const inlinePartsById = new Map(inlineParts.map((p) => [p.id, p]));
+    const inlineHostPlacement = inlinePlacements[inlineHostIndex];
+    const placedInlineHole = translate(rotateAbout(inlineHostHole, inlineHostPlacement.rotationDeg, centroid(inlineHostOutline)), inlineHostPlacement.x, inlineHostPlacement.y);
+    for (const p of inlinePlacements) {
+      if (p.partId === inlineHostPart.id) continue;
+      const part = inlinePartsById.get(p.partId)!;
+      const placedOutline = reconstructPlacedOutline(part, p);
+      assert(polygonContainsPolygon(placedInlineHole, placedOutline), `${p.partId} is fully contained within the host's real (placed) hole polygon`);
+      assert(polygonMinDistance(placedOutline, placedInlineHole) >= inlineSheet.spacing - 1e-4, `${p.partId} maintains at least ${inlineSheet.spacing}mm clearance from the hole boundary`);
+    }
+
+    const inlineOutlines = inlinePlacements.map((pl) => ({
+      partId: pl.partId,
+      nested: pl.nestedInHoleOfPartId,
+      outline: reconstructPlacedOutline(inlinePartsById.get(pl.partId)!, pl),
+    }));
+    let inlineCollisionCount = 0;
+    for (let i = 0; i < inlineOutlines.length; i++) {
+      for (let j = i + 1; j < inlineOutlines.length; j++) {
+        const a = inlineOutlines[i];
+        const b = inlineOutlines[j];
+        const isHostChildPair = (a.nested === b.partId && b.partId === inlineHostPart.id) || (b.nested === a.partId && a.partId === inlineHostPart.id);
+        if (isHostChildPair) continue;
+        if (polygonsCollide(a.outline, b.outline, inlineSheet.spacing)) inlineCollisionCount++;
+      }
+    }
+    assert(inlineCollisionCount === 0, 'Zero real collisions on the sheet, excluding expected host<->hole-content containment pairs');
+  }
+
   // ---------------------------------------------------------------------------
   // SUMMARY
   // ---------------------------------------------------------------------------
