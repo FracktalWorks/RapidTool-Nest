@@ -1598,6 +1598,58 @@ async function runEndToEndTests() {
     assert(lahcCollisionCount === 0, 'Zero real collisions across every sheet in the LAHC-optimized result');
   }
 
+  console.log('\n--- SUITE 19: nestNFP Never Lets a Tall Rotation Win Just Because Its Bottom Edge Is Lower ---');
+  {
+    // Real user-reported bug on a real 34-part job: two 603x120mm strips
+    // stood VERTICALLY (90deg, 603mm tall) at the top of the sheet because
+    // their bottom edge could reach a few mm lower than the horizontal
+    // (0deg, 120mm tall) alternative — even though standing vertically
+    // shot the sheet's used height up by ~400mm versus lying flat.
+    //
+    // A 700x150mm obstruction (placed first — larger area than the strip,
+    // so area-descending ordering puts it first) leaves a 150mm-wide gap
+    // (sheet width 850mm) reaching the floor. The strip's horizontal
+    // rotation (603mm wide) can't fit that gap at all and must sit ABOVE
+    // the obstruction (bottom=153mm, top=273mm); its vertical rotation
+    // (120mm wide) fits the gap and reaches the floor (bottom=0mm) but
+    // ends up 603mm tall (top=603mm) — a lower bottom edge, but a FAR
+    // higher top edge. `usedHeightAfter` must win: horizontal, not
+    // vertical. Empirically verified via a throwaway scratch script
+    // (deleted after) before writing these assertions.
+    const stripObstructionPart: Part = {
+      id: 'suite19-obstruction',
+      sourceFileName: 'Obstruction.dxf',
+      outline: [{ x: 0, y: 0 }, { x: 700, y: 0 }, { x: 700, y: 150 }, { x: 0, y: 150 }],
+      bbox: { width: 700, height: 150 },
+      quantity: 1,
+      rotationAllowed: [0],
+    };
+    const stripPart: Part = {
+      id: 'suite19-strip',
+      sourceFileName: 'Strip.dxf',
+      outline: [{ x: 0, y: 0 }, { x: 603, y: 0 }, { x: 603, y: 120 }, { x: 0, y: 120 }],
+      bbox: { width: 603, height: 120 },
+      quantity: 1,
+      rotationAllowed: [0, 90],
+    };
+    const stripSheet: SheetConfig = { width: 850, height: 800, spacing: 3, borderGap: 0, sheetCount: 1 };
+
+    const stripResult = await nestNFP([stripObstructionPart, stripPart], stripSheet);
+    assert(stripResult.placed === 2 && stripResult.requested === 2, `Both the obstruction and the strip placed (placed: ${stripResult.placed}/${stripResult.requested})`);
+    assert(stripResult.sheets.length === 1, 'Everything fit on a single sheet');
+
+    const stripPlacement = stripResult.sheets[0].placements.find((p) => p.partId === stripPart.id);
+    assert(stripPlacement !== undefined, 'Strip placement found on the sheet');
+    assert(stripPlacement?.rotationDeg === 0, `The strip chose the horizontal (0deg) rotation, minimizing used height, not vertical (90deg) despite its lower bottom edge (got ${stripPlacement?.rotationDeg}deg)`);
+
+    const placedObstruction = reconstructPlacedOutline(stripObstructionPart, stripResult.sheets[0].placements.find((p) => p.partId === stripObstructionPart.id)!);
+    const placedStrip = reconstructPlacedOutline(stripPart, stripPlacement!);
+    assert(!polygonsCollide(placedObstruction, placedStrip, stripSheet.spacing), 'Zero real collision between the obstruction and the strip');
+
+    const usedHeight = Math.max(boundingBoxMin(placedObstruction).y + boundingBox(placedObstruction).height, boundingBoxMin(placedStrip).y + boundingBox(placedStrip).height);
+    assert(usedHeight < 350, `Sheet's used height reflects the horizontal (compact) choice, not the vertical (tall) one (got ${usedHeight.toFixed(1)}mm, vertical would need ~603mm)`);
+  }
+
   // ---------------------------------------------------------------------------
   // SUMMARY
   // ---------------------------------------------------------------------------

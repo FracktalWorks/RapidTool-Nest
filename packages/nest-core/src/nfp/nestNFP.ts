@@ -43,11 +43,13 @@
  * enough alone that multi-start is a flat 3x cost, every ordering pass here
  * shares ONE `NfpCache` — since every pass explores the same fixed universe
  * of `(partId, rotation)` pairs regardless of sequence, an NFP computed by
- * an earlier pass is simply reused by every later one, making 4 orderings +
- * up to 3 overflow-targeted perturbations cost far less than 7x a single
- * pass. Bounded by a wall-clock time budget (`NestNFPOptions.timeBudgetMs`,
- * default 8s — see `DEFAULT_TIME_BUDGET_MS`), not an instance-count cutoff:
- * the budget itself is the safety valve against a pathologically large job.
+ * an earlier pass is simply reused by every later one, making the anchor
+ * pass plus a whole Time-Budgeted LAHC sequence search (see `optimizeSequence`)
+ * cost far less than re-deriving every NFP from scratch each iteration.
+ * Bounded by a wall-clock time budget (`NestNFPOptions.timeBudgetMs`,
+ * default adaptive by instance count — see `defaultTimeBudgetMs`), not an
+ * instance-count cutoff: the budget itself is the safety valve against a
+ * pathologically large job.
  *
  * Concavity & contact scoring (Phase 3, `findBestFit`): the old rule —
  * lowest-(y, then x) wins, verified in that order, first safe one kept —
@@ -56,16 +58,20 @@
  * in "lowest Y" rewards horizontal compaction or pocket intrusion. Score-
  * First, Verify-Lazy fixes this without paying for it: every rotation's own
  * feasible-region vertices within a cheap Y-band (`globalMinFeasibleY` ..
- * `+ that rotation's own height`) are collected and scored (bbox-overlap
- * "intrusion" against already-placed neighbors, contact count, X/Y
- * extents — all O(k) arithmetic, no polygon collision calls), sorted
- * ascending, and only THEN is `verifyNoRealCollision` — the one genuinely
- * expensive, unconditional safety check — run, in score order, stopping at
- * the first safe one. The expensive call still only runs until the first
- * success, same as before; everything scoring adds is cheap bbox math on a
- * candidate pool that's a strict superset of what the old "lowest Y only"
- * rule ever looked at (that rule's own winner is always still in the pool,
- * guaranteed by construction — see `globalMinFeasibleY`'s definition). If
+ * `+ maxRotationHeight`, widened to the largest height across every
+ * candidate rotation, not just the one being collected — see
+ * `maxRotationHeight`'s own comment for the real regression this fixed) are
+ * collected and scored (bbox-overlap "intrusion" against already-placed
+ * neighbors, contact count, X/Y extents — all O(k) arithmetic, no polygon
+ * collision calls), sorted with `usedHeightAfter`/`maxY` as the PRIMARY key
+ * in every mode (see Phase C's own comment), and only THEN is
+ * `verifyNoRealCollision` — the one genuinely expensive, unconditional
+ * safety check — run, in that order, stopping at the first safe one. The
+ * expensive call still only runs until the first success, same as before;
+ * everything scoring adds is cheap bbox math on a candidate pool that's a
+ * strict superset of what the old "lowest Y only" rule ever looked at (that
+ * rule's own winner is always still in the pool, guaranteed by construction
+ * — see `globalMinFeasibleY`'s definition). If
  * every in-band candidate somehow fails verification (the same rare ray-
  * casting-ambiguity edge case `verifyNoRealCollision`'s own comment
  * describes), a fallback exhaustively walks every rotation's full vertex
@@ -292,6 +298,9 @@ const CONTACT_EPS_EXTRA_MM = 0.5;
  */
 const INTRUSION_MIN_AREA_FRACTION = 0.05;
 
+/** How close two candidates' `usedHeightAfter`/`maxY` must be (in mm) to count as "tied" for Phase C's sort below — small enough that a real difference (even tens of mm) always wins on height alone, generous enough to absorb simplification/offset noise between two genuinely equally-tall candidates, letting `pocket-score`'s own intrusion/contact bonus decide between THOSE instead. */
+const HEIGHT_TIE_EPSILON_MM = 1;
+
 /**
  * Cheap O(k) score for one already-feasible, NOT yet real-geometry-verified
  * candidate — lower is better, see the file header's Phase 3 note for the
@@ -397,8 +406,6 @@ interface RotationCandidateSet {
   rotatedSimplified: Polygon;
   rotatedTrueOutline: Polygon;
   rotatedTrueHull: Polygon;
-  /** This rotation's own bbox height — the "band width" in the Y-band formula (see the file header's Phase 3 note), since a 90°-rotated non-square part has a different height than its 0° orientation. */
-  ch: number;
   /** Converts a feasible-region vertex's `(dx,dy)` translation into world-frame Y: `localMinYOffset + v.y`. */
   localMinYOffset: number;
   feasible: Polygon[];
@@ -441,6 +448,25 @@ function findBestFit(
   // but a real search-accuracy one, worth closing outright.
   const pivot = centroid(instance.outline);
 
+  // Precompute every candidate rotation's own bbox height upfront — cheap
+  // (bbox arithmetic only, no NFP/forbidden-region work yet) — so the
+  // neighbor-pruning window below can use the LARGEST height across every
+  // rotation this instance might use, not whichever rotation's own (often
+  // much smaller) `ch` happens to be active when it's processed. Found via
+  // a real regression: a short/wide rotation (e.g. a 603x120mm strip lying
+  // flat) processed AFTER a tall/narrow one (which can set a much lower
+  // `runningBandFloor`, since it reaches the floor through a narrow gap)
+  // got an insufficiently generous prune window for its OWN neighbor
+  // search — using its own small `ch` instead of the instance's largest —
+  // silently excluding a real neighbor constraint and losing its true best
+  // (most compact) candidate, letting the tall rotation win purely because
+  // its floor contact happened to be a few mm lower, even though it raised
+  // the sheet's own used height by hundreds of mm. Using the max height
+  // across all rotations is conservative (can only WIDEN the window, never
+  // narrow it below what any single rotation needed), so this can only
+  // improve candidate discovery, never regress a correctness guarantee.
+  const maxRotationHeight = Math.max(...instance.rotations.map((deg) => boundingBox(rotateAbout(baseSimplified, deg, pivot)).height));
+
   // Phase A — one pass per rotation: compute its feasible region and its
   // own cheap (unverified) local minimum. `runningBandFloor` is a
   // deliberately GENEROUS, continuously-tightening NFP-fetch prune bound —
@@ -448,10 +474,12 @@ function findBestFit(
   // nothing is accepted yet at this point to prune precisely against (that
   // only happens in Phase C, after every rotation's region is already
   // built). A neighbor whose bbox sits entirely above
-  // `runningBandFloor + 2*ch + spacing` cannot be reached by ANY candidate
-  // within this rotation's own eventual Y-band
-  // (`runningBandFloor` .. `runningBandFloor + ch`), so skipping its NFP
-  // here can't exclude anything Phase B would otherwise have kept.
+  // `runningBandFloor + 2*maxRotationHeight + spacing` cannot be reached by
+  // ANY candidate within ANY rotation's own eventual Y-band
+  // (`runningBandFloor` .. `runningBandFloor + maxRotationHeight`, a
+  // deliberately generous superset of every individual rotation's own
+  // narrower band), so skipping its NFP here can't exclude anything Phase B
+  // would otherwise have kept.
   const rotationSets: RotationCandidateSet[] = [];
   let runningBandFloor: number | null = null;
 
@@ -475,7 +503,7 @@ function findBestFit(
     const forbiddenPaths: Polygon[] = [];
     for (const placed of state.placed) {
       const spacing = effectiveSpacing(instance.hasBendLines, placed.hasBendLines, sheet.spacing, sheet.bendClearance);
-      if (runningBandFloor !== null && placed.bbox.minY > runningBandFloor + 2 * ch + spacing) continue;
+      if (runningBandFloor !== null && placed.bbox.minY > runningBandFloor + 2 * maxRotationHeight + spacing) continue;
       if (!couldAffectRange(placed.bbox, candidateReach + spacing, sheetWorldBbox)) continue;
       const stationaryShape: SimplifiedShape = { partId: placed.partId, rotationDeg: placed.rotationDeg, outline: placed.localSimplifiedOutline };
       const nfp = nfpCache.getOrCompute(stationaryShape, candidateShape, spacing);
@@ -508,7 +536,7 @@ function findBestFit(
     }
     if (localMinY === null) continue; // every vertex failed containment — nothing usable from this rotation
 
-    rotationSets.push({ rotationDeg, rotatedSimplified, rotatedTrueOutline, rotatedTrueHull, ch, localMinYOffset, feasible, skipContainmentCheck, vertices, localMinY });
+    rotationSets.push({ rotationDeg, rotatedSimplified, rotatedTrueOutline, rotatedTrueHull, localMinYOffset, feasible, skipContainmentCheck, vertices, localMinY });
     runningBandFloor = runningBandFloor === null ? localMinY : Math.min(runningBandFloor, localMinY);
   }
 
@@ -516,13 +544,17 @@ function findBestFit(
 
   // Phase B — now that every rotation's own minimum is known, the true
   // cross-rotation floor is known too. Collect every rotation's vertices
-  // that fall within ITS OWN Y-band (`globalMinFeasibleY` ..
-  // `+ that rotation's own ch`) into one merged, scored pool. The rotation
-  // that actually achieves `globalMinFeasibleY` always contributes at least
-  // its own cheapest vertex (trivially `<= globalMinFeasibleY + ch`), so
-  // this pool is a strict superset of what the pre-Phase-3 "lowest Y wins"
-  // rule ever considered — a safe, correctness-preserving generalization,
-  // never a narrowing.
+  // that fall within `globalMinFeasibleY` .. `+ maxRotationHeight` (every
+  // rotation's own band, widened to the largest across all of them — same
+  // reasoning and same real regression as `maxRotationHeight`'s own comment
+  // above: a short rotation's candidates must never be excluded from this
+  // pool just because some OTHER, taller rotation set a lower global floor)
+  // into one merged, scored pool. The rotation that actually achieves
+  // `globalMinFeasibleY` always contributes at least its own cheapest
+  // vertex (trivially `<= globalMinFeasibleY + maxRotationHeight`), so this
+  // pool is a strict superset of what the pre-Phase-3 "lowest Y wins" rule
+  // ever considered — a safe, correctness-preserving generalization, never
+  // a narrowing.
   const globalMinFeasibleY = Math.min(...rotationSets.map((r) => r.localMinY));
   const currentUsedHeight = state.placed.reduce((max, p) => Math.max(max, p.bbox.maxY), 0);
   const normalizer = Math.max(1, Math.sqrt(instance.areaValue));
@@ -533,38 +565,80 @@ function findBestFit(
     rotationDeg: number;
     rotatedTrueOutline: Polygon;
     rotatedTrueHull: Polygon;
+    usedHeightAfter: number;
+    maxY: number;
+    minY: number;
+    minX: number;
     score: number;
   }
   const candidates: ScoredCandidate[] = [];
+  const bandTop = globalMinFeasibleY + maxRotationHeight;
 
   for (const rs of rotationSets) {
-    const bandTop = globalMinFeasibleY + rs.ch;
     for (const v of rs.vertices) {
       const worldY = rs.localMinYOffset + v.y;
       if (worldY > bandTop) continue;
       if (!rs.skipContainmentCheck && !insideRegion(v, rs.feasible)) continue;
-      // `pure-blf` mode never reads `score` (sorts by `y,x` instead — see
-      // Phase C below), so skip paying for it: this keeps a `usePocketScoring:
-      // false` pass's own cost identical to the pre-Phase-3 algorithm's,
-      // not just its *selection outcome*.
-      const score = usePocketScoring ? scoreCandidate(outlineBbox(translate(rs.rotatedSimplified, v.x, v.y)), state, currentUsedHeight, normalizer, sheet.spacing) : 0;
-      candidates.push({ x: v.x, y: v.y, rotationDeg: rs.rotationDeg, rotatedTrueOutline: rs.rotatedTrueOutline, rotatedTrueHull: rs.rotatedTrueHull, score });
+      // Computed for EVERY candidate, in both modes — just bbox arithmetic
+      // (cheap), not `scoreCandidate`'s own O(k) intrusion/contact loop
+      // (still skipped for `pure-blf`, below). Needed by both modes now:
+      // see `candidates.sort`'s own comment for why `usedHeightAfter`/`maxY`
+      // must be the PRIMARY sort key everywhere, not just inside
+      // `scoreCandidate`'s additive formula.
+      const candidateWorldBbox = outlineBbox(translate(rs.rotatedSimplified, v.x, v.y));
+      const usedHeightAfter = Math.max(currentUsedHeight, candidateWorldBbox.maxY);
+      const score = usePocketScoring ? scoreCandidate(candidateWorldBbox, state, currentUsedHeight, normalizer, sheet.spacing) : 0;
+      candidates.push({
+        x: v.x,
+        y: v.y,
+        rotationDeg: rs.rotationDeg,
+        rotatedTrueOutline: rs.rotatedTrueOutline,
+        rotatedTrueHull: rs.rotatedTrueHull,
+        usedHeightAfter,
+        maxY: candidateWorldBbox.maxY,
+        minY: candidateWorldBbox.minY,
+        minX: candidateWorldBbox.minX,
+        score,
+      });
     }
   }
 
   // Phase C — the only expensive check, run lazily in sorted order; the
   // first candidate to pass wins. Never skipped, never approximated: this
   // is the same unconditional safety gate as before, just visited in a
-  // different order depending on `usePocketScoring`. `pure-blf` sorts by
-  // the plain `(y, then x)` key — identical selection behavior to the
-  // pre-Phase-3 algorithm, over the exact same (superset) candidate pool —
-  // so a dual-scorer caller that tries both and keeps the better result can
-  // never do worse than that pre-Phase-3 behavior on any instance.
-  if (usePocketScoring) {
-    candidates.sort((a, b) => a.score - b.score);
-  } else {
-    candidates.sort((a, b) => a.y - b.y || a.x - b.x);
-  }
+  // different order. `usedHeightAfter` is the PRIMARY key in BOTH modes
+  // now — found via a real regression: a tall/narrow rotation (e.g. a
+  // 603x120mm strip standing on its short edge) could reach the sheet
+  // floor through a gap a wide/short rotation of the SAME part can't fit
+  // through, giving it a marginally LOWER bottom edge — under the old
+  // `pure-blf` plain-`(y,x)`-on-the-raw-translation-offset sort (not even
+  // world-consistent across rotations with different local bbox origins)
+  // or `pocket-score`'s own additive bonus terms, that marginal bottom-edge
+  // advantage could win outright even though the tall rotation's own TOP
+  // edge sat hundreds of mm higher, needlessly inflating the sheet's used
+  // height.
+  //
+  // `score` (pocket-score only) is checked BEFORE the raw `maxY` nudge, not
+  // after — found via a second real regression, caught before this shipped:
+  // when `usedHeightAfter` ties (the common case once some OTHER, taller
+  // already-placed instance already sets the sheet's ceiling — e.g. a small
+  // part being scored against a much taller neighbor's own footprint), BOTH
+  // candidates are already "free": neither one's own `maxY` affects the
+  // sheet's real reported height at all, so discriminating between them by
+  // raw `maxY` first was actively WRONG — it silently overrode genuine
+  // concavity/contact bonuses (broke a real U-cavity threading case, where
+  // the nested position's own `maxY` happens to be taller than a non-nested
+  // alternative, even though BOTH sit well under the already-placed host's
+  // own height). `maxY` still matters as a final nudge once height AND
+  // score both tie, and as `pure-blf`'s own 2nd key (score is always `0`
+  // there, so it never blocks this fallthrough).
+  candidates.sort((a, b) => {
+    if (Math.abs(a.usedHeightAfter - b.usedHeightAfter) > HEIGHT_TIE_EPSILON_MM) return a.usedHeightAfter - b.usedHeightAfter;
+    if (usePocketScoring && Math.abs(a.score - b.score) > FLOAT_EPSILON_MM) return a.score - b.score;
+    if (Math.abs(a.maxY - b.maxY) > HEIGHT_TIE_EPSILON_MM) return a.maxY - b.maxY;
+    if (a.minY !== b.minY) return a.minY - b.minY;
+    return a.minX - b.minX;
+  });
   for (const c of candidates) {
     if (!verifyNoRealCollision(c.rotatedTrueOutline, c.rotatedTrueHull, instance.collisionIsConcave, instance.hasBendLines, c.x, c.y, state, sheet)) continue;
     return { x: c.x, y: c.y, rotationDeg: c.rotationDeg };
@@ -1038,22 +1112,54 @@ function totalUsedHeight(sheetsState: NfpSheetState[]): number {
   return maxY;
 }
 
-/** `(unplacedCount, sheetsUsed, usedHeight)` — all three lower-is-better, compared lexicographically. `unplacedCount` (not raw `placedCount`) so it reads the same direction as the other two ("less of this is better"), per the LAHC optimizer's own framing below. */
+/** Same idea as `totalUsedHeight`, across X instead of Y — the tie-break that actually distinguishes two arrangements whose `usedHeight` is identical only because some OTHER, taller instance already dominates it (see `compareCost`'s own comment for the real case this fixed: a part that could nest inside a much-taller neighbor's own concave cavity vs. one parked off to the side — both tie exactly on height, since the taller neighbor sets the ceiling either way, but parking it outside genuinely pushes the sheet's own used WIDTH out further). */
+function totalUsedWidth(sheetsState: NfpSheetState[]): number {
+  let maxX = 0;
+  for (const state of sheetsState) {
+    for (const p of state.placed) {
+      const { width } = boundingBox(p.trueOutline);
+      maxX = Math.max(maxX, boundingBoxMin(p.trueOutline).x + width);
+    }
+  }
+  return maxX;
+}
+
+/** `(unplacedCount, sheetsUsed, usedHeight, usedWidth)` — all four lower-is-better, compared lexicographically. `unplacedCount` (not raw `placedCount`) so it reads the same direction as the other three ("less of this is better"), per the LAHC optimizer's own framing below. `usedWidth` is a tie-break UNDER `usedHeight`, not a peer to it — the primary goal (matching a competitor's own reported metric) is still used length/height; width only ever decides between two arrangements that already tie on everything ahead of it. */
 interface PassCost {
   unplaced: number;
   sheets: number;
   usedHeight: number;
+  usedWidth: number;
 }
 
 function passCost(result: NfpPassResult, requested: number): PassCost {
-  return { unplaced: requested - result.placedCount, sheets: result.sheetsState.length, usedHeight: totalUsedHeight(result.sheetsState) };
+  return {
+    unplaced: requested - result.placedCount,
+    sheets: result.sheetsState.length,
+    usedHeight: totalUsedHeight(result.sheetsState),
+    usedWidth: totalUsedWidth(result.sheetsState),
+  };
 }
 
-/** Negative when `a` is better than `b`, positive when worse, `0` on an exact tie. */
+/**
+ * Negative when `a` is better than `b`, positive when worse, `0` on an exact
+ * tie. Found via a real regression, caught before this shipped: without
+ * `usedWidth`, a real U-cavity-threading arrangement (the OTHER part nested
+ * inside a much taller neighbor's own cavity) and a "parked off to the
+ * side" alternative tied EXACTLY on `(unplaced, sheets, usedHeight)` — the
+ * taller neighbor sets the sheet's ceiling regardless of where the smaller
+ * part goes — so `optimizeSequence`'s own strict-improvement rule for
+ * `best` never accepted the (objectively nicer, genuinely more compact)
+ * cavity arrangement, even though its own `current` wandered there via
+ * LAHC's looser acceptance rule. `usedWidth` breaks that tie correctly: a
+ * part parked outside its neighbor's footprint always pushes the sheet's
+ * own used width out further than one nested inside it.
+ */
 function compareCost(a: PassCost, b: PassCost): number {
   if (a.unplaced !== b.unplaced) return a.unplaced - b.unplaced;
   if (a.sheets !== b.sheets) return a.sheets - b.sheets;
-  return a.usedHeight - b.usedHeight;
+  if (Math.abs(a.usedHeight - b.usedHeight) > HEIGHT_TIE_EPSILON_MM) return a.usedHeight - b.usedHeight;
+  return a.usedWidth - b.usedWidth;
 }
 
 function promoteToFront(ordering: Instance[], toPromote: Instance[]): Instance[] {
@@ -1141,8 +1247,25 @@ function mutateSequence(sequence: Instance[], current: NfpPassResult, rand: () =
 /** Circular-history length for Late Acceptance Hill Climbing — a candidate is accepted if it's no worse than the current state OR no worse than the state from exactly this many iterations ago, letting the search tolerate occasional slightly-worse moves (how LAHC escapes local optima) without needing simulated annealing's own temperature schedule. 5 is LAHC's own commonly-cited starting value, not derived from this job's own numbers — a starting point, not a tuned optimum, same spirit as this file's other constants. */
 const LAHC_HISTORY_LENGTH = 5;
 
-/** Default wall-clock budget for `nestNFP`'s whole search: Pass #1 (area-descending, pure-blf, ~3s cold on a real 31-part job even after Phase 1's speedup) as the unconditional non-regression anchor, then a Late Acceptance Hill Climbing sequence-mutation loop for whatever's left — see `optimizeSequence`. Bumped from the old 2-ordering design's 8s to 15s specifically to give the LAHC loop real room to iterate against the warm `NfpCache` (70-90% hit rates once warm, confirmed directly) rather than being cut off after only a handful of mutations. Configurable via `NestNFPOptions.timeBudgetMs` so tests can pass a tight budget instead of waiting out the default. */
-const DEFAULT_TIME_BUDGET_MS = 15000;
+/**
+ * Default wall-clock budget scales with job size instead of a flat constant
+ * — found directly, not assumed: a flat 15s budget (right for a real
+ * 31-part job, where the LAHC loop against a warm `NfpCache` genuinely
+ * needs that room) made a trivial 2-5 instance auto-routed job wait the
+ * full 15s too, even though its whole search space is explored in a tiny
+ * fraction of that. Thresholds are starting points, not derived optima,
+ * same spirit as this file's other tuned constants. Configurable via
+ * `NestNFPOptions.timeBudgetMs` so a caller (or a test) can always override
+ * this regardless of job size.
+ */
+function defaultTimeBudgetMs(requested: number): number {
+  if (requested <= 6) return 1500;
+  if (requested <= 15) return 5000;
+  return 15000;
+}
+
+/** Stop the LAHC loop early once `best` hasn't improved in this many consecutive iterations — most of a job's achievable improvement is found early; burning the rest of a large budget on a search that's already converged just delays the result for no benefit. Doesn't apply to the time budget itself, only to `optimizeSequence`'s own loop — a job that's still actively improving keeps going right up to the deadline regardless. */
+const LAHC_STAGNATION_LIMIT = 10;
 
 /**
  * Time-budgeted Late Acceptance Hill Climbing over the part PERMUTATION
@@ -1179,8 +1302,9 @@ function optimizeSequence(
   let currentSequence = initialSequence;
   const history: PassCost[] = new Array(LAHC_HISTORY_LENGTH).fill(bestCost);
   let iter = 0;
+  let sinceImprovement = 0;
 
-  while (Date.now() < deadline) {
+  while (Date.now() < deadline && sinceImprovement < LAHC_STAGNATION_LIMIT) {
     const candidateSequence = mutateSequence(currentSequence, current, rand);
     const candidatePass = runPass(`lahc-iter-${iter}`, candidateSequence);
     const candidateCost = passCost(candidatePass, requested);
@@ -1188,6 +1312,9 @@ function optimizeSequence(
     if (compareCost(candidateCost, bestCost) < 0) {
       best = candidatePass;
       bestCost = candidateCost;
+      sinceImprovement = 0;
+    } else {
+      sinceImprovement++;
     }
 
     const historySlot = iter % LAHC_HISTORY_LENGTH;
@@ -1214,7 +1341,7 @@ export interface NestNFPPassTelemetry {
 }
 
 export interface NestNFPOptions {
-  /** Wall-clock budget, in ms, for the whole multi-start search — see `DEFAULT_TIME_BUDGET_MS`. Pass #1 always runs regardless of this value (there must always be a real result); every later pass checks the deadline before starting, never mid-pass. */
+  /** Wall-clock budget, in ms, for the whole multi-start search — see `defaultTimeBudgetMs` for the adaptive-by-job-size default used when this is omitted. Pass #1 always runs regardless of this value (there must always be a real result); every later pass checks the deadline before starting, never mid-pass. */
   timeBudgetMs?: number;
   /** Fires once per ordering/perturbation pass actually run — purely an observability hook (benchmarking, debugging cache amortization), never consulted by `nestNFP` itself. Omit it in production call sites; every existing caller already does. */
   onPassComplete?: (telemetry: NestNFPPassTelemetry) => void;
@@ -1239,7 +1366,7 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
   const usableSheet = usableSheetConfig(sheet);
   const maxSheets = Math.max(1, sheet.sheetCount);
   const epsilon = nfpEpsilonForSpacing(sheet.spacing);
-  const deadline = Date.now() + (options?.timeBudgetMs ?? DEFAULT_TIME_BUDGET_MS);
+  const deadline = Date.now() + (options?.timeBudgetMs ?? defaultTimeBudgetMs(requested));
 
   const partsById = new Map(parts.map((p) => [p.id, p]));
   const baseSimplifiedCache = new Map<string, Polygon>();
