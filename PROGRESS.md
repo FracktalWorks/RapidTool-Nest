@@ -1,7 +1,7 @@
 # RapidTool-Nest — Progress
 
-**Last updated:** 2026-11-21 (session 36, continued — `perf/nfp-phase1-speedup`)
-**Branch:** `perf/nfp-phase1-speedup` (not yet merged to `main`)
+**Last updated:** 2026-11-21 (session 36, continued — `perf/nfp-phase1-speedup` merged to `main`)
+**Branch:** `main`
 **Live URL:** https://nest.appliedadditive.com (Cloudflare Pages — replaced the old Workers deployment this session)
 **This file is the project's memory across sessions until the project ships.** Read it before claiming any step is done; update it proactively after any meaningful change (`/progress` runs the checklist). If this file and a `CLAUDE.md` disagree, this file wins for *current status* — but flag the mismatch so the `CLAUDE.md` gets corrected too.
 
