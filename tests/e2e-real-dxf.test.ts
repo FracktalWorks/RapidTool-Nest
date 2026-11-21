@@ -1270,6 +1270,57 @@ async function runEndToEndTests() {
     assert(genuineYOverlap, 'The two L-parts\' placed Y-ranges genuinely overlap — real interlocking, not simple non-overlapping stacking');
   }
 
+  console.log('\n--- SUITE 15: nestNFP Uses a Real Part\'s Own Outer-Boundary Concavity (U-Cavity), Not Just Part.holes ---');
+  {
+    // XY_Stage_Sheetmetal has a large (~350x350mm) U-shaped cavity cut
+    // directly into its OUTER boundary — distinct from its 69 small
+    // mounting holes (largest only 28x80mm, confirmed directly: none of
+    // them are the visible cavity). `holeSubNest.ts`'s hole-rescue only
+    // ever acts on `Part.holes`, so it's structurally irrelevant to this
+    // cavity regardless of engine — only the main NFP search can use it.
+    // Locks in a real finding from a live user-reported "wasted cavity"
+    // investigation: nestNFP's ordinary feasible-region search already
+    // threads a second part into this concavity correctly (confirmed via
+    // zero real collisions, not just a plausible-looking position) —
+    // nestBLF's hull/shelf-based collision model structurally cannot do
+    // the same, by design (see nestBLF.ts's own header).
+    const stageContent = fs.readFileSync(path.join(FIXTURES_DIR, 'XY_Stage_Sheetmetal_T_1.2mm.dxf'), 'utf-8');
+    const motorContent = fs.readFileSync(path.join(FIXTURES_DIR, 'XYZ_Motor_Separation_T_1.2mm.dxf'), 'utf-8');
+    const stagePart = { ...parseDXF(stageContent).parts[0], id: 'suite15-stage', quantity: 1 };
+    const motorPart = { ...parseDXF(motorContent).parts[0], id: 'suite15-motor', quantity: 1 };
+    populatePartCaches(stagePart);
+    populatePartCaches(motorPart);
+    assert((stagePart.holes?.length ?? 0) > 0, `Sanity check: the stage part has real holes catalogued (got ${stagePart.holes?.length ?? 0})`);
+    const largestHoleArea = Math.max(...(stagePart.holes ?? []).map((h) => boundingBox(h).width * boundingBox(h).height));
+    assert(largestHoleArea < 10000, `Sanity check: the largest catalogued hole is small (${largestHoleArea.toFixed(0)}mm2 bbox area) — confirms the big cavity is an outline concavity, not a Part.holes entry`);
+
+    const cavitySheet: SheetConfig = { width: 1240, height: 870, spacing: 3, borderGap: 5, sheetCount: 1 };
+    const cavityResult = await nestNFP([stagePart, motorPart], cavitySheet);
+    assert(cavityResult.placed === 2 && cavityResult.requested === 2, `Both the stage part and the motor-separation part placed (placed: ${cavityResult.placed}/${cavityResult.requested})`);
+    assert(cavityResult.sheets.length === 1, 'Everything fit on a single sheet');
+
+    const stagePlacement = cavityResult.sheets[0]?.placements.find((p) => p.partId === stagePart.id);
+    const motorPlacement = cavityResult.sheets[0]?.placements.find((p) => p.partId === motorPart.id);
+    assert(stagePlacement !== undefined && motorPlacement !== undefined, 'Both parts have a placement on the sheet');
+    if (stagePlacement && motorPlacement) {
+      const placedStage = reconstructPlacedOutline(stagePart, stagePlacement);
+      const placedMotor = reconstructPlacedOutline(motorPart, motorPlacement);
+      const stageBbox = boundingBox(placedStage);
+      const stageMin = boundingBoxMin(placedStage);
+      const motorBbox = boundingBox(placedMotor);
+      const motorMin = boundingBoxMin(placedMotor);
+      const motorCenterX = motorMin.x + motorBbox.width / 2;
+      const motorCenterY = motorMin.y + motorBbox.height / 2;
+      const motorCenterInsideStageBbox =
+        motorCenterX > stageMin.x && motorCenterX < stageMin.x + stageBbox.width &&
+        motorCenterY > stageMin.y && motorCenterY < stageMin.y + stageBbox.height;
+      assert(motorCenterInsideStageBbox, 'The motor-separation part\'s placed center falls within the stage part\'s own bbox — it genuinely threads into the U-cavity, not just sitting elsewhere on the sheet');
+
+      const cavityCollides = polygonsCollide(placedStage, placedMotor, cavitySheet.spacing);
+      assert(!cavityCollides, 'Zero real collision between the stage part\'s true outline and the motor-separation part nested in its cavity');
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // SUMMARY
   // ---------------------------------------------------------------------------
