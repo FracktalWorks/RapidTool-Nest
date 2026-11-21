@@ -21,12 +21,19 @@
  * the same `holeSubNest.ts` module `nestBLF.ts` uses, unmodified — that
  * module's own placement search already works on exact, real outlines with
  * no simplification involved, so it needs no extra verification layer the
- * way the main NFP search does. Shelf-floor-sliver rescue and proactive
- * hole-backfill (relocating already-placed regular instances even when
- * nothing failed to place) are NOT included — slivers are a shelf/column
- * concept with no NFP equivalent, and backfill is a real future lever but
- * not required for this engine to be correct, so it's left out rather than
- * added speculatively. Also not included: `compactSheetPlacementsDownward`
+ * way the main NFP search does. Hole BACKFILL (relocating already-placed
+ * *regular* instances into Sheet 1's holes even when nothing failed to
+ * place — the common case rescue structurally can't help with, since a
+ * sheet where everything placed fine never reaches rescue's own
+ * empty-pool early-return) is also wired in, as `backfillTopIntoHoles`
+ * below — applied once, to the final winning pass only, not per ordering
+ * attempt (unlike `nestBLF.ts`'s own equivalent, which runs inside every
+ * ordering attempt; not worth the extra cost against this engine's
+ * already-tight wall-clock budget, since backfill can only ever improve
+ * whatever pass already won the placedCount/sheetCount/usedHeight
+ * comparison, never change which pass that is). Shelf-floor-sliver rescue
+ * is NOT included — a shelf/column concept with no NFP equivalent. Also
+ * not included: `compactSheetPlacementsDownward`
  * — an NFP placement is already touching-tight by construction at the
  * moment it's placed, so a post-hoc "slide down" pass has nothing
  * legitimate left to close, and risks reintroducing float-edge
@@ -73,6 +80,7 @@ import {
   usableSheetConfig,
   spliceSubNestResultsBeforeHosts,
   instanceTemplateForPart,
+  instancesFromPlacements,
   expandInstancesRaw,
   ORDERING_STRATEGIES,
   CONCAVITY_DESCENDING_ORDERING,
@@ -599,6 +607,13 @@ function partFitsSheetInSomeRotation(part: Part, instance: Instance, sheet: Shee
  * cut-order-correct position (`spliceSubNestResultsBeforeHosts`, shared
  * with `nestBLF.ts` so both engines enforce Invariant 1's ordering
  * contract identically).
+ *
+ * Returns which host placements got used, not just a count — `nestBLF.ts`'s
+ * own rescue pass tracks the identical thing (`hostsUsedByRescue`) for the
+ * identical reason: `subNestIntoHoles` has no persistent memory of a hole's
+ * already-consumed capacity across separate calls, so `backfillTopIntoHoles`
+ * below must be told which hosts this pass already put something into, or
+ * it could offer that same hole's capacity a second time and double-book it.
  */
 function rescueIntoHoles(
   state: NfpSheetState,
@@ -607,10 +622,10 @@ function rescueIntoHoles(
   sheet: SheetConfig,
   epsilon: number,
   baseSimplifiedCache: Map<string, Polygon>,
-): number {
-  if (unplacedInstances.length === 0) return 0;
+): { placedCount: number; hostsUsed: Set<Placement> } {
+  if (unplacedInstances.length === 0) return { placedCount: 0, hostsUsed: new Set() };
   const results = subNestIntoHoles(state.placements, parts, unplacedInstances, sheet);
-  if (results.length === 0) return 0;
+  if (results.length === 0) return { placedCount: 0, hostsUsed: new Set() };
 
   const converted = results.map((r) => {
     const part = parts.find((p) => p.id === r.placement.partId);
@@ -620,12 +635,14 @@ function rescueIntoHoles(
     return { placed, placement: r.placement, insertBeforeHost: r.insertBeforeHost };
   });
   spliceSubNestResultsBeforeHosts(state, converted);
-  return converted.length;
+  return { placedCount: converted.length, hostsUsed: new Set(results.map((r) => r.insertBeforeHost)) };
 }
 
 interface NfpPassResult {
   sheetsState: NfpSheetState[];
   placedCount: number;
+  /** Which host placements `rescueIntoHoles` already put something into, per sheet — `backfillTopIntoHoles` must exclude these from its own host pool, see that function's own comment. */
+  hostsUsedByRescue: Map<NfpSheetState, Set<Placement>>;
 }
 
 /**
@@ -691,12 +708,156 @@ function runOneNfpPass(
     if (!placedOnNewSheet) unplacedInstances.push(instance);
   }
 
+  const hostsUsedByRescue = new Map<NfpSheetState, Set<Placement>>();
   for (const state of sheetsState) {
     if (unplacedInstances.length === 0) break;
-    placedCount += rescueIntoHoles(state, parts, unplacedInstances, usableSheet, epsilon, baseSimplifiedCache);
+    const rescued = rescueIntoHoles(state, parts, unplacedInstances, usableSheet, epsilon, baseSimplifiedCache);
+    placedCount += rescued.placedCount;
+    if (rescued.hostsUsed.size > 0) hostsUsedByRescue.set(state, rescued.hostsUsed);
   }
 
-  return { sheetsState, placedCount };
+  return { sheetsState, placedCount, hostsUsedByRescue };
+}
+
+/**
+ * Hole backfill: unlike `rescueIntoHoles` above (which only ever sees
+ * instances nothing could place anywhere), this proactively relocates
+ * already-placed *regular* instances into Sheet 1's own interior-hole
+ * capacity even when every instance placed fine on its own — the common
+ * case rescue structurally can't help with (a roomy job where everything
+ * succeeds outside a hole never reaches rescue's own empty-pool
+ * early-return, even with a large hole sitting completely empty; see a real
+ * user-reported case: a closed frame's entire interior left 100% empty
+ * while parts piled up at the top of the sheet).
+ *
+ * Candidates are drawn from EVERY sheet, ordered overflow-sheets-first
+ * (sheet index descending — draining an overflow sheet can eliminate that
+ * whole sheet, a strictly bigger win than shrinking Sheet 1's own used
+ * height) and, within a sheet, topmost-first (`bbox.maxY` descending). This
+ * ordering is the actual point of the pass: Sheet 1's own reported used
+ * height is set by whichever instance sits highest, so backfilling an
+ * arbitrary same-size candidate instead of the real top offender wouldn't
+ * move that number at all, even if it raised density somewhere else on the
+ * sheet. A fully-drained overflow sheet is left as an empty entry in
+ * `sheetsState` here — `nestNFP`'s own final assembly step filters it out,
+ * since this function only tracks placements, not sheet-count accounting.
+ *
+ * Reuses `subNestIntoHoles` exactly as `rescueIntoHoles` does — same
+ * exact-outline containment/clearance search (never the simplified outline
+ * the main NFP search uses), same cut-order splice via
+ * `spliceSubNestResultsBeforeHosts`. Two things it can't tell `nestNFP` on
+ * its own: (1) WHICH of possibly several same-partId candidate placements a
+ * given result came from (`SubNestResult` carries no origin reference) —
+ * resolved with a per-partId stack of origins built in the same order the
+ * candidate pool was fed in, same shape `nestBLF.ts`'s own backfill pass
+ * uses; since same-part instances are physically fungible, which specific
+ * one gets removed is inconsequential to correctness, only to bookkeeping.
+ * (2) Whether a host's hole capacity was already partially consumed by an
+ * EARLIER, separate `subNestIntoHoles` call this same pass made (rescue) —
+ * `hostsUsedByRescue` (passed in from the winning pass) is excluded from
+ * this function's own host pool for exactly that reason, mirroring
+ * `nestBLF.ts`'s identical `hostsUsedByRescue` safeguard.
+ */
+function backfillTopIntoHoles(
+  sheetsState: NfpSheetState[],
+  hostsUsedByRescue: Set<Placement> | undefined,
+  parts: Part[],
+  sheet: SheetConfig,
+  epsilon: number,
+  baseSimplifiedCache: Map<string, Polygon>,
+): void {
+  if (sheetsState.length === 0) return;
+  const sheet1 = sheetsState[0];
+  const partsById = new Map(parts.map((part) => [part.id, part]));
+  const isHost = (placement: Placement) => (partsById.get(placement.partId)?.holes?.length ?? 0) > 0;
+
+  const backfillHosts = sheet1.placements.filter(
+    (p) => isHost(p) && !p.nestedInHoleOfPartId && !hostsUsedByRescue?.has(p),
+  );
+  if (backfillHosts.length === 0) return;
+
+  interface Origin {
+    sheetIdx: number;
+    placementIdx: number;
+  }
+  const orderedCandidates: Placement[] = [];
+  const origins: Origin[] = [];
+  for (let si = sheetsState.length - 1; si >= 0; si--) {
+    const state = sheetsState[si];
+    const regular = state.placements
+      .map((p, pi) => ({ p, pi }))
+      .filter(({ p }) => !p.nestedInHoleOfPartId);
+    regular.sort((a, b) => state.placed[b.pi].bbox.maxY - state.placed[a.pi].bbox.maxY);
+    for (const { p, pi } of regular) {
+      orderedCandidates.push(p);
+      origins.push({ sheetIdx: si, placementIdx: pi });
+    }
+  }
+  if (orderedCandidates.length === 0) return;
+
+  const candidateInstances = instancesFromPlacements(orderedCandidates, parts);
+  const backfillResults = subNestIntoHoles(backfillHosts, parts, candidateInstances, sheet);
+  if (backfillResults.length === 0) return;
+
+  // Same "a placement that's an `insertBeforeHost` target for THIS pass's
+  // own results must never also be removed as a candidate" protection
+  // `nestBLF.ts`'s own backfill pass uses — a host whose hole is roomy
+  // enough to receive something else is, by the same containment check,
+  // necessarily also a valid relocation target for anything smaller, so
+  // leaving it unprotected risks fabricating a duplicate placement.
+  const hostsProposed = new Set(backfillResults.map((r) => r.insertBeforeHost));
+
+  const originsByPartId = new Map<string, Origin[]>();
+  for (let i = 0; i < orderedCandidates.length; i++) {
+    const placement = orderedCandidates[i];
+    if (hostsProposed.has(placement)) continue; // protected as a host target — never a removable origin
+    const pool = originsByPartId.get(placement.partId);
+    if (pool) pool.push(origins[i]);
+    else originsByPartId.set(placement.partId, [origins[i]]);
+  }
+
+  const removalsBySheet = new Map<number, Set<number>>();
+  const acceptedResults: Array<{ placed: NfpPlacedInstance; placement: Placement; insertBeforeHost: Placement }> = [];
+  for (const result of backfillResults) {
+    const origin = originsByPartId.get(result.placement.partId)?.pop();
+    if (!origin) continue; // no provably-safe original left — drop this relocation, keep the instance where it already is
+    const part = partsById.get(result.placement.partId);
+    if (!part) throw new Error(`backfillTopIntoHoles: subNestIntoHoles returned a result for partId "${result.placement.partId}", which isn't in the parts list this nestNFP call was given — this should be unreachable.`);
+    const baseSimplified = getBaseSimplifiedOutline(part, epsilon, baseSimplifiedCache);
+    const placed = buildNfpPlacedInstance(
+      result.placement.partId,
+      result.placement.rotationDeg,
+      result.placement.x,
+      result.placement.y,
+      part.outline,
+      baseSimplified,
+      part.bendLines !== undefined && part.bendLines.length > 0,
+      instanceTemplateForPart(part).collisionIsConcave,
+    );
+    let set = removalsBySheet.get(origin.sheetIdx);
+    if (!set) {
+      set = new Set<number>();
+      removalsBySheet.set(origin.sheetIdx, set);
+    }
+    set.add(origin.placementIdx);
+    acceptedResults.push({ placed, placement: result.placement, insertBeforeHost: result.insertBeforeHost });
+  }
+  if (acceptedResults.length === 0) return;
+
+  for (const [sheetIdx, indices] of removalsBySheet) {
+    const state = sheetsState[sheetIdx];
+    const newPlacements: Placement[] = [];
+    const newPlaced: NfpPlacedInstance[] = [];
+    for (let i = 0; i < state.placements.length; i++) {
+      if (indices.has(i)) continue;
+      newPlacements.push(state.placements[i]);
+      newPlaced.push(state.placed[i]);
+    }
+    state.placements = newPlacements;
+    state.placed = newPlaced;
+  }
+
+  spliceSubNestResultsBeforeHosts(sheet1, acceptedResults);
 }
 
 /** The TRUE top-Y extent actually occupied on the last (highest-index) sheet — the specific thing Sheet-2-overflow perturbations are trying to shrink, not a cross-sheet total (`nestBLF.ts`'s own multi-start tie-break sums across all sheets instead, a different question: "most compact overall," not "is the tail sheet nearly empty"). */
@@ -912,7 +1073,13 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
     if (isBetterPass(pass, best)) best = pass;
   }
 
-  const sheets: NestSheet[] = best.sheetsState.map((state) => ({
+  // Applied once, to the final winning pass only — see
+  // `backfillTopIntoHoles`'s own comment for why this is deliberately NOT
+  // run inside every ordering attempt the way `nestBLF.ts`'s equivalent is.
+  backfillTopIntoHoles(best.sheetsState, best.hostsUsedByRescue.get(best.sheetsState[0]), parts, usableSheet, epsilon, baseSimplifiedCache);
+  const nonEmptySheets = best.sheetsState.filter((state) => state.placements.length > 0);
+
+  const sheets: NestSheet[] = nonEmptySheets.map((state) => ({
     placements: state.placements.map((p) => ({ ...p, x: p.x + borderGap, y: p.y + borderGap })),
   }));
   const placedCount = best.placedCount;

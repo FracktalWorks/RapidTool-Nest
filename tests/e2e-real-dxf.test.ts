@@ -37,9 +37,8 @@ import {
   DEFAULT_BEND_CLEARANCE_MM,
   area,
 } from '../packages/nest-core/src/index.ts';
-// Not yet on the public barrel — `nestNFP` is still mid-implementation
-// (Phase 4e of the NFP implementation plan); it joins `index.ts` once app
-// wiring (Phase 4g) actually consumes it.
+// Not yet on the public barrel — app wiring (`NestStepContent.tsx`,
+// `nest.worker.ts`) imports it directly from this path too.
 import { nestNFP } from '../packages/nest-core/src/nfp/nestNFP.ts';
 import type { Part, SheetConfig, Placement, Polygon } from '../packages/nest-core/src/types.ts';
 import { geometryCache } from '../src/stores/geometryCache.ts';
@@ -1319,6 +1318,112 @@ async function runEndToEndTests() {
       const cavityCollides = polygonsCollide(placedStage, placedMotor, cavitySheet.spacing);
       assert(!cavityCollides, 'Zero real collision between the stage part\'s true outline and the motor-separation part nested in its cavity');
     }
+  }
+
+  console.log('\n--- SUITE 16: nestNFP Proactive Hole Backfill — Relocates Top-of-Sheet Parts, Reduces Used Height ---');
+  {
+    // Locks in a real user-reported bug: a closed frame's entire interior
+    // hole sat 100% empty while unrelated parts piled up at the FULL HEIGHT
+    // of the sheet. `rescueIntoHoles` structurally can't catch this case —
+    // every instance here places fine on its own (nothing ever becomes
+    // "unplaced"), so its own empty-pool early-return means it never runs at
+    // all. Only `backfillTopIntoHoles` (new) proactively relocates an
+    // already-placed instance into the still-empty hole.
+    //
+    // 200x200 host with a 100x100 interior hole, sheet usable width 210mm —
+    // just 10mm wider than the host, not enough for an 80mm filler to sit
+    // beside it (forcing every filler to stack ABOVE the host on the main
+    // pass, exactly reproducing "everything piles at the top, hole stays
+    // empty"). Two identical 80x80 fillers: without backfill both stack
+    // above the host (used height ~366mm); with it, one relocates into the
+    // host's hole and only the other remains stacked (used height ~283mm) —
+    // empirically verified via a scratch script against this exact
+    // geometry before writing these assertions, not hand-derived.
+    const frameHostOutline: Polygon = [
+      { x: 0, y: 0 }, { x: 200, y: 0 }, { x: 200, y: 200 }, { x: 0, y: 200 },
+    ];
+    const frameHostHole: Polygon = [
+      { x: 50, y: 50 }, { x: 150, y: 50 }, { x: 150, y: 150 }, { x: 50, y: 150 },
+    ];
+    const frameHostPart: Part = {
+      id: 'suite16-frame-host',
+      sourceFileName: 'FrameHost.dxf',
+      outline: frameHostOutline,
+      holes: [frameHostHole],
+      bbox: { width: 200, height: 200 },
+      quantity: 1,
+      rotationAllowed: [0],
+    };
+    const fillerOutline: Polygon = [
+      { x: 0, y: 0 }, { x: 80, y: 0 }, { x: 80, y: 80 }, { x: 0, y: 80 },
+    ];
+    const fillerAPart: Part = {
+      id: 'suite16-filler-a',
+      sourceFileName: 'FillerA.dxf',
+      outline: fillerOutline,
+      bbox: { width: 80, height: 80 },
+      quantity: 1,
+      rotationAllowed: [0],
+    };
+    const fillerBPart: Part = {
+      id: 'suite16-filler-b',
+      sourceFileName: 'FillerB.dxf',
+      outline: fillerOutline,
+      bbox: { width: 80, height: 80 },
+      quantity: 1,
+      rotationAllowed: [0],
+    };
+    const backfillTopSheet: SheetConfig = { width: 210, height: 460, spacing: 3, borderGap: 0, sheetCount: 1 };
+
+    const backfillTopResult = await nestNFP([frameHostPart, fillerAPart, fillerBPart], backfillTopSheet);
+    assert(backfillTopResult.placed === 3 && backfillTopResult.requested === 3, `All 3 instances placed (placed: ${backfillTopResult.placed}/${backfillTopResult.requested})`);
+    assert(backfillTopResult.sheets.length === 1, 'Everything fit on a single sheet');
+
+    const backfillTopPlacements = backfillTopResult.sheets[0].placements;
+    const relocatedFillers = backfillTopPlacements.filter((p) => p.nestedInHoleOfPartId === frameHostPart.id);
+    assert(relocatedFillers.length === 1, `Exactly one filler was proactively relocated into the frame's hole, despite nothing failing to place on its own (got ${relocatedFillers.length})`);
+
+    const relocatedIndex = backfillTopPlacements.findIndex((p) => p.nestedInHoleOfPartId === frameHostPart.id);
+    const hostIndex = backfillTopPlacements.findIndex((p) => p.partId === frameHostPart.id);
+    assert(relocatedIndex !== -1 && hostIndex !== -1 && relocatedIndex < hostIndex, 'Cut-order invariant holds: the relocated filler precedes its host in placement array order');
+
+    const usedHeight = Math.max(
+      ...backfillTopPlacements.map((p) => {
+        const h = p.partId === frameHostPart.id ? 200 : 80;
+        return p.y + h;
+      }),
+    );
+    // Both fillers stacked outside the host (the pre-fix behavior) would
+    // need ~366mm (200 host + 3 spacing + 80 + 3 + 80); backfilling one into
+    // the hole leaves only the other stacked, ~283mm (200 + 3 + 80) — a
+    // threshold comfortably between the two confirms the reduction actually
+    // happened, not just that something, anything, moved.
+    assert(usedHeight < 330, `Sheet's used height was genuinely reduced by the backfill, not just left at the pre-fix value (got ${usedHeight.toFixed(1)}mm, pre-fix would be ~366mm)`);
+
+    const relocatedPlacement = backfillTopPlacements[relocatedIndex];
+    const hostPlacement = backfillTopPlacements[hostIndex];
+    const placedFrameHole = translate(rotateAbout(frameHostHole, hostPlacement.rotationDeg, centroid(frameHostOutline)), hostPlacement.x, hostPlacement.y);
+    const relocatedPart = relocatedPlacement.partId === fillerAPart.id ? fillerAPart : fillerBPart;
+    const placedRelocatedOutline = reconstructPlacedOutline(relocatedPart, relocatedPlacement);
+    assert(polygonContainsPolygon(placedFrameHole, placedRelocatedOutline), 'The relocated filler is fully contained within the host\'s real (placed) hole polygon');
+    assert(polygonMinDistance(placedRelocatedOutline, placedFrameHole) >= backfillTopSheet.spacing - 1e-4, `The relocated filler maintains at least ${backfillTopSheet.spacing}mm clearance from the hole boundary`);
+
+    const backfillTopOutlines = backfillTopPlacements.map((pl) => ({
+      partId: pl.partId,
+      nested: pl.nestedInHoleOfPartId,
+      outline: reconstructPlacedOutline(pl.partId === frameHostPart.id ? frameHostPart : (pl.partId === fillerAPart.id ? fillerAPart : fillerBPart), pl),
+    }));
+    let backfillTopCollisionCount = 0;
+    for (let i = 0; i < backfillTopOutlines.length; i++) {
+      for (let j = i + 1; j < backfillTopOutlines.length; j++) {
+        const a = backfillTopOutlines[i];
+        const b = backfillTopOutlines[j];
+        const isHostChildPair = (a.nested === b.partId && b.partId === frameHostPart.id) || (b.nested === a.partId && a.partId === frameHostPart.id);
+        if (isHostChildPair) continue;
+        if (polygonsCollide(a.outline, b.outline, backfillTopSheet.spacing)) backfillTopCollisionCount++;
+      }
+    }
+    assert(backfillTopCollisionCount === 0, 'Zero real collisions on the sheet, excluding the expected host<->relocated-filler containment pair');
   }
 
   // ---------------------------------------------------------------------------
