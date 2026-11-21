@@ -274,6 +274,24 @@ const SCORE_GAMMA_AABB_INTRUSION = 2.0;
 const SCORE_DELTA_CONTACT_COUNT = 5.0;
 /** Extra slack (mm) added on top of the job's own `sheet.spacing` before two bboxes count as "touching" for `contactCount` — a plain `0` gap would miss the common case where a real placement sits at exactly the configured clearance, which is already "touching" in every practical sense for this domain. */
 const CONTACT_EPS_EXTRA_MM = 0.5;
+/**
+ * Found via a real multi-instance job (5x `Top_Plate`, 25 total instances):
+ * a part with its own bbox-filling hollow/concave region can have its AABB
+ * graze another placed neighbor's AABB by a tiny sliver — a corner chamfer,
+ * a thin notch edge — well under any genuine "tucked into a pocket" amount,
+ * yet `SCORE_GAMMA_AABB_INTRUSION` still rewarded it as if it were. Since
+ * nothing else in `scoreCandidate` checks "is this candidate actually
+ * resting on something" (only real-collision safety is checked later, by
+ * `verifyNoRealCollision`), that false reward could out-score a position
+ * genuinely sitting on the sheet floor or another part, landing the winner
+ * floating with a large, real empty Y-gap beneath it. Gating out anything
+ * below this fraction of the CANDIDATE's own area means only an intrusion
+ * large enough to plausibly be genuine pocket-tucking (not an incidental
+ * graze) can ever earn the bonus — `SCORE_ALPHA_PART_MAX_Y`/
+ * `usedHeightAfter` are then free to dominate for every ordinary,
+ * non-concave placement, which is what makes gravity win by default.
+ */
+const INTRUSION_MIN_AREA_FRACTION = 0.05;
 
 /**
  * Cheap O(k) score for one already-feasible, NOT yet real-geometry-verified
@@ -284,8 +302,16 @@ const CONTACT_EPS_EXTRA_MM = 0.5;
  * signal, not a safety check, so the small conservatism from using the
  * safety-grown outline instead of the true one doesn't matter here the way
  * it does in `verifyNoRealCollision`.
+ *
+ * Exported for `tests/nestNFPScoring.test.ts` only — a direct, isolated unit
+ * test of `INTRUSION_MIN_AREA_FRACTION`'s gating arithmetic, since the
+ * floating-part bug it fixes depends on exact candidate-pool/Y-band
+ * interactions that are impractical to force deterministically through the
+ * full `nestNFP()` entry point. Not on the public `@rapidtool/nest-core`
+ * barrel (`index.ts`) — internal scoring heuristic, not part of the
+ * package's real contract.
  */
-function scoreCandidate(candidateWorldBbox: Bbox, state: NfpSheetState, currentUsedHeight: number, normalizer: number, spacing: number): number {
+export function scoreCandidate(candidateWorldBbox: Bbox, state: NfpSheetState, currentUsedHeight: number, normalizer: number, spacing: number): number {
   const usedHeightAfter = Math.max(currentUsedHeight, candidateWorldBbox.maxY);
   let aabbIntrusionArea = 0;
   let contactCount = 0;
@@ -298,6 +324,11 @@ function scoreCandidate(candidateWorldBbox: Bbox, state: NfpSheetState, currentU
     const yGap = Math.max(candidateWorldBbox.minY - placed.bbox.maxY, placed.bbox.minY - candidateWorldBbox.maxY);
     if (xGap <= contactEps && yGap <= contactEps) contactCount++;
   }
+  // `normalizer` is always `sqrt(candidate's own areaValue)` (see this
+  // function's only call site) — reconstructing the area here keeps the
+  // gate self-contained without adding a parameter only this check needs.
+  const candidateAreaValue = normalizer * normalizer;
+  if (aabbIntrusionArea < INTRUSION_MIN_AREA_FRACTION * candidateAreaValue) aabbIntrusionArea = 0;
   const normalizedIntrusion = aabbIntrusionArea / normalizer;
   return usedHeightAfter
     + SCORE_ALPHA_PART_MAX_Y * candidateWorldBbox.maxY
