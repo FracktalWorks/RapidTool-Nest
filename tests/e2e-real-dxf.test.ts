@@ -1529,6 +1529,75 @@ async function runEndToEndTests() {
     assert(inlineCollisionCount === 0, 'Zero real collisions on the sheet, excluding expected host<->hole-content containment pairs');
   }
 
+  console.log('\n--- SUITE 18: nestNFP LAHC Sequence Optimizer — Strictly Non-Regressing, Genuinely Iterates ---');
+  {
+    // Replaces the old fixed 2-ordering + overflow-perturbation design with a
+    // Late Acceptance Hill Climbing search over the part PERMUTATION itself.
+    // Two things to lock in: (1) the architectural non-regression guarantee
+    // — `optimizeSequence`'s own `best` only ever updates on a STRICTLY
+    // better cost than whatever it started from (the anchor pass alone), so
+    // the full multi-start result can never be worse than a single
+    // `timeBudgetMs: 1` run (anchor pass only) — true by construction, not
+    // something that can flake on a slow CI machine; (2) that the loop
+    // genuinely iterates (not just running the anchor pass and calling it
+    // done), confirmed via `onPassComplete` telemetry rather than assumed.
+    //
+    // 5 distinctly-sized rectangles (12 instances total) on a 420x420 sheet
+    // with room for up to 3 sheets — empirically verified via a throwaway
+    // scratch script (deleted after) that the anchor pass (pure-blf, single
+    // pass) overflows to 2 sheets here, while a 3s LAHC run consolidates
+    // everything onto 1 — a real, meaningful improvement, not just a
+    // process-of-elimination non-regression check.
+    const lahcRectPart = (id: string, w: number, h: number, quantity: number): Part => ({
+      id,
+      sourceFileName: `${id}.dxf`,
+      outline: [{ x: 0, y: 0 }, { x: w, y: 0 }, { x: w, y: h }, { x: 0, y: h }],
+      bbox: { width: w, height: h },
+      quantity,
+      rotationAllowed: [0, 90, 180, 270],
+    });
+    const lahcParts: Part[] = [
+      lahcRectPart('suite18-a', 180, 120, 2),
+      lahcRectPart('suite18-b', 140, 90, 2),
+      lahcRectPart('suite18-c', 100, 70, 3),
+      lahcRectPart('suite18-d', 60, 220, 2),
+      lahcRectPart('suite18-e', 90, 90, 3),
+    ];
+    const lahcSheet: SheetConfig = { width: 420, height: 420, spacing: 3, borderGap: 0, sheetCount: 3 };
+
+    const lahcAnchorOnly = await nestNFP(lahcParts, lahcSheet, { timeBudgetMs: 1 });
+    const lahcTelemetry: Array<{ label: string }> = [];
+    const lahcFull = await nestNFP(lahcParts, lahcSheet, {
+      timeBudgetMs: 3000,
+      onPassComplete: (t) => lahcTelemetry.push(t),
+    });
+
+    const lahcIterCount = lahcTelemetry.filter((t) => t.label.startsWith('lahc-iter-')).length;
+    assert(lahcIterCount > 0, `The LAHC loop genuinely ran multiple iterations within its time budget (got ${lahcIterCount})`);
+
+    assert(lahcFull.placed >= lahcAnchorOnly.placed, `Non-regression: the full run placed at least as many instances as the anchor pass alone (anchor: ${lahcAnchorOnly.placed}, full: ${lahcFull.placed})`);
+    const regressedOnSheets = lahcFull.placed === lahcAnchorOnly.placed && lahcFull.sheets.length > lahcAnchorOnly.sheets.length;
+    assert(!regressedOnSheets, `Non-regression: given equal placed counts, the full run never uses MORE sheets than the anchor pass alone (anchor: ${lahcAnchorOnly.sheets.length}, full: ${lahcFull.sheets.length})`);
+
+    // The real, meaningful improvement this specific job was constructed to
+    // demonstrate — not required for correctness (the two non-regression
+    // assertions above hold regardless), but confirms the optimizer is
+    // doing real work, not just technically not-regressing.
+    assert(lahcFull.sheets.length < lahcAnchorOnly.sheets.length, `The LAHC search found a genuinely better arrangement than the anchor pass alone (anchor: ${lahcAnchorOnly.sheets.length} sheets, full: ${lahcFull.sheets.length} sheets)`);
+
+    const lahcPartsById = new Map(lahcParts.map((p) => [p.id, p]));
+    let lahcCollisionCount = 0;
+    for (const sheetResult of lahcFull.sheets) {
+      const outlines = sheetResult.placements.map((pl) => reconstructPlacedOutline(lahcPartsById.get(pl.partId)!, pl));
+      for (let i = 0; i < outlines.length; i++) {
+        for (let j = i + 1; j < outlines.length; j++) {
+          if (polygonsCollide(outlines[i], outlines[j], lahcSheet.spacing)) lahcCollisionCount++;
+        }
+      }
+    }
+    assert(lahcCollisionCount === 0, 'Zero real collisions across every sheet in the LAHC-optimized result');
+  }
+
   // ---------------------------------------------------------------------------
   // SUMMARY
   // ---------------------------------------------------------------------------

@@ -83,7 +83,6 @@ import {
   instancesFromPlacements,
   expandInstancesRaw,
   ORDERING_STRATEGIES,
-  CONCAVITY_DESCENDING_ORDERING,
   type Instance,
 } from '../algorithms/placementUtils';
 import { subNestIntoHoles, packInstancesIntoHost, type HostCandidate } from '../algorithms/holeSubNest';
@@ -1015,51 +1014,46 @@ function backfillTopIntoHoles(
   spliceSubNestResultsBeforeHosts(sheet1, acceptedResults);
 }
 
-/** The TRUE top-Y extent actually occupied on the last (highest-index) sheet — the specific thing Sheet-2-overflow perturbations are trying to shrink, not a cross-sheet total (`nestBLF.ts`'s own multi-start tie-break sums across all sheets instead, a different question: "most compact overall," not "is the tail sheet nearly empty"). */
-function lastSheetUsedHeight(sheetsState: NfpSheetState[]): number {
-  if (sheetsState.length === 0) return 0;
-  const last = sheetsState[sheetsState.length - 1];
+/**
+ * Max Y actually occupied, across EVERY sheet, measured against each
+ * instance's TRUE (unsimplified) outline — the single compactness number a
+ * competitor's own reported metric (e.g. "used length") tracks, unlike the
+ * old tail-sheet-only `lastSheetUsedHeight` this replaces. Deliberately
+ * `trueOutline`, not the cheaper `bbox` (the SIMPLIFIED-outline bbox each
+ * `NfpPlacedInstance` already carries) — found directly, not assumed: using
+ * the simplified bbox here let two candidate arrangements that differ only
+ * by a safety-epsilon-sized margin (e.g. the same part at two different
+ * rotations) compare as a tie, or even the WRONG one winning, exactly the
+ * kind of tiny real difference this cost function exists to resolve
+ * correctly (see the acceptance tests this fixed).
+ */
+function totalUsedHeight(sheetsState: NfpSheetState[]): number {
   let maxY = 0;
-  for (const p of last.placed) {
-    const { height } = boundingBox(p.trueOutline);
-    maxY = Math.max(maxY, boundingBoxMin(p.trueOutline).y + height);
+  for (const state of sheetsState) {
+    for (const p of state.placed) {
+      const { height } = boundingBox(p.trueOutline);
+      maxY = Math.max(maxY, boundingBoxMin(p.trueOutline).y + height);
+    }
   }
   return maxY;
 }
 
-/**
- * (most placed, fewest sheets, fewest INSTANCES on the tail sheet, smallest
- * used height on the tail sheet as a final tiebreak). The 3rd criterion is
- * instance count, not footprint — found directly, not assumed: using tail-
- * sheet used-height as the 3rd criterion let a perturbation that moved a
- * 4th instance onto the tail sheet "win" over one that kept it at 3, simply
- * because cramming 4 small instances into a tighter footprint than 3 larger
- * ones measured as a SMALLER used height — exactly backwards from the goal
- * (fewer parts left behind, not a tidier-looking leftover sheet). Used-
- * height is kept as a 4th-level tiebreak only, for when instance count
- * itself ties.
- */
-function isBetterPass(candidate: NfpPassResult, best: NfpPassResult | null): boolean {
-  if (!best) return true;
-  if (candidate.placedCount !== best.placedCount) return candidate.placedCount > best.placedCount;
-  if (candidate.sheetsState.length !== best.sheetsState.length) return candidate.sheetsState.length < best.sheetsState.length;
-  const candidateTailCount = candidate.sheetsState.at(-1)?.placements.length ?? 0;
-  const bestTailCount = best.sheetsState.at(-1)?.placements.length ?? 0;
-  if (candidateTailCount !== bestTailCount) return candidateTailCount < bestTailCount;
-  return lastSheetUsedHeight(candidate.sheetsState) < lastSheetUsedHeight(best.sheetsState);
+/** `(unplacedCount, sheetsUsed, usedHeight)` — all three lower-is-better, compared lexicographically. `unplacedCount` (not raw `placedCount`) so it reads the same direction as the other two ("less of this is better"), per the LAHC optimizer's own framing below. */
+interface PassCost {
+  unplaced: number;
+  sheets: number;
+  usedHeight: number;
 }
 
-/** Consumes one matching-`partId` instance per overflow placement from `ordering` (by object identity, not just partId) — correct even when a repeated-quantity part has some instances on the tail sheet and others elsewhere, since each is claimed at most once. */
-function pickOverflowInstances(ordering: Instance[], overflowPlacements: Placement[]): Instance[] {
-  const remaining = [...ordering];
-  const picked: Instance[] = [];
-  for (const placement of overflowPlacements) {
-    const idx = remaining.findIndex((inst) => inst.partId === placement.partId);
-    if (idx === -1) continue; // bookkeeping mismatch should be unreachable; never crash a perturbation attempt over it
-    picked.push(remaining[idx]);
-    remaining.splice(idx, 1);
-  }
-  return picked;
+function passCost(result: NfpPassResult, requested: number): PassCost {
+  return { unplaced: requested - result.placedCount, sheets: result.sheetsState.length, usedHeight: totalUsedHeight(result.sheetsState) };
+}
+
+/** Negative when `a` is better than `b`, positive when worse, `0` on an exact tie. */
+function compareCost(a: PassCost, b: PassCost): number {
+  if (a.unplaced !== b.unplaced) return a.unplaced - b.unplaced;
+  if (a.sheets !== b.sheets) return a.sheets - b.sheets;
+  return a.usedHeight - b.usedHeight;
 }
 
 function promoteToFront(ordering: Instance[], toPromote: Instance[]): Instance[] {
@@ -1068,42 +1062,146 @@ function promoteToFront(ordering: Instance[], toPromote: Instance[]): Instance[]
   return [...toPromote, ...rest];
 }
 
-function insertAfterAnchors(ordering: Instance[], toInsert: Instance[], anchorCount: number): Instance[] {
-  const insertSet = new Set(toInsert);
-  const anchors = ordering.slice(0, anchorCount).filter((inst) => !insertSet.has(inst));
-  const restAfter = ordering.slice(anchorCount).filter((inst) => !insertSet.has(inst));
-  return [...anchors, ...toInsert, ...restAfter];
+/**
+ * Deterministic PRNG (mulberry32) — seeded so every optimizer run, benchmark,
+ * and test is byte-for-byte reproducible; this file otherwise has no random
+ * behavior anywhere, and the sequence optimizer below is the first thing
+ * that needs one.
+ */
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return function next() {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Swap two distinct positions — the cheapest, most general mutation; 50% weight, see `optimizeSequence`'s own comment for the full mix. */
+function swapMutation(sequence: Instance[], rand: () => number): Instance[] {
+  const next = sequence.slice();
+  const i = Math.floor(rand() * next.length);
+  let j = Math.floor(rand() * next.length);
+  if (j === i) j = (j + 1) % next.length;
+  [next[i], next[j]] = [next[j], next[i]];
+  return next;
 }
 
 /**
- * Builds up to 3 perturbed orderings targeting whatever landed on `best`'s
- * tail sheet — always built from the area-descending base ordering (its
- * first few elements are the natural "anchor parts" variant (b) inserts
- * after), regardless of which ordering actually produced `best`, so the
- * three variants stay directly comparable to each other. A single
- * promoted-to-front tiny part can fragment the floor (nothing left to
- * anchor a shelf against), hence three different positions rather than only
- * ever dumping overflow at index 0.
+ * Moves whichever instance sits at the globally highest placed Y (`bbox.maxY`
+ * across every sheet) to a random position near the front of the sequence —
+ * targets the specific thing that sets `totalUsedHeight`, on the theory that
+ * trying it EARLIER (before the floor below it fills up with other parts)
+ * gives it a real shot at interlocking into a concave neighbor instead of
+ * being forced to stack on top of whatever's already there. 30% weight.
  */
-function buildOverflowPerturbations(areaDescendingBase: Instance[], best: NfpPassResult): Array<{ label: string; ordering: Instance[] }> {
-  if (best.sheetsState.length < 2) return [];
-  const overflowPlacements = best.sheetsState[best.sheetsState.length - 1].placements;
-  if (overflowPlacements.length === 0) return [];
-
-  const overflowInstances = pickOverflowInstances(areaDescendingBase, overflowPlacements);
-  if (overflowInstances.length === 0) return [];
-  const largest = overflowInstances.reduce((a, b) => (b.areaValue > a.areaValue ? b : a));
-  const sortedOverflowDesc = [...overflowInstances].sort((a, b) => b.areaValue - a.areaValue);
-
-  return [
-    { label: 'promote-largest-overflow', ordering: promoteToFront(areaDescendingBase, [largest]) },
-    { label: 'insert-overflow-after-anchors', ordering: insertAfterAnchors(areaDescendingBase, sortedOverflowDesc, 4) },
-    { label: 'promote-all-overflow', ordering: promoteToFront(areaDescendingBase, sortedOverflowDesc) },
-  ];
+function promoteTopOffenderMutation(sequence: Instance[], current: NfpPassResult, rand: () => number): Instance[] {
+  let worstPartId: string | null = null;
+  let worstY = -Infinity;
+  for (const state of current.sheetsState) {
+    for (let i = 0; i < state.placed.length; i++) {
+      if (state.placed[i].bbox.maxY > worstY) {
+        worstY = state.placed[i].bbox.maxY;
+        worstPartId = state.placements[i].partId;
+      }
+    }
+  }
+  if (worstPartId === null) return sequence.slice();
+  const offender = sequence.find((inst) => inst.partId === worstPartId);
+  if (!offender) return sequence.slice();
+  const promoted = promoteToFront(sequence, [offender]);
+  // Not always index 0 — a single promoted-to-front tiny part can fragment
+  // the floor (nothing left to anchor a shelf against), same reasoning the
+  // old overflow-perturbation design used for its own 3 fixed positions.
+  const insertAt = Math.floor(rand() * Math.min(4, promoted.length));
+  if (insertAt === 0) return promoted;
+  const withoutOffender = promoted.slice(1);
+  return [...withoutOffender.slice(0, insertAt), offender, ...withoutOffender.slice(insertAt)];
 }
 
-/** Default wall-clock budget for `nestNFP`'s whole multi-start search (2 orderings x 2 scorers = 4 base passes + up to 3 overflow perturbations). Pass #1 (area-descending, pure-blf) still takes ~3s cold on a real 31-part job even after Phase 1's speedup, and later passes have some cold `NfpCache` misses of their own (`bestY` pruning means no single pass explores every pair) — 8s leaves real room for the remaining 3 base passes plus perturbations once pass #1's cache-warming is accounted for, not just the raw per-pass cost. Trimmed from 4 orderings (all pocket-score) down to 2 orderings x 2 scorers specifically so the overflow perturbations — the mechanism actually aimed at sheet consolidation — have a real chance to run inside this budget, rather than being starved out by a 4th base-ordering pass that measured no better than the first 3 anyway. Configurable via `NestNFPOptions.timeBudgetMs` so tests can pass a tight budget instead of waiting out the default. */
-const DEFAULT_TIME_BUDGET_MS = 8000;
+/** Reverses a short (2-4 instance) contiguous run — the only mutation that changes RELATIVE order among several instances at once rather than moving just one. 20% weight. */
+function reverseSubsequenceMutation(sequence: Instance[], rand: () => number): Instance[] {
+  const next = sequence.slice();
+  if (next.length < 2) return next;
+  const len = Math.min(next.length, 2 + Math.floor(rand() * 3)); // 2..4
+  const start = Math.floor(rand() * (next.length - len + 1));
+  const slice = next.slice(start, start + len).reverse();
+  next.splice(start, len, ...slice);
+  return next;
+}
+
+function mutateSequence(sequence: Instance[], current: NfpPassResult, rand: () => number): Instance[] {
+  const r = rand();
+  if (r < 0.5) return swapMutation(sequence, rand);
+  if (r < 0.8) return promoteTopOffenderMutation(sequence, current, rand);
+  return reverseSubsequenceMutation(sequence, rand);
+}
+
+/** Circular-history length for Late Acceptance Hill Climbing — a candidate is accepted if it's no worse than the current state OR no worse than the state from exactly this many iterations ago, letting the search tolerate occasional slightly-worse moves (how LAHC escapes local optima) without needing simulated annealing's own temperature schedule. 5 is LAHC's own commonly-cited starting value, not derived from this job's own numbers — a starting point, not a tuned optimum, same spirit as this file's other constants. */
+const LAHC_HISTORY_LENGTH = 5;
+
+/** Default wall-clock budget for `nestNFP`'s whole search: Pass #1 (area-descending, pure-blf, ~3s cold on a real 31-part job even after Phase 1's speedup) as the unconditional non-regression anchor, then a Late Acceptance Hill Climbing sequence-mutation loop for whatever's left — see `optimizeSequence`. Bumped from the old 2-ordering design's 8s to 15s specifically to give the LAHC loop real room to iterate against the warm `NfpCache` (70-90% hit rates once warm, confirmed directly) rather than being cut off after only a handful of mutations. Configurable via `NestNFPOptions.timeBudgetMs` so tests can pass a tight budget instead of waiting out the default. */
+const DEFAULT_TIME_BUDGET_MS = 15000;
+
+/**
+ * Time-budgeted Late Acceptance Hill Climbing over the part PERMUTATION
+ * (not the placement search itself, which `runOneNfpPass` still owns
+ * unchanged) — replaces the old fixed 2-ordering + overflow-perturbation +
+ * bonus-concavity-pass design, found (via a real competitor comparison) to
+ * plateau well short of what a real sequence search can reach. Each
+ * iteration mutates `current`'s own sequence (50% swap, 30% promote the
+ * current pass's own worst-Y offender, 20% reverse a short run — see each
+ * mutation's own comment), re-runs the full placement search against it
+ * (reusing the SAME shared `NfpCache` passed in — a warm pass measures
+ * ~750ms on the real 31-part job, not the ~3s pass #1 pays cold), and
+ * accepts it as the new `current` under the standard LAHC rule: no worse
+ * than `current` OR no worse than `history[iter % L]` (the cost exactly L
+ * iterations ago). The global `best` is tracked completely separately from
+ * `current` — LAHC's whole point is that `current` can wander to something
+ * slightly worse to escape a local optimum, so the actual best-ever result
+ * must never be allowed to regress just because the search moved on.
+ * Deterministic (`mulberry32(42)`) so a benchmark or test run is exactly
+ * reproducible, not a different result every invocation.
+ */
+function optimizeSequence(
+  initialSequence: Instance[],
+  initialPass: NfpPassResult,
+  requested: number,
+  deadline: number,
+  runPass: (label: string, instances: Instance[]) => NfpPassResult,
+): NfpPassResult {
+  const rand = mulberry32(42);
+  let best = initialPass;
+  let bestCost = passCost(best, requested);
+  let current = initialPass;
+  let currentCost = bestCost;
+  let currentSequence = initialSequence;
+  const history: PassCost[] = new Array(LAHC_HISTORY_LENGTH).fill(bestCost);
+  let iter = 0;
+
+  while (Date.now() < deadline) {
+    const candidateSequence = mutateSequence(currentSequence, current, rand);
+    const candidatePass = runPass(`lahc-iter-${iter}`, candidateSequence);
+    const candidateCost = passCost(candidatePass, requested);
+
+    if (compareCost(candidateCost, bestCost) < 0) {
+      best = candidatePass;
+      bestCost = candidateCost;
+    }
+
+    const historySlot = iter % LAHC_HISTORY_LENGTH;
+    if (compareCost(candidateCost, history[historySlot]) <= 0 || compareCost(candidateCost, currentCost) <= 0) {
+      current = candidatePass;
+      currentCost = candidateCost;
+      currentSequence = candidateSequence;
+    }
+    history[historySlot] = currentCost;
+    iter++;
+  }
+
+  return best;
+}
 
 export interface NestNFPPassTelemetry {
   label: string;
@@ -1152,12 +1250,10 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
   // earlier pass is reused by every later one instead of recomputed.
   const nfpCache = new NfpCache();
 
-  // Trimmed from 4 orderings (area/perimeter/max-dim/concavity-descending,
-  // all pocket-score only) down to the 2 highest-value ones — see
-  // `DEFAULT_TIME_BUDGET_MS`'s own comment for why. `ORDERING_STRATEGIES[0]`
-  // is area-descending, shared with `nestBLF`.
+  // `ORDERING_STRATEGIES[0]` is area-descending, shared with `nestBLF` — the
+  // LAHC loop below mutates away from this starting sequence, it doesn't
+  // need alternate starting orderings the old design tried separately.
   const areaDescOrdering = expandInstancesRaw(parts).sort(ORDERING_STRATEGIES[0]);
-  const concavityDescOrdering = expandInstancesRaw(parts).sort(CONCAVITY_DESCENDING_ORDERING);
 
   function runPass(label: string, instances: Instance[], usePocketScoring: boolean): NfpPassResult {
     const t0 = performance.now();
@@ -1178,54 +1274,18 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
 
   // Pass #1 is always area-descending in PURE-BLF mode — the exact
   // pre-Phase-3 (Phase 2) algorithm, unconditionally, regardless of the time
-  // budget. This is the dual-scorer non-regression guarantee's anchor: every
-  // later pass (whichever ordering, scorer, or perturbation) only replaces
-  // `best` if `isBetterPass` finds it genuinely better, so the final result
-  // can never be worse than what Phase 2 alone would have produced here.
-  let best = runPass('area-desc/pure-blf', areaDescOrdering, false);
+  // budget. This is the non-regression guarantee's anchor: `optimizeSequence`
+  // below tracks its own `best` starting from this result, so the final
+  // output can never be worse than what this single pass alone would have
+  // produced.
+  const anchorPass = runPass('area-desc/pure-blf', areaDescOrdering, false);
 
-  // Pass #2 (pocket-score on the SAME ordering) runs next, still
-  // essentially unconditionally — on real jobs this has shown a high
-  // `NfpCache` hit rate against pass #1 (same instance sequence, same
-  // (partId, rotation) universe), so it's typically the cheapest pass after
-  // the first.
+  // Everything after the anchor pass is pocket-scored — LAHC mutates the
+  // SEQUENCE, Phase 3's scoring still decides placement quality within each
+  // sequence it tries.
+  let best = anchorPass;
   if (Date.now() < deadline) {
-    const pass = runPass('area-desc/pocket-score', areaDescOrdering, true);
-    if (isBetterPass(pass, best)) best = pass;
-  }
-
-  // Overflow perturbations run BEFORE the second ordering, not after —
-  // deliberately reprioritized from the original design. Trimming 4
-  // orderings down to 2 still left all 4 base passes (2 orderings x 2
-  // scorers) costing roughly as much combined as the original 4, since pass
-  // count — not which specific orderings — is what dominates total time on
-  // a real job this size; concavity-descending's own pass pair was
-  // consistently starving the perturbations (the mechanism actually aimed
-  // at sheet consolidation) out of the default budget. Perturbations are
-  // also typically far cheaper than a fresh ordering (high cache reuse,
-  // confirmed directly: 70-90% hit rates once the cache is warm from pass
-  // #1), so trying them first gives the budget's remaining time to the
-  // higher-value lever before spending it on exploratory re-ordering.
-  if (best.sheetsState.length > 1 && Date.now() < deadline) {
-    const perturbations = buildOverflowPerturbations(areaDescOrdering, best);
-    for (const { label, ordering } of perturbations) {
-      if (Date.now() >= deadline) break;
-      const pass = runPass(label, ordering, true);
-      if (isBetterPass(pass, best)) best = pass;
-    }
-  }
-
-  // Concavity-descending (both scorers) is bonus exploration only, tried
-  // with whatever budget remains after the higher-priority work above —
-  // never guaranteed to run, unlike the area-descending pair.
-  const bonusPasses: Array<{ label: string; usePocketScoring: boolean }> = [
-    { label: 'concavity-desc/pure-blf', usePocketScoring: false },
-    { label: 'concavity-desc/pocket-score', usePocketScoring: true },
-  ];
-  for (const { label, usePocketScoring } of bonusPasses) {
-    if (Date.now() >= deadline) break;
-    const pass = runPass(label, concavityDescOrdering, usePocketScoring);
-    if (isBetterPass(pass, best)) best = pass;
+    best = optimizeSequence(areaDescOrdering, anchorPass, requested, deadline, (label, instances) => runPass(label, instances, true));
   }
 
   // Applied once, to the final winning pass only — see

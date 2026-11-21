@@ -182,24 +182,6 @@ export const ORDERING_STRATEGIES: Array<(a: Instance, b: Instance) => number> = 
   },
 ];
 
-/**
- * A 4th ordering heuristic — most-concave-first (`hullArea - area`,
- * descending) — kept OUT of `ORDERING_STRATEGIES` deliberately: that array
- * is shared with `nestBLF.ts`'s own multi-start loop (via
- * `buildInstanceOrderings` below), and adding a 4th entry there would
- * silently make every `nestBLF` call do 4 passes instead of 3. `nestNFP.ts`
- * (whose own multi-start is cheap enough per-pass, thanks to its shared
- * `NfpCache`, to afford a 4th ordering) imports this directly instead.
- * Recomputed per comparison rather than cached on `Instance` — matches the
- * existing style of the other three comparators above, and is cheap at the
- * instance counts multi-start is actually used at.
- */
-export const CONCAVITY_DESCENDING_ORDERING = (a: Instance, b: Instance): number => {
-  const aConcavity = Math.abs(area(convexHull(a.outline))) - a.areaValue;
-  const bConcavity = Math.abs(area(convexHull(b.outline))) - b.areaValue;
-  return bConcavity - aConcavity;
-};
-
 export function buildInstanceOrderings(parts: Part[]): Instance[][] {
   const raw = expandInstancesRaw(parts);
   return ORDERING_STRATEGIES.map((cmp) => [...raw].sort(cmp));
