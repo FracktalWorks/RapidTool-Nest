@@ -43,12 +43,12 @@ describe('scoreCandidate — INTRUSION_MIN_AREA_FRACTION gate', () => {
     };
   }
 
-  const noNeighborScore = scoreCandidate(candidateBbox, { placements: [], placed: [] }, currentUsedHeight, normalizer, spacing);
+  const noNeighborScore = scoreCandidate(candidateBbox, { placements: [], placed: [] }, currentUsedHeight, normalizer, spacing, false);
 
   it('a bbox graze under the 5% floor (4% here) contributes zero bonus — identical score to no intrusion at all', () => {
     // x-overlap 4mm x full 100mm y-overlap = 400mm2 = 4% of the candidate's 10000mm2 own area.
     const grazeState = stateWithNeighborBbox({ minX: 96, minY: 500, maxX: 196, maxY: 600 });
-    const grazeScore = scoreCandidate(candidateBbox, grazeState, currentUsedHeight, normalizer, spacing);
+    const grazeScore = scoreCandidate(candidateBbox, grazeState, currentUsedHeight, normalizer, spacing, false);
     // Both configurations also register as "touching" for contactCount (same
     // flat bonus either way), so an exact match here isolates the intrusion
     // term specifically — contactCount isn't part of what changed.
@@ -58,9 +58,9 @@ describe('scoreCandidate — INTRUSION_MIN_AREA_FRACTION gate', () => {
   it('a genuine deep intrusion at/above the 5% floor (6% here) still earns the bonus — the gate does not neuter real pocket-tucking', () => {
     // x-overlap 6mm x full 100mm y-overlap = 600mm2 = 6% of the candidate's own area.
     const deepState = stateWithNeighborBbox({ minX: 94, minY: 500, maxX: 194, maxY: 600 });
-    const deepScore = scoreCandidate(candidateBbox, deepState, currentUsedHeight, normalizer, spacing);
+    const deepScore = scoreCandidate(candidateBbox, deepState, currentUsedHeight, normalizer, spacing, false);
     const grazeState = stateWithNeighborBbox({ minX: 96, minY: 500, maxX: 196, maxY: 600 });
-    const grazeScore = scoreCandidate(candidateBbox, grazeState, currentUsedHeight, normalizer, spacing);
+    const grazeScore = scoreCandidate(candidateBbox, grazeState, currentUsedHeight, normalizer, spacing, false);
     // Lower is better — the deeper (6%) intrusion must score strictly lower
     // (more preferred) than the gated-to-zero graze (4%), proving the gate
     // only suppresses incidental grazes, not genuine intrusion depth.

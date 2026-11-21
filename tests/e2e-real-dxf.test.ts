@@ -40,7 +40,7 @@ import {
 // Not yet on the public barrel — app wiring (`NestStepContent.tsx`,
 // `nest.worker.ts`) imports it directly from this path too.
 import { nestNFP } from '../packages/nest-core/src/nfp/nestNFP.ts';
-import type { Part, SheetConfig, Placement, Polygon } from '../packages/nest-core/src/types.ts';
+import type { Part, SheetConfig, Placement, Polygon, NestResult } from '../packages/nest-core/src/types.ts';
 import { geometryCache } from '../src/stores/geometryCache.ts';
 import { holesCache } from '../src/stores/holesCache.ts';
 import { bendLinesCache } from '../src/stores/bendLinesCache.ts';
@@ -1632,7 +1632,12 @@ async function runEndToEndTests() {
       quantity: 1,
       rotationAllowed: [0, 90],
     };
-    const stripSheet: SheetConfig = { width: 850, height: 800, spacing: 3, borderGap: 0, sheetCount: 1 };
+    // height > width (portrait) — this suite specifically tests the
+    // Y-primary (height-minimizing) invariant; a landscape sheet would
+    // correctly (by the native axis-aware design added later) prefer the
+    // opposite rotation here, since it minimizes used WIDTH instead. See
+    // SUITE 22 for the equivalent landscape-mode (X-primary) invariant.
+    const stripSheet: SheetConfig = { width: 850, height: 900, spacing: 3, borderGap: 0, sheetCount: 1 };
 
     const stripResult = await nestNFP([stripObstructionPart, stripPart], stripSheet);
     assert(stripResult.placed === 2 && stripResult.requested === 2, `Both the obstruction and the strip placed (placed: ${stripResult.placed}/${stripResult.requested})`);
@@ -1698,7 +1703,12 @@ async function runEndToEndTests() {
       quantity: 1,
       rotationAllowed: [0],
     };
-    const seedSheet: SheetConfig = { width: 700, height: 400, spacing: 3, borderGap: 0, sheetCount: 1 };
+    // height > width (portrait) — keeps the axis-aware default (Y-primary)
+    // so this suite tests concave-host seeding on its own, not entangled
+    // with the landscape (X-primary) behavior added later; width unchanged
+    // from the original design so every "does X fit beside Y" relationship
+    // below is unaffected, only the sheet's own total height grows.
+    const seedSheet: SheetConfig = { width: 700, height: 750, spacing: 3, borderGap: 0, sheetCount: 1 };
     const seedParts = [seedHostPart, seedBigPart, seedSmallPart];
 
     const seedResult = await nestNFP(seedParts, seedSheet);
@@ -1776,7 +1786,8 @@ async function runEndToEndTests() {
       quantity: 1,
       rotationAllowed: [0],
     };
-    const compactSheet: SheetConfig = { width: 700, height: 400, spacing: 3, borderGap: 0, sheetCount: 1 };
+    // height > width (portrait) — same reasoning as SUITE 20's own sheet.
+    const compactSheet: SheetConfig = { width: 700, height: 750, spacing: 3, borderGap: 0, sheetCount: 1 };
     const compactParts = [compactHostPart, compactBigPart, compactSmallPart];
 
     const compactResult = await nestNFP(compactParts, compactSheet, { timeBudgetMs: 1 });
@@ -1802,6 +1813,103 @@ async function runEndToEndTests() {
       }
     }
     assert(compactCollisionCount === 0, 'Zero real collisions between the host, the big part, and the relocated small filler');
+  }
+
+  console.log('\n--- SUITE 22: nestNFP Native Axis-Aware Packing — Landscape Sheet Packs Along Its Own Long Axis ---');
+  {
+    // Direct competitor comparison: a landscape sheet (width > height, e.g.
+    // a 2500x1250mm strip-feed job) should pack along its own long axis
+    // (minimize used WIDTH) instead of the short one, leaving a clean
+    // remnant strip at the far end — exactly how a real cut-sheet/coil job
+    // wants it, and exactly what the OLD Y-primary-always design couldn't
+    // do (it would pack to minimize HEIGHT regardless of the sheet's own
+    // aspect ratio). Implemented natively, in-coordinate-frame
+    // (`axisIsWidth` threaded through `findBestFit`/scoring/the cost
+    // functions) — no coordinate transform, no touching any part's own
+    // `rotationDeg`, so it's 100% safe for rotation-restricted parts and
+    // needs no `NestResult` contract change.
+    //
+    // Real 5-part fixture set (Top_Plate + 4 Z_Frame brackets), run against
+    // the SAME two sheets with width/height swapped — empirically verified
+    // via a throwaway scratch script (deleted after) before writing these
+    // assertions: portrait (1250x1390) uses ~99% of its own width with a
+    // lot of spare height (this job doesn't need the sheet's full height);
+    // landscape (1390x1250) uses ~96% of its own height while leaving a
+    // large, clean remnant in width — the width/height roles genuinely
+    // swap, not just a coincidence of this one sheet size.
+    const axisFiles = [
+      'Top_Plate_Sheet_Metal_Section_T_1.2mm.dxf',
+      'Z_Frame 1_T_1.2mm.dxf',
+      'Z_Frame_2_T_1.2mm.dxf',
+      'Z_Frame_3_T_1.2mm.dxf',
+      'Z_Frame_4_T_1.2mm.dxf',
+    ];
+    function loadAxisParts(): Part[] {
+      return axisFiles.map((f, i) => {
+        const content = fs.readFileSync(path.join(FIXTURES_DIR, f), 'utf-8');
+        const part = { ...parseDXF(content).parts[0], id: `suite22-${i}`, quantity: 1 };
+        populatePartCaches(part);
+        return part;
+      });
+    }
+    function usedExtents(result: NestResult, partsById: Map<string, Part>): { usedWidth: number; usedHeight: number } {
+      let usedWidth = 0;
+      let usedHeight = 0;
+      for (const sheetResult of result.sheets) {
+        for (const pl of sheetResult.placements) {
+          const outline = reconstructPlacedOutline(partsById.get(pl.partId)!, pl);
+          const bb = boundingBox(outline);
+          const min = boundingBoxMin(outline);
+          usedWidth = Math.max(usedWidth, min.x + bb.width);
+          usedHeight = Math.max(usedHeight, min.y + bb.height);
+        }
+      }
+      return { usedWidth, usedHeight };
+    }
+
+    const portraitSheet: SheetConfig = { width: 1250, height: 1390, spacing: 3, borderGap: 5, sheetCount: 1 };
+    const portraitParts = loadAxisParts();
+    const portraitPartsById = new Map(portraitParts.map((p) => [p.id, p]));
+    const portraitResult = await nestNFP(portraitParts, portraitSheet);
+    assert(portraitResult.placed === 5 && portraitResult.requested === 5, `Portrait sheet: all 5 parts placed (placed: ${portraitResult.placed}/${portraitResult.requested})`);
+    const portraitExtents = usedExtents(portraitResult, portraitPartsById);
+
+    const landscapeSheet: SheetConfig = { width: 1390, height: 1250, spacing: 3, borderGap: 5, sheetCount: 1 };
+    const landscapeParts = loadAxisParts();
+    const landscapePartsById = new Map(landscapeParts.map((p) => [p.id, p]));
+    const landscapeResult = await nestNFP(landscapeParts, landscapeSheet);
+    assert(landscapeResult.placed === 5 && landscapeResult.requested === 5, `Landscape sheet: all 5 parts placed (placed: ${landscapeResult.placed}/${landscapeResult.requested})`);
+    const landscapeExtents = usedExtents(landscapeResult, landscapePartsById);
+
+    // The landscape run must use a clearly LARGER fraction of its own
+    // height than width (packing along the long/X axis, using up the short
+    // Y axis instead), the opposite ratio from the portrait run — not just
+    // "some difference," a genuine role swap.
+    const portraitHeightFraction = portraitExtents.usedHeight / portraitSheet.height;
+    const portraitWidthFraction = portraitExtents.usedWidth / portraitSheet.width;
+    const landscapeHeightFraction = landscapeExtents.usedHeight / landscapeSheet.height;
+    const landscapeWidthFraction = landscapeExtents.usedWidth / landscapeSheet.width;
+    assert(
+      landscapeHeightFraction > landscapeWidthFraction,
+      `Landscape sheet packs along its own long (X) axis — used height fraction (${(landscapeHeightFraction * 100).toFixed(1)}%) exceeds used width fraction (${(landscapeWidthFraction * 100).toFixed(1)}%), leaving the remnant on the right`,
+    );
+    assert(
+      portraitWidthFraction > portraitHeightFraction,
+      `Portrait sheet packs along its own long (Y) axis — used width fraction (${(portraitWidthFraction * 100).toFixed(1)}%) exceeds used height fraction (${(portraitHeightFraction * 100).toFixed(1)}%)`,
+    );
+    assert(
+      landscapeHeightFraction > 0.9,
+      `Landscape sheet uses most of its own height (got ${(landscapeHeightFraction * 100).toFixed(1)}%), confirming a genuinely tight pack along the long axis, not just a technical majority`,
+    );
+
+    let axisCollisionCount = 0;
+    const landscapeOutlines = landscapeResult.sheets[0].placements.map((pl) => reconstructPlacedOutline(landscapePartsById.get(pl.partId)!, pl));
+    for (let i = 0; i < landscapeOutlines.length; i++) {
+      for (let j = i + 1; j < landscapeOutlines.length; j++) {
+        if (polygonsCollide(landscapeOutlines[i], landscapeOutlines[j], landscapeSheet.spacing)) axisCollisionCount++;
+      }
+    }
+    assert(axisCollisionCount === 0, 'Zero real collisions on the landscape sheet');
   }
 
   // ---------------------------------------------------------------------------
