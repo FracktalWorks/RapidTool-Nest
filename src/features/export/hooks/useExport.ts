@@ -39,6 +39,7 @@ export function useExport() {
   const sheetHeight = useSheetStore((s) => s.height);
   const sheetBorderGap = useSheetStore((s) => s.borderGap);
   const sheetSpacing = useSheetStore((s) => s.spacing);
+  const preTightenSize = useSheetStore((s) => s.preTightenSize);
   const saveRemnantItem = useRemnantStore((s) => s.saveRemnantItem);
 
   const canExport = result !== null && result.placed > 0;
@@ -54,6 +55,18 @@ export function useExport() {
     [sheetWidth, sheetHeight, sheetBorderGap, sheetSpacing, result?.sheets.length],
   );
 
+  // Remnant calc/export specifically needs the physical stock size, same
+  // reasoning as ReviewStepContent's `metricsSheet` — the cut/placement
+  // boundary itself (`currentSheetConfig` above, used for writeDXF/writeSVG)
+  // correctly stays the auto-tightened working size.
+  const remnantSheetConfig = useMemo<SheetConfig>(
+    () =>
+      preTightenSize
+        ? { ...currentSheetConfig, width: preTightenSize.width, height: preTightenSize.height }
+        : currentSheetConfig,
+    [currentSheetConfig, preTightenSize],
+  );
+
   const getRemnantsForSheets = useCallback(() => {
     if (!result) return [];
     return result.sheets
@@ -61,19 +74,19 @@ export function useExport() {
         const rem = calculateSheetRemnant(
           sheet,
           i,
-          currentSheetConfig,
+          remnantSheetConfig,
           (id) => geometryCache.get(id),
           0,
         );
         return { sheetIndex: i, remnant: rem };
       })
       .filter((entry) => entry.remnant?.isUsable && entry.remnant.primaryRemnant);
-  }, [result, currentSheetConfig]);
+  }, [result, remnantSheetConfig]);
 
   // `getRemnantsForSheets` is itself a stable useCallback reference, but
   // calling it directly here re-runs its real work (a calculateSheetRemnant
   // pass per sheet) on every render of this hook's consumer, not just when
-  // result/currentSheetConfig actually change — memoize the call, not just
+  // result/remnantSheetConfig actually change — memoize the call, not just
   // the function.
   const hasRemnants = useMemo(() => getRemnantsForSheets().length > 0, [getRemnantsForSheets]);
 
@@ -104,9 +117,9 @@ export function useExport() {
           // Also bundle reusable remnants into zip if present
           remnants.forEach(({ sheetIndex, remnant }) => {
             if (remnant?.primaryRemnant) {
-              const remDxf = writeRemnantDXF(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
+              const remDxf = writeRemnantDXF(remnant.primaryRemnant, remnantSheetConfig, sheetIndex);
               zip.file(`remnants/sheet-${sheetIndex + 1}-remnant-${Math.round(remnant.primaryRemnant.width)}x${Math.round(remnant.primaryRemnant.height)}mm.dxf`, remDxf);
-              saveRemnantItem(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
+              saveRemnantItem(remnant.primaryRemnant, remnantSheetConfig, sheetIndex);
             }
           });
           const archive = await zip.generateAsync({ type: 'arraybuffer' });
@@ -133,9 +146,9 @@ export function useExport() {
           // Also bundle remnants as DXF in remnants folder
           remnants.forEach(({ sheetIndex, remnant }) => {
             if (remnant?.primaryRemnant) {
-              const remDxf = writeRemnantDXF(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
+              const remDxf = writeRemnantDXF(remnant.primaryRemnant, remnantSheetConfig, sheetIndex);
               zip.file(`remnants/sheet-${sheetIndex + 1}-remnant.dxf`, remDxf);
-              saveRemnantItem(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
+              saveRemnantItem(remnant.primaryRemnant, remnantSheetConfig, sheetIndex);
             }
           });
           const archive = await zip.generateAsync({ type: 'arraybuffer' });
@@ -148,7 +161,7 @@ export function useExport() {
       setStatus('error');
       setError(err instanceof Error ? err.message : String(err));
     }
-  }, [result, parts, sheetWidth, sheetHeight, sheetBorderGap, exportFormat, tabsEnabled, tabCount, tabWidthMM, commonLineCutting, getRemnantsForSheets, currentSheetConfig, saveRemnantItem]);
+  }, [result, parts, sheetWidth, sheetHeight, sheetBorderGap, exportFormat, tabsEnabled, tabCount, tabWidthMM, commonLineCutting, getRemnantsForSheets, remnantSheetConfig, saveRemnantItem]);
 
   const exportRemnantsOnly = useCallback(async () => {
     const remnants = getRemnantsForSheets();
@@ -157,27 +170,27 @@ export function useExport() {
     if (remnants.length === 1) {
       const { sheetIndex, remnant } = remnants[0];
       if (remnant?.primaryRemnant) {
-        const dxf = writeRemnantDXF(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
+        const dxf = writeRemnantDXF(remnant.primaryRemnant, remnantSheetConfig, sheetIndex);
         downloadFile(
           dxf,
           `sheet-${sheetIndex + 1}-remnant-${Math.round(remnant.primaryRemnant.width)}x${Math.round(remnant.primaryRemnant.height)}mm.dxf`,
           'application/dxf',
         );
-        saveRemnantItem(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
+        saveRemnantItem(remnant.primaryRemnant, remnantSheetConfig, sheetIndex);
       }
     } else {
       const zip = new JSZip();
       remnants.forEach(({ sheetIndex, remnant }) => {
         if (remnant?.primaryRemnant) {
-          const dxf = writeRemnantDXF(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
+          const dxf = writeRemnantDXF(remnant.primaryRemnant, remnantSheetConfig, sheetIndex);
           zip.file(`sheet-${sheetIndex + 1}-remnant-${Math.round(remnant.primaryRemnant.width)}x${Math.round(remnant.primaryRemnant.height)}mm.dxf`, dxf);
-          saveRemnantItem(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
+          saveRemnantItem(remnant.primaryRemnant, remnantSheetConfig, sheetIndex);
         }
       });
       const archive = await zip.generateAsync({ type: 'arraybuffer' });
       downloadFile(archive, 'salvaged-remnants.zip', 'application/zip');
     }
-  }, [getRemnantsForSheets, currentSheetConfig, saveRemnantItem]);
+  }, [getRemnantsForSheets, remnantSheetConfig, saveRemnantItem]);
 
   return {
     status,

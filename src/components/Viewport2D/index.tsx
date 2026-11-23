@@ -110,6 +110,11 @@ export function Viewport2D() {
   const isPreview = previewEnabled;
 
   const requestedParts = useMemo(() => parts.filter((p) => p.quantity > 0), [parts]);
+  // The preview always shows exactly 1 of each shape (see `usePreviewNest.ts`'s
+  // own comment — it forces `quantity: 1` for speed), so `requestedParts.length`
+  // alone reads as "this many parts total," which is wrong whenever any part's
+  // real quantity is > 1. This total is only for the preview's own label.
+  const totalRequestedInstances = useMemo(() => requestedParts.reduce((sum, p) => sum + p.quantity, 0), [requestedParts]);
   const largestPart = useMemo(() => largestByMaxDimension(requestedParts), [requestedParts]);
   const usableWidth = Math.max(0, sheet.width - 2 * sheet.borderGap);
   const usableHeight = Math.max(0, sheet.height - 2 * sheet.borderGap);
@@ -233,8 +238,8 @@ export function Viewport2D() {
               )}
               <span>
                 {isPreviewComputing
-                  ? `Computing preview… (${requestedParts.length} distinct parts)`
-                  : `Pre-Nest Preview (${previewPlacements.length}/${requestedParts.length} distinct parts)`}
+                  ? `Computing preview… (1 of each shape — ${requestedParts.length} distinct)`
+                  : `Pre-Nest Preview — 1 of each shape shown (${requestedParts.length} distinct, ${totalRequestedInstances} total once nested)`}
               </span>
               <span className="text-[10px] text-muted-foreground font-normal hidden md:inline">
                 · Advance to Step 4 to nest full quantities

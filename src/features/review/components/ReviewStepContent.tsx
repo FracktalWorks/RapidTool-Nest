@@ -34,6 +34,7 @@ export function ReviewStepContent() {
       borderGap: s.borderGap,
       sheetCount: s.sheetCount,
       bendClearance: s.bendClearance,
+      preTightenSize: s.preTightenSize,
     })),
   );
   const { generate, cancel } = useNest();
@@ -52,9 +53,20 @@ export function ReviewStepContent() {
 
   const saveRemnantItem = useRemnantStore((s) => s.saveRemnantItem);
 
+  // Yield/remnant must measure the true physical stock, not the auto-tighten
+  // crop (sheetStore's `preTightenSize`) — otherwise the strip the crop
+  // trimmed off has no leftover space left to report as remnant.
+  const metricsSheet = useMemo(
+    () =>
+      sheet.preTightenSize
+        ? { ...sheet, width: sheet.preTightenSize.width, height: sheet.preTightenSize.height }
+        : sheet,
+    [sheet],
+  );
+
   const metrics = useMemo(
-    () => calculateJobMetrics(result, sheet),
-    [result, sheet],
+    () => calculateJobMetrics(result, metricsSheet),
+    [result, metricsSheet],
   );
 
   const placedCountsByPartId = useMemo(() => {
@@ -81,13 +93,13 @@ export function ReviewStepContent() {
   }, [metrics]);
 
   const handleDownloadRemnant = (remnant: RemnantRect, sheetIdx: number) => {
-    const dxf = writeRemnantDXF(remnant, sheet, sheetIdx);
+    const dxf = writeRemnantDXF(remnant, metricsSheet, sheetIdx);
     downloadFile(
       dxf,
       `sheet-${sheetIdx + 1}-remnant-${Math.round(remnant.width)}x${Math.round(remnant.height)}.dxf`,
       'application/dxf',
     );
-    saveRemnantItem(remnant, sheet, sheetIdx);
+    saveRemnantItem(remnant, metricsSheet, sheetIdx);
   };
 
   if (!result) {

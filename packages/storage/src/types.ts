@@ -42,6 +42,8 @@ export interface SerializedSheet {
   spacing: number;
   borderGap: number;
   sheetCount: number;
+  /** Physical stock size from before an auto-tighten crop, if one is in effect when saved — see sheetStore's own field of the same name in the app. */
+  preTightenSize?: { width: number; height: number } | null;
 }
 
 /**

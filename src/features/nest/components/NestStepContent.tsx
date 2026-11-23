@@ -48,13 +48,11 @@ function applyTightFitAfterNest(): void {
   const sheet = useSheetStore.getState();
   const tightFit = computeTightFit(result, sheet);
   if (!tightFit) return;
-  // The placements themselves don't move — only the reported sheet boundary
-  // shrinks to hug them — so the just-computed NestResult is still
-  // perfectly valid. updateSheet() runs through AppShell's cross-store
-  // invalidation subscription (src/CLAUDE.md's invalidation contract),
-  // which nulls nestStore.result synchronously; restoring it right after
-  // avoids a pointless re-nest of a layout that hasn't actually changed.
-  useSheetStore.getState().updateSheet({ width: tightFit.width, height: tightFit.height });
+  // Placements don't move, only the reported boundary shrinks to hug them —
+  // the result stays valid. applyTightenedSheetSize() nulls nestStore.result
+  // via AppShell's invalidation subscription same as updateSheet() would;
+  // restoring it right after avoids re-nesting a layout that hasn't changed.
+  useSheetStore.getState().applyTightenedSheetSize({ width: tightFit.width, height: tightFit.height });
   useNestStore.getState().setResult(result);
 }
 

@@ -53,6 +53,9 @@ export const ImportedPartRow = memo(function ImportedPartRow({ part, outline, ho
       <span className="text-muted-foreground shrink-0 tabular-nums text-[10px]">
         {part.bbox.width.toFixed(1)} × {part.bbox.height.toFixed(1)} mm
       </span>
+      <span className="text-muted-foreground shrink-0 tabular-nums text-[10px]" title="Quantity">
+        ×{part.quantity}
+      </span>
       <Button
         type="button"
         variant="ghost"

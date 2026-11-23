@@ -50,8 +50,8 @@ interface Snapshot {
 }
 
 function currentSheetState(): SheetState {
-  const { width, height, spacing, borderGap, sheetCount, bendClearance } = useSheetStore.getState();
-  return { width, height, spacing, borderGap, sheetCount, bendClearance };
+  const { width, height, spacing, borderGap, sheetCount, bendClearance, preTightenSize } = useSheetStore.getState();
+  return { width, height, spacing, borderGap, sheetCount, bendClearance, preTightenSize };
 }
 
 function takeSnapshot(): Snapshot {
