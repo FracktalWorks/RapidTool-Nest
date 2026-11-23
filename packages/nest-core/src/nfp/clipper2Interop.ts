@@ -5,18 +5,24 @@
  * 31-part job, measured directly as ~92% of `nestNFP`'s own runtime
  * (`clipper-lib`'s pure-JS Minkowski-sum/offset implementation). Benchmarked
  * on the exact same real pairs: ~3.5-3.8x faster on the raw Minkowski-sum
- * call alone. Deliberately scoped to ONLY these two call sites —
- * `safeSimplify.ts`'s own `offsetPolygonOutwardMiter` call (the DP-regrowth
- * safety step, ~31 calls per job, not measured as a bottleneck) and
- * `clipperInterop.ts`'s `unionPolygons`/`differencePolygons` (combined
- * ~0.5s, not the dominant cost either) stay on `clipper-lib`, unchanged —
- * migrating them would add integration risk for no measured benefit.
+ * call alone. `safeSimplify.ts`'s own `offsetPolygonOutwardMiter` call (the
+ * DP-regrowth safety step, ~31 calls per job) stays on `clipper-lib`,
+ * unchanged — not measured as a bottleneck, so migrating it would add
+ * integration risk for no measured benefit.
  *
  * Every `clipper2-wasm` object (`Path64`, `Paths64`, etc.) is an Emscripten
  * embind handle, NOT garbage-collected — it must be `.delete()`d explicitly
  * or it leaks in the WASM heap. `Clipper2Scope` (below) tracks every handle
  * created inside one `withScope()` call and disposes all of them in a
  * `finally` block, so an early return or a thrown error can't skip cleanup.
+ *
+ * `unionPolygons2`/`differencePolygons2` (below) are a later addition,
+ * migrating `nestNFP.ts`'s `findBestFit` hot-path call (previously
+ * `clipperInterop.ts`'s `unionPolygons`/`differencePolygons`) once profiling
+ * on a real 33-instance job showed it costing ~5000ms of a 15s budget — this
+ * file's original "~0.5s, not the dominant cost" assumption about that call
+ * no longer held once the hole-pack gate and unplaced-plateau fixes (see
+ * `nestNFP.ts`) freed enough budget for far more LAHC iterations to reach it.
  */
 import Clipper2ZFactory from 'clipper2-wasm/dist/es/clipper2z.js';
 import type { MainModule, Path64, Paths64 } from 'clipper2-wasm/dist/es/clipper2z.js';
@@ -204,5 +210,63 @@ export function offsetPolygonOutwardMiter2(polygon: Polygon, deltaMm: number): P
       Module.InflatePaths64(paths, deltaMm * CLIPPER2_SCALE, Module.JoinType.Miter, Module.EndType.Polygon, MITER_LIMIT, 0),
     );
     return largestByArea(readAllPaths64(solution, scope, CLIPPER2_SCALE));
+  });
+}
+
+/**
+ * Every path re-wound positive before being added — NOT parity with
+ * `clipperInterop.ts`'s `unionPolygons`/`differencePolygons`, which trust
+ * the caller's winding as-is (that module's own `unionPolygons` comment
+ * documents this as the caller's responsibility, specifically so a
+ * negative-wound path can never reach its plain-nonzero union and cancel
+ * part of the result). This module normalizes instead, matching every
+ * other function here (`ensurePositiveWinding` is already applied by
+ * `minkowskiSumRaw2`/`offsetPolygonOutwardMiter2`) — an intentional,
+ * stricter behavior, not an accidental difference: a genuinely mixed-
+ * winding multi-path input (e.g. a negative-wound inner ring meant to
+ * represent a hole) will fill under `unionPolygons2`/`differencePolygons2`
+ * rather than cancel out the way it would under `clipperInterop.ts`'s
+ * trust-the-caller versions. Harmless at the current call site —
+ * `findBestFit`'s NFP paths already arrive positively wound — but a future
+ * caller passing real hole geometry through these two functions needs to
+ * know winding is normalized away, not preserved.
+ */
+function toPaths64(Module: MainModule, scope: Clipper2Scope, polygons: Polygon[]): Paths64 {
+  const paths = scope.track(new Module.Paths64());
+  for (const polygon of polygons) {
+    paths.push_back(scope.track(toPath64(Module, ensurePositiveWinding(polygon), CLIPPER2_SCALE)));
+  }
+  return paths;
+}
+
+/**
+ * Union of every input path under `NonZero` fill — drop-in replacement for
+ * `clipperInterop.ts`'s `unionPolygons` at `nestNFP.ts`'s `findBestFit` hot
+ * path. `UnionSelf64` (not `Union64`) matches that function's own shape: one
+ * subject set, no separate clip set, exactly like `clipper-lib`'s single
+ * `AddPaths(..., ptSubject)` + `ctUnion` call it replaces.
+ */
+export function unionPolygons2(paths: Polygon[]): Polygon[] {
+  if (paths.length === 0) return [];
+  return withScope((Module, scope) => {
+    const subjects = toPaths64(Module, scope, paths);
+    const solution = scope.track(Module.UnionSelf64(subjects, Module.FillRule.NonZero));
+    return readAllPaths64(solution, scope, CLIPPER2_SCALE);
+  });
+}
+
+/**
+ * `subject` minus `clip` under `NonZero` fill on both sides — drop-in
+ * replacement for `clipperInterop.ts`'s `differencePolygons` at `nestNFP.ts`'s
+ * `findBestFit` hot path (carves the unioned forbidden region out of the
+ * sheet-boundary rectangle, leaving the feasible region).
+ */
+export function differencePolygons2(subject: Polygon[], clip: Polygon[]): Polygon[] {
+  if (subject.length === 0) return [];
+  return withScope((Module, scope) => {
+    const subjects = toPaths64(Module, scope, subject);
+    const clips = clip.length > 0 ? toPaths64(Module, scope, clip) : scope.track(new Module.Paths64());
+    const solution = scope.track(Module.Difference64(subjects, clips, Module.FillRule.NonZero));
+    return readAllPaths64(solution, scope, CLIPPER2_SCALE);
   });
 }

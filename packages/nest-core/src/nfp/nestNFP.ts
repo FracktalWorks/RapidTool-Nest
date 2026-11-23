@@ -98,8 +98,7 @@ import {
 import { subNestIntoHoles, packInstancesIntoHost, type HostCandidate } from '../algorithms/holeSubNest';
 import { simplifyOutlineSafe, nfpEpsilonForSpacing } from './safeSimplify';
 import { NfpCache, type SimplifiedShape } from './nfpConstruct';
-import { unionPolygons, differencePolygons } from './clipperInterop';
-import { ensureClipper2ModuleLoaded } from './clipper2Interop';
+import { ensureClipper2ModuleLoaded, unionPolygons2, differencePolygons2 } from './clipper2Interop';
 
 interface Bbox {
   minX: number;
@@ -554,12 +553,12 @@ function findBestFit(
       const nfp = nfpCache.getOrCompute(stationaryShape, candidateShape, spacing);
       for (const path of nfp) {
         const translatedPath = translate(path, placed.dx, placed.dy);
-        // `differencePolygons([sheetRect], unioned)` below only ever
+        // `differencePolygons2([sheetRect], unioned)` below only ever
         // subtracts FROM `range`'s own rectangle — any forbidden-region path
         // whose bbox doesn't even touch `range` can't change that
         // subtraction's result, so there's no reason to pay for it in
-        // `unionPolygons`'s own (already single-batched, see
-        // `clipperInterop.ts`'s `unionPolygons`) call below. Provably safe,
+        // `unionPolygons2`'s own (already single-batched, see
+        // `clipper2Interop.ts`'s `unionPolygons2`) call below. Provably safe,
         // not just a generous heuristic: a clip path entirely disjoint from
         // the subject rectangle changes nothing about a set difference.
         const pathBbox = outlineBbox(translatedPath);
@@ -569,8 +568,8 @@ function findBestFit(
     }
 
     const sheetRect = rectPolygon(range);
-    const unioned = forbiddenPaths.length === 0 ? [] : unionPolygons(forbiddenPaths);
-    const feasible = unioned.length === 0 ? [sheetRect] : differencePolygons([sheetRect], unioned);
+    const unioned = forbiddenPaths.length === 0 ? [] : unionPolygons2(forbiddenPaths);
+    const feasible = unioned.length === 0 ? [sheetRect] : differencePolygons2([sheetRect], unioned);
     if (feasible.length === 0) continue;
     // Nothing placed yet could possibly forbid any point of the plain sheet
     // rectangle — skip the ray-casting containment check for this case
