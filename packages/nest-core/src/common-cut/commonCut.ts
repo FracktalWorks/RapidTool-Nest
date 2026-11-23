@@ -61,6 +61,14 @@ function pointToLineDistance(p: Point, a: Point, b: Point): number {
 /**
  * Finds the 1D overlapping sub-segment between two collinear segments (a1, a2) and (b1, b2).
  * Returns the overlap start and end points in 2D space, or null if no valid overlap exists.
+ *
+ * `expectedOffset` (default `0`, common-cut's own case — a shared seam, not a
+ * gap) generalizes "collinear" to "parallel at a known perpendicular
+ * distance": `nestNFP.ts`'s edge-alignment scoring reuses this exact
+ * function to find candidate/neighbor edges running flush at clearance
+ * distance apart (`effectiveSpacing`), not touching at zero. `pointToLineDistance`
+ * is unsigned, so this works regardless of which side of line A offsets B —
+ * no need to pick a normal direction.
  */
 export function getCollinearOverlap(
   a1: Point,
@@ -69,14 +77,16 @@ export function getCollinearOverlap(
   b2: Point,
   tolerance = COLLINEAR_DISTANCE_TOLERANCE_MM,
   minOverlap = MIN_COMMON_CUT_LENGTH_MM,
+  expectedOffset = 0,
 ): { start: Point; end: Point; length: number } | null {
   const lenA = pointDistance(a1, a2);
   if (lenA < minOverlap) return null;
 
-  // Check if both endpoints of B lie on the infinite line of A within tolerance
+  // Check if both endpoints of B lie on the line PARALLEL to A, offset by
+  // `expectedOffset`, within `tolerance`.
   if (
-    pointToLineDistance(b1, a1, a2) > tolerance ||
-    pointToLineDistance(b2, a1, a2) > tolerance
+    Math.abs(pointToLineDistance(b1, a1, a2) - expectedOffset) > tolerance ||
+    Math.abs(pointToLineDistance(b2, a1, a2) - expectedOffset) > tolerance
   ) {
     return null;
   }

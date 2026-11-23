@@ -1995,6 +1995,55 @@ async function runEndToEndTests() {
     }
   }
 
+  console.log('\n--- SUITE 23b: nestNFP Snaps Flush Into a Stepped (L-Shaped) Skyline, Zero Stair-Step Overhang ---');
+  {
+    // Real end-to-end lock-in for the edge-alignment feature: a single
+    // L-stepped part (tall on the left, a shorter step on the right — a
+    // literal step/skyline profile) and a rectangular candidate that only
+    // fits in the shorter step's own open floor. Empirically verified before
+    // writing these assertions (scratch, deleted after): the candidate lands
+    // flush against BOTH the step's own vertical wall and its floor, at
+    // exactly the configured spacing, not floating with any extra "stair-
+    // step overhang" gap on either side.
+    const skylineOutline: Polygon = [
+      { x: 0, y: 0 }, { x: 160, y: 0 }, { x: 160, y: 20 }, { x: 80, y: 20 }, { x: 80, y: 60 }, { x: 0, y: 60 },
+    ];
+    const skylinePart: Part = { id: 'suite23b-skyline', sourceFileName: 'Skyline.dxf', outline: skylineOutline, bbox: boundingBox(skylineOutline), quantity: 1, rotationAllowed: [0] };
+    const stepCandidateOutline: Polygon = [{ x: 0, y: 0 }, { x: 70, y: 0 }, { x: 70, y: 34 }, { x: 0, y: 34 }];
+    const stepCandidatePart: Part = { id: 'suite23b-candidate', sourceFileName: 'StepCandidate.dxf', outline: stepCandidateOutline, bbox: boundingBox(stepCandidateOutline), quantity: 1, rotationAllowed: [0] };
+    const stepSheet: SheetConfig = { width: 160, height: 300, spacing: 2, borderGap: 0, sheetCount: 1 };
+
+    const stepResult = await nestNFP([skylinePart, stepCandidatePart], stepSheet);
+    assert(stepResult.placed === 2 && stepResult.requested === 2, `Both the skyline and the candidate placed (placed: ${stepResult.placed}/${stepResult.requested})`);
+    assert(stepResult.sheets.length === 1, 'Everything fit on a single sheet');
+
+    const skylinePlacement = stepResult.sheets[0]?.placements.find((p) => p.partId === skylinePart.id);
+    const stepCandidatePlacement = stepResult.sheets[0]?.placements.find((p) => p.partId === stepCandidatePart.id);
+    assert(skylinePlacement !== undefined && stepCandidatePlacement !== undefined, 'Both parts have a placement on the sheet');
+    if (skylinePlacement && stepCandidatePlacement) {
+      const placedSkyline = reconstructPlacedOutline(skylinePart, skylinePlacement);
+      const placedStepCandidate = reconstructPlacedOutline(stepCandidatePart, stepCandidatePlacement);
+      const candMin = boundingBoxMin(placedStepCandidate);
+      const candBbox = boundingBox(placedStepCandidate);
+
+      // Genuinely rests in the SHORT (right) section, not spanning across
+      // the step or sitting atop the tall section instead.
+      assert(candMin.x >= 80, `The candidate landed in the short section of the step (x >= 80), not elsewhere (got x=${candMin.x.toFixed(1)})`);
+
+      const gapToSkyline = polygonMinDistance(placedStepCandidate, placedSkyline);
+      assert(Math.abs(gapToSkyline - stepSheet.spacing) < 0.5, `The candidate sits flush against the skyline at exactly the configured spacing (${stepSheet.spacing}mm), not floating with extra stair-step overhang (got ${gapToSkyline.toFixed(2)}mm)`);
+
+      // Double-flush: both against the step's own vertical wall (x) AND its
+      // floor (y) — not just one side, confirming genuine corner-flush
+      // alignment, not a coincidental single-axis touch.
+      assert(Math.abs(candMin.x - (80 + stepSheet.spacing)) < 0.5, `The candidate's left edge sits flush against the step's vertical wall (got x=${candMin.x.toFixed(1)}, expected ~${80 + stepSheet.spacing})`);
+      assert(Math.abs(candMin.y - (20 + stepSheet.spacing)) < 0.5, `The candidate's bottom edge sits flush against the step's floor (got y=${candMin.y.toFixed(1)}, expected ~${20 + stepSheet.spacing})`);
+      assert(candMin.y + candBbox.height < 300, 'The candidate stays within the sheet, nowhere near the top border');
+
+      assert(!polygonsCollide(placedSkyline, placedStepCandidate, stepSheet.spacing), 'Zero real collision between the skyline and the candidate');
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // SUMMARY
   // ---------------------------------------------------------------------------

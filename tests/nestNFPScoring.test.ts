@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { scoreCandidate, buildConcaveHostSeeds } from '../packages/nest-core/src/nfp/nestNFP';
+import { scoreCandidate, buildConcaveHostSeeds, outlineAlignmentSegments, computeAlignedEdgeLength } from '../packages/nest-core/src/nfp/nestNFP';
 import type { Instance } from '../packages/nest-core/src/algorithms/placementUtils';
 
 /**
@@ -38,6 +38,7 @@ describe('scoreCandidate — INTRUSION_MIN_AREA_FRACTION gate', () => {
           collisionIsConcave: false,
           bbox: neighborBbox,
           hasBendLines: false,
+          trueLongSegments: [],
         },
       ],
     };
@@ -118,5 +119,76 @@ describe('buildConcaveHostSeeds', () => {
     expect(seeds.length).toBe(3);
     const bothFirst = seeds[2].slice(0, 2).map((inst) => inst.partId).sort();
     expect(bothFirst).toEqual(['host-a', 'host-b']);
+  });
+});
+
+/**
+ * Direct unit coverage of the edge-alignment snap/score feature — forcing
+ * the exact candidate-pool/tie interaction that would let a flush-aligned
+ * placement win an end-to-end `nestNFP()` run isn't practical to do
+ * deterministically with a hand-built scenario (every attempt tried landed
+ * on a position plain NFP-vertex enumeration already finds, since a simple
+ * rectangle's own best-compaction corner and its best-alignment corner
+ * coincide in practice) — same "test the primitive directly" rationale as
+ * the `scoreCandidate`/`buildConcaveHostSeeds` suites above. The real,
+ * permanent end-to-end lock-in is SUITE 23b in `tests/e2e-real-dxf.test.ts`
+ * (flush, zero-gap placement into a stepped skyline).
+ */
+describe('outlineAlignmentSegments', () => {
+  it('extracts every edge of a simple rectangle, with correct length and direction, above the length floor', () => {
+    const rect = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 40 }, { x: 0, y: 40 }];
+    const segments = outlineAlignmentSegments(rect, 50);
+    expect(segments).toHaveLength(2); // only the two 100mm-long edges clear a 50mm floor — the two 40mm edges don't
+    const bottom = segments.find((s) => s.a.y === 0 && s.b.y === 0);
+    expect(bottom).toBeDefined();
+    expect(bottom!.length).toBeCloseTo(100, 6);
+    expect(bottom!.dirX).toBeCloseTo(1, 6);
+    expect(bottom!.dirY).toBeCloseTo(0, 6);
+  });
+
+  it('drops every edge shorter than minLength', () => {
+    const notch = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 10 }, { x: 95, y: 10 }, { x: 95, y: 5 }, { x: 5, y: 5 }, { x: 5, y: 10 }, { x: 0, y: 10 }];
+    const segments = outlineAlignmentSegments(notch, 30);
+    expect(segments.every((s) => s.length >= 30)).toBe(true);
+    expect(segments.length).toBeLessThan(notch.length); // the short notch edges are excluded
+  });
+});
+
+describe('computeAlignedEdgeLength', () => {
+  // A single 50mm-long candidate edge running along y=0, x:[0,50] (local frame).
+  const candidateSegments = outlineAlignmentSegments(
+    [{ x: 0, y: 0 }, { x: 50, y: 0 }, { x: 50, y: 40 }, { x: 0, y: 40 }],
+    30,
+  ).filter((s) => s.a.y === 0 && s.b.y === 0); // isolate the bottom edge only
+
+  it('measures full overlap length against a border at the configured offset (0)', () => {
+    const border = outlineAlignmentSegments([{ x: -100, y: -3 }, { x: 200, y: -3 }, { x: 200, y: 0 }, { x: -100, y: 0 }], 30).filter((s) => s.a.y === 0 && s.b.y === 0);
+    // tx,ty = 0 places the candidate edge exactly at y=0, flush with the border edge (expectedOffset 0, no extra clearance needed against a border).
+    const total = computeAlignedEdgeLength(candidateSegments, 0, 0, false, [], border, 3, undefined);
+    expect(total).toBeCloseTo(50, 1);
+  });
+
+  it('measures full overlap length against a neighbor at the pair\'s own effectiveSpacing, not at 0', () => {
+    const neighborTrueLongSegments = outlineAlignmentSegments([{ x: 0, y: -40 }, { x: 50, y: -40 }, { x: 50, y: -3 }, { x: 0, y: -3 }], 30).filter((s) => s.a.y === -3 && s.b.y === -3);
+    const placedNeighbor = { hasBendLines: false, trueLongSegments: neighborTrueLongSegments } as never;
+    // Candidate edge translated to y=0 sits exactly 3mm above the neighbor's own top edge (y=-3) — matches baseSpacing=3.
+    const total = computeAlignedEdgeLength(candidateSegments, 0, 0, false, [placedNeighbor], [], 3, undefined);
+    expect(total).toBeCloseTo(50, 1);
+  });
+
+  it('returns zero when the gap does not match the required spacing', () => {
+    const neighborTrueLongSegments = outlineAlignmentSegments([{ x: 0, y: -40 }, { x: 50, y: -40 }, { x: 50, y: -10 }, { x: 0, y: -10 }], 30).filter((s) => s.a.y === -10 && s.b.y === -10);
+    const placedNeighbor = { hasBendLines: false, trueLongSegments: neighborTrueLongSegments } as never;
+    // Gap is 10mm, required spacing is 3mm -- well outside ALIGN_OFFSET_TOLERANCE_MM.
+    const total = computeAlignedEdgeLength(candidateSegments, 0, 0, false, [placedNeighbor], [], 3, undefined);
+    expect(total).toBe(0);
+  });
+
+  it('returns zero when the candidate\'s projected range does not actually overlap the neighbor\'s edge', () => {
+    const neighborTrueLongSegments = outlineAlignmentSegments([{ x: 200, y: -40 }, { x: 250, y: -40 }, { x: 250, y: -3 }, { x: 200, y: -3 }], 30).filter((s) => s.a.y === -3 && s.b.y === -3);
+    const placedNeighbor = { hasBendLines: false, trueLongSegments: neighborTrueLongSegments } as never;
+    // Correct offset (3mm), correctly parallel, but the neighbor's edge sits entirely at x:[200,250] -- nowhere near the candidate's own x:[0,50] projected range.
+    const total = computeAlignedEdgeLength(candidateSegments, 0, 0, false, [placedNeighbor], [], 3, undefined);
+    expect(total).toBe(0);
   });
 });
