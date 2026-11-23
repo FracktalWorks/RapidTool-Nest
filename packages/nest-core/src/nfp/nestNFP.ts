@@ -552,7 +552,20 @@ function findBestFit(
       if (!couldAffectRange(placed.bbox, candidateReach + spacing, sheetWorldBbox)) continue;
       const stationaryShape: SimplifiedShape = { partId: placed.partId, rotationDeg: placed.rotationDeg, outline: placed.localSimplifiedOutline };
       const nfp = nfpCache.getOrCompute(stationaryShape, candidateShape, spacing);
-      for (const path of nfp) forbiddenPaths.push(translate(path, placed.dx, placed.dy));
+      for (const path of nfp) {
+        const translatedPath = translate(path, placed.dx, placed.dy);
+        // `differencePolygons([sheetRect], unioned)` below only ever
+        // subtracts FROM `range`'s own rectangle — any forbidden-region path
+        // whose bbox doesn't even touch `range` can't change that
+        // subtraction's result, so there's no reason to pay for it in
+        // `unionPolygons`'s own (already single-batched, see
+        // `clipperInterop.ts`'s `unionPolygons`) call below. Provably safe,
+        // not just a generous heuristic: a clip path entirely disjoint from
+        // the subject rectangle changes nothing about a set difference.
+        const pathBbox = outlineBbox(translatedPath);
+        if (pathBbox.maxX < range.minX || pathBbox.minX > range.maxX || pathBbox.maxY < range.minY || pathBbox.minY > range.maxY) continue;
+        forbiddenPaths.push(translatedPath);
+      }
     }
 
     const sheetRect = rectPolygon(range);
@@ -799,6 +812,33 @@ interface NfpPassResult {
   placedCount: number;
   /** Which host placements this pass already put something into (via `packLargestIntoHostHoles` or `rescueIntoHoles`), per sheet — `backfillTopIntoHoles` must exclude these from its own host pool, see that function's own comment. */
   hostsAlreadyTouched: Map<NfpSheetState, Set<Placement>>;
+  /** Whatever this pass couldn't place anywhere, even after hole-rescue — gives `compareCost`/`promoteTopOffenderMutation` a real gradient to work with while `unplacedCount` itself is stuck at a positive constant across LAHC iterations (see `PassCost.unplacedArea`'s own comment). */
+  unplacedInstances: Instance[];
+}
+
+/** Per-part stats for `packLargestIntoHostHoles`'s own O(1) gate — area and bbox of the single largest-by-area hole only (not every hole), matching what the gate actually checks against. */
+interface HoleStats {
+  maxArea: number;
+  maxWidth: number;
+  maxHeight: number;
+}
+
+/** Computed once per `nestNFP` call (every part's holes are fixed geometry, independent of ordering/pass), not per-pass or per-placement. */
+function computeHoleStatsByPart(parts: Part[]): Map<string, HoleStats> {
+  const stats = new Map<string, HoleStats>();
+  for (const part of parts) {
+    if (!part.holes?.length) continue;
+    let best: { area: number; width: number; height: number } | null = null;
+    for (const hole of part.holes) {
+      const holeArea = Math.abs(area(hole));
+      if (!best || holeArea > best.area) {
+        const { width, height } = boundingBox(hole);
+        best = { area: holeArea, width, height };
+      }
+    }
+    if (best) stats.set(part.id, { maxArea: best.area, maxWidth: best.width, maxHeight: best.height });
+  }
+  return stats;
 }
 
 /**
@@ -902,6 +942,7 @@ function runOneNfpPass(
   maxSheets: number,
   usePocketScoring: boolean,
   axisIsWidth: boolean,
+  holeStatsByPart: Map<string, HoleStats>,
 ): NfpPassResult {
   const sheetsState: NfpSheetState[] = [];
   let placedCount = 0;
@@ -939,6 +980,48 @@ function runOneNfpPass(
 
     const afterHostCommitted = (state: NfpSheetState, hostPlacement: Placement) => {
       if (!part.holes?.length) return;
+      const holeStats = holeStatsByPart.get(part.id);
+      if (!holeStats) return;
+      // O(1) gate: scan for the smallest-by-area remaining candidate WITHOUT
+      // building or sorting the real pool array — if even that one can't
+      // possibly fit this host's single largest hole (by area, or by bbox in
+      // either 0°/90° orientation), nothing else needs trying either, since
+      // every other candidate is at least as large by area. Deliberately a
+      // heuristic, not exact: checks only the single largest-by-area hole
+      // (not every hole), only the smallest-by-area candidate (an oddly
+      // elongated small-area part could in theory have a bigger bbox than a
+      // compact larger-area one), and only 0°/90° (a free-rotation part can
+      // use any of 8 angles — see `FREE_ROTATIONS` — so a non-axis-aligned
+      // orientation this gate never checks could occasionally still fit).
+      // Safe to be this approximate specifically because a FALSE skip here
+      // never loses an instance: it just falls through to ordinary main-sheet
+      // placement, then `rescueIntoHoles` (end of this same pass) and
+      // `backfillTopIntoHoles`/`compactSkylinePeaks` (on the winning pass) —
+      // none of which share this gate — so the worst case is a missed inline
+      // optimization, never a `requested`/`placed` drop.
+      let smallest: Instance | null = null;
+      let smallestArea = Infinity;
+      for (const inst of unplacedInstances) {
+        if (inst.areaValue < smallestArea) {
+          smallestArea = inst.areaValue;
+          smallest = inst;
+        }
+      }
+      for (let j = idx + 1; j < instances.length; j++) {
+        const cand = instances[j];
+        if (consumedByHolePack.has(cand)) continue;
+        if (cand.areaValue < smallestArea) {
+          smallestArea = cand.areaValue;
+          smallest = cand;
+        }
+      }
+      if (!smallest) return;
+      if (holeStats.maxArea < smallestArea) return;
+      const candBbox = boundingBox(smallest.outline);
+      const fitsUnrotated = candBbox.width <= holeStats.maxWidth && candBbox.height <= holeStats.maxHeight;
+      const fitsRotated = candBbox.height <= holeStats.maxWidth && candBbox.width <= holeStats.maxHeight;
+      if (!fitsUnrotated && !fitsRotated) return;
+
       // "Remaining unplaced" = whatever this pass has already failed to
       // place so far, PLUS whatever it hasn't reached yet in `instances` —
       // area-descending regardless of this pass's own main ordering, since
@@ -995,7 +1078,7 @@ function runOneNfpPass(
     recordHostsTouched(state, rescued.hostsUsed);
   }
 
-  return { sheetsState, placedCount, hostsAlreadyTouched };
+  return { sheetsState, placedCount, hostsAlreadyTouched, unplacedInstances };
 }
 
 /**
@@ -1304,14 +1387,20 @@ function totalUsedExtent(sheetsState: NfpSheetState[], axisIsWidth: boolean): nu
 /** `(unplacedCount, sheetsUsed, primaryExtent, secondaryExtent)` — all four lower-is-better, compared lexicographically. `unplacedCount` (not raw `placedCount`) so it reads the same direction as the other three ("less of this is better"), per the LAHC optimizer's own framing below. `secondaryExtent` is a tie-break UNDER `primaryExtent`, not a peer to it — the primary goal (matching a competitor's own reported metric, along whichever axis this job treats as primary) always comes first; the secondary extent only ever decides between two arrangements that already tie on everything ahead of it. */
 interface PassCost {
   unplaced: number;
+  /** Sum of `areaValue` over every still-unplaced instance — found directly, not assumed: once `unplaced` itself plateaus at some positive constant across LAHC iterations (the common case once a job has 1-2 instances nothing can place anywhere), `compareCost` had NO gradient left at all for `optimizeSequence` to climb — every candidate tied on `unplaced` regardless of which specific unplaced instance the mutation tried moving. This term rewards shrinking the unplaced set by AREA even while its COUNT holds steady, giving the search something real to act on. */
+  unplacedArea: number;
   sheets: number;
   primaryExtent: number;
   secondaryExtent: number;
 }
 
+/** Same tolerance philosophy as `HEIGHT_TIE_EPSILON_MM`, scaled to an area (mm²) instead of a length — absorbs float noise between two passes over the exact same unplaced set without masking a real difference. */
+const UNPLACED_AREA_TIE_EPSILON_MM2 = 1;
+
 function passCost(result: NfpPassResult, requested: number, axisIsWidth: boolean): PassCost {
   return {
     unplaced: requested - result.placedCount,
+    unplacedArea: result.unplacedInstances.reduce((sum, inst) => sum + inst.areaValue, 0),
     sheets: result.sheetsState.length,
     primaryExtent: totalUsedExtent(result.sheetsState, axisIsWidth),
     secondaryExtent: totalUsedExtent(result.sheetsState, !axisIsWidth),
@@ -1335,6 +1424,7 @@ function passCost(result: NfpPassResult, requested: number, axisIsWidth: boolean
  */
 function compareCost(a: PassCost, b: PassCost): number {
   if (a.unplaced !== b.unplaced) return a.unplaced - b.unplaced;
+  if (Math.abs(a.unplacedArea - b.unplacedArea) > UNPLACED_AREA_TIE_EPSILON_MM2) return a.unplacedArea - b.unplacedArea;
   if (a.sheets !== b.sheets) return a.sheets - b.sheets;
   if (Math.abs(a.primaryExtent - b.primaryExtent) > HEIGHT_TIE_EPSILON_MM) return a.primaryExtent - b.primaryExtent;
   return a.secondaryExtent - b.secondaryExtent;
@@ -1437,6 +1527,25 @@ function swapMutation(sequence: Instance[], rand: () => number): Instance[] {
  * whatever's already there. 30% weight.
  */
 function promoteTopOffenderMutation(sequence: Instance[], current: NfpPassResult, rand: () => number, axisIsWidth: boolean): Instance[] {
+  // Targets the unplaced-area plateau directly (see `PassCost.unplacedArea`'s
+  // own comment): while anything is unplaced, trying to move the biggest
+  // unplaced offender earlier (before the floor fills up with smaller parts)
+  // is a strictly more relevant mutation than chasing the tallest ALREADY-
+  // PLACED part — the logic below this branch has nothing to say about
+  // unplaced instances at all, since it only ever looks at `state.placed`.
+  if (current.unplacedInstances.length > 0) {
+    let biggestUnplaced = current.unplacedInstances[0];
+    for (const inst of current.unplacedInstances) {
+      if (inst.areaValue > biggestUnplaced.areaValue) biggestUnplaced = inst;
+    }
+    const withoutOffender = sequence.filter((inst) => inst !== biggestUnplaced);
+    if (withoutOffender.length !== sequence.length) {
+      const quartileLen = Math.max(1, Math.ceil(sequence.length * 0.25));
+      const insertAt = Math.floor(rand() * Math.min(quartileLen, withoutOffender.length + 1));
+      return [...withoutOffender.slice(0, insertAt), biggestUnplaced, ...withoutOffender.slice(insertAt)];
+    }
+  }
+
   let worstPartId: string | null = null;
   let worstPrimary = -Infinity;
   for (const state of current.sheetsState) {
@@ -1636,6 +1745,7 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
   const axisIsWidth = sheet.width > sheet.height;
 
   const partsById = new Map(parts.map((p) => [p.id, p]));
+  const holeStatsByPart = computeHoleStatsByPart(parts);
   const baseSimplifiedCache = new Map<string, Polygon>();
   // Shared across every ordering/perturbation pass below — the whole point
   // of multi-start here (unlike `nestBLF`'s, where each ordering is cheap
@@ -1652,7 +1762,7 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
   function runPass(label: string, instances: Instance[], usePocketScoring: boolean): NfpPassResult {
     const t0 = performance.now();
     const before = nfpCache.stats;
-    const result = runOneNfpPass(instances, parts, partsById, usableSheet, epsilon, baseSimplifiedCache, nfpCache, maxSheets, usePocketScoring, axisIsWidth);
+    const result = runOneNfpPass(instances, parts, partsById, usableSheet, epsilon, baseSimplifiedCache, nfpCache, maxSheets, usePocketScoring, axisIsWidth, holeStatsByPart);
     const after = nfpCache.stats;
     options?.onPassComplete?.({
       label,
