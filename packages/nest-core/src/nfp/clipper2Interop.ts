@@ -23,6 +23,13 @@
  * file's original "~0.5s, not the dominant cost" assumption about that call
  * no longer held once the hole-pack gate and unplaced-plateau fixes (see
  * `nestNFP.ts`) freed enough budget for far more LAHC iterations to reach it.
+ *
+ * `findBestFit` only calls `differencePolygons2`, never `unionPolygons2`
+ * composed in front of it — see `differencePolygons2`'s own comment below
+ * for why the two must never be chained. `unionPolygons2` remains exported
+ * as a standalone primitive (`tests/clipper2Interop.test.ts`) for a caller
+ * that needs a real union and doesn't feed the result back through
+ * `differencePolygons2`.
  */
 import Clipper2ZFactory from 'clipper2-wasm/dist/es/clipper2z.js';
 import type { MainModule, Path64, Paths64 } from 'clipper2-wasm/dist/es/clipper2z.js';
@@ -258,8 +265,23 @@ export function unionPolygons2(paths: Polygon[]): Polygon[] {
 /**
  * `subject` minus `clip` under `NonZero` fill on both sides — drop-in
  * replacement for `clipperInterop.ts`'s `differencePolygons` at `nestNFP.ts`'s
- * `findBestFit` hot path (carves the unioned forbidden region out of the
+ * `findBestFit` hot path (carves the forbidden NFP region out of the
  * sheet-boundary rectangle, leaving the feasible region).
+ *
+ * `clip` must be the RAW, never-unioned list of individual NFP paths, not
+ * a pre-unioned `unionPolygons2(...)` result. `Difference64`'s own `NonZero`
+ * fill already computes the union-with-holes of multiple clip paths from
+ * winding numbers in one pass — an enclosed pocket fully surrounded by
+ * several forbidden paths (winding 0 — inside none of them) comes out
+ * correctly preserved as feasible. Pre-unioning first and passing THAT
+ * result as `clip` is wrong whenever the union legitimately produces a hole
+ * (a negative-wound path): `toPaths64` above re-winds every input path
+ * positive, silently turning that hole into a second solid forbidden shape
+ * and sealing the enclosed pocket shut. Each individual raw NFP path is
+ * itself a genuine simple positively-wound polygon with no holes of its
+ * own, so `toPaths64`'s re-winding is always safe on THIS input — the
+ * danger is only in chaining this function's own output (or
+ * `unionPolygons2`'s) back through `toPaths64` a second time.
  */
 export function differencePolygons2(subject: Polygon[], clip: Polygon[]): Polygon[] {
   if (subject.length === 0) return [];

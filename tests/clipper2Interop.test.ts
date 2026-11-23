@@ -66,4 +66,30 @@ describe('clipper2Interop', () => {
   it('unionPolygons2 of zero paths returns empty', () => {
     expect(unionPolygons2([])).toEqual([]);
   });
+
+  // Regression for the "capped U-frame" bug: a U-shaped NFP path plus a
+  // neighbor's lid-bar NFP path that together close into a ring must leave
+  // their enclosed pocket feasible — `differencePolygons2` must be called
+  // directly on the RAW (never pre-unioned) forbidden paths. Pre-unioning
+  // first silently seals the pocket shut, because `unionPolygons2`'s own
+  // (legitimately negative-wound) hole path gets re-wound positive the
+  // moment it's fed back into `differencePolygons2`'s `clip` argument,
+  // turning the hole into a second solid forbidden shape.
+  it('differencePolygons2 preserves an enclosed pocket formed by a U-shape + a capping lid bar, single-pass', () => {
+    const U = [
+      { x: 0, y: 0 }, { x: 40, y: 0 }, { x: 40, y: 40 }, { x: 30, y: 40 },
+      { x: 30, y: 10 }, { x: 10, y: 10 }, { x: 10, y: 40 }, { x: 0, y: 40 },
+    ];
+    const lid = [
+      { x: 5, y: 38 }, { x: 35, y: 38 }, { x: 35, y: 45 }, { x: 5, y: 45 },
+    ];
+    const sheetRect = [
+      { x: -20, y: -20 }, { x: 60, y: -20 }, { x: 60, y: 60 }, { x: -20, y: 60 },
+    ];
+    const pocketAreaExpected = 20 * 28; // enclosed region: x in [10,30], y in [10,38]
+
+    const feasibleSinglePass = differencePolygons2([sheetRect], [U, lid]);
+    const hasPocketSinglePass = feasibleSinglePass.some((p) => Math.abs(Math.abs(area(p)) - pocketAreaExpected) < 5);
+    expect(hasPocketSinglePass).toBe(true); // the actual call shape findBestFit must use
+  });
 });

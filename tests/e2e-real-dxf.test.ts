@@ -1912,6 +1912,89 @@ async function runEndToEndTests() {
     assert(axisCollisionCount === 0, 'Zero real collisions on the landscape sheet');
   }
 
+  console.log('\n--- SUITE 23: nestNFP Never Seals an Enclosed Pocket Shut (Capped U-Frame Regression) ---');
+  {
+    // A concave part's open mouth capped by a neighbor must not seal its
+    // enclosed pocket out of the feasible region — see `differencePolygons2`'s
+    // own comment in `clipper2Interop.ts` for the mechanism this guards
+    // against. Geometry forces the point: U fills the usable sheet width
+    // exactly (zero slack beside it); the lid bar is narrower than the
+    // usable width, so bottom-left-fill naturally rests it flush against the
+    // left edge, directly above U's tips, spanning and capping the notch
+    // opening. The sheet's usable height and the lid's own width leave no
+    // room anywhere else (verified below via the collision-free-placement
+    // assertions) for the third, smaller plate to land except inside the
+    // enclosed pocket.
+    const uFrameOutline: Polygon = [
+      { x: 0, y: 0 }, { x: 40, y: 0 }, { x: 40, y: 40 }, { x: 30, y: 40 },
+      { x: 30, y: 10 }, { x: 10, y: 10 }, { x: 10, y: 40 }, { x: 0, y: 40 },
+    ];
+    const uFramePart: Part = {
+      id: 'suite23-u-frame',
+      sourceFileName: 'UFrame.dxf',
+      outline: uFrameOutline,
+      bbox: { width: 40, height: 40 },
+      quantity: 1,
+      rotationAllowed: [0],
+    };
+    const lidOutline: Polygon = [
+      { x: 0, y: 0 }, { x: 30, y: 0 }, { x: 30, y: 7 }, { x: 0, y: 7 },
+    ];
+    const lidPart: Part = {
+      id: 'suite23-lid',
+      sourceFileName: 'Lid.dxf',
+      outline: lidOutline,
+      bbox: { width: 30, height: 7 },
+      quantity: 1,
+      rotationAllowed: [0],
+    };
+    const plateOutline: Polygon = [
+      { x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 15 }, { x: 0, y: 15 },
+    ];
+    const platePart: Part = {
+      id: 'suite23-plate',
+      sourceFileName: 'Plate.dxf',
+      outline: plateOutline,
+      bbox: { width: 10, height: 15 },
+      quantity: 1,
+      rotationAllowed: [0],
+    };
+    const cappedUSheet: SheetConfig = { width: 44, height: 53, spacing: 1, borderGap: 2, sheetCount: 1 };
+
+    const cappedUResult = await nestNFP([uFramePart, lidPart, platePart], cappedUSheet, { timeBudgetMs: 0 });
+    assert(cappedUResult.placed === 3 && cappedUResult.requested === 3, `All 3 instances placed (placed: ${cappedUResult.placed}/${cappedUResult.requested}) — the plate must not go unplaced just because the pocket reads as sealed`);
+    assert(cappedUResult.sheets.length === 1, 'Everything fit on a single sheet');
+
+    const cappedUPlacements = cappedUResult.sheets[0].placements;
+    const uPlacement = cappedUPlacements.find((p) => p.partId === uFramePart.id);
+    const lidPlacement = cappedUPlacements.find((p) => p.partId === lidPart.id);
+    const platePlacement = cappedUPlacements.find((p) => p.partId === platePart.id);
+    assert(uPlacement !== undefined && lidPlacement !== undefined && platePlacement !== undefined, 'All 3 parts have a placement on the sheet');
+    if (uPlacement && lidPlacement && platePlacement) {
+      const placedU = reconstructPlacedOutline(uFramePart, uPlacement);
+      const placedLid = reconstructPlacedOutline(lidPart, lidPlacement);
+      const placedPlate = reconstructPlacedOutline(platePart, platePlacement);
+
+      const uBbox = boundingBox(placedU);
+      const uMin = boundingBoxMin(placedU);
+      const lidMin = boundingBoxMin(placedLid);
+      assert(lidMin.y > uMin.y + uBbox.height - 1e-6, 'Sanity check: the lid genuinely lands ABOVE the U-frame (reproducing the capping geometry), not somewhere unrelated');
+
+      const plateBbox = boundingBox(placedPlate);
+      const plateMin = boundingBoxMin(placedPlate);
+      const plateCenterX = plateMin.x + plateBbox.width / 2;
+      const plateCenterY = plateMin.y + plateBbox.height / 2;
+      const plateCenterInsideUBbox =
+        plateCenterX > uMin.x && plateCenterX < uMin.x + uBbox.width &&
+        plateCenterY > uMin.y && plateCenterY < uMin.y + uBbox.height;
+      assert(plateCenterInsideUBbox, 'The plate\'s placed center falls within the U-frame\'s own bbox — it genuinely dropped into the enclosed, lid-capped pocket, not just sitting elsewhere on the sheet');
+
+      assert(!polygonsCollide(placedU, placedPlate, cappedUSheet.spacing), 'Zero real collision between the U-frame\'s true outline and the plate nested in its capped pocket');
+      assert(!polygonsCollide(placedLid, placedPlate, cappedUSheet.spacing), 'Zero real collision between the lid\'s true outline and the plate nested in its capped pocket');
+      assert(!polygonsCollide(placedU, placedLid, cappedUSheet.spacing), 'Zero real collision between the U-frame and the lid capping it');
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // SUMMARY
   // ---------------------------------------------------------------------------
