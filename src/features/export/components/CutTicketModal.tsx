@@ -10,7 +10,7 @@ import { Button } from '@rapidtool/cad-ui';
 import { useNestStore } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
 import { buildFullParts } from '@/stores/buildFullParts';
-import { calculateSheetMetrics } from '@/utils/nestMetrics';
+import { calculateSheetMetrics, isMostlyRemnantSheet } from '@/utils/nestMetrics';
 import { placementToPathD } from '@/utils/svgPath';
 
 interface CutTicketModalProps {
@@ -41,6 +41,15 @@ export function CutTicketModal({ isOpen, onClose }: CutTicketModalProps) {
       sheetCount,
     });
   }, [currentSheet, activeSheetIndex, sheetWidth, sheetHeight, sheetSpacing, sheetBorderGap, sheetCount]);
+
+  // Every sheet's own yield, for the tab strip below — unlike `sheetMetrics`
+  // above (just the active sheet), the tab strip shows all sheets at once so
+  // it needs all of their yields to flag which ones are mostly leftover stock.
+  const mostlyRemnantBySheet = useMemo(() => {
+    if (!result) return [];
+    const sheetConfig = { width: sheetWidth, height: sheetHeight, spacing: sheetSpacing, borderGap: sheetBorderGap, sheetCount };
+    return result.sheets.map((sh, i) => isMostlyRemnantSheet(calculateSheetMetrics(sh, i, sheetConfig).grossYieldPct));
+  }, [result, sheetWidth, sheetHeight, sheetSpacing, sheetBorderGap, sheetCount]);
 
   // Placed count per part on current sheet & across all sheets
   const partStats = useMemo(() => {
@@ -104,11 +113,13 @@ export function CutTicketModal({ isOpen, onClose }: CutTicketModalProps) {
                     key={i}
                     type="button"
                     onClick={() => setActiveSheetIndex(i)}
+                    title={mostlyRemnantBySheet[i] ? 'Mostly leftover stock, not a real cutting job' : undefined}
                     className={`px-1.5 py-0.5 rounded text-xs font-mono font-medium ${
                       activeSheetIndex === i ? 'bg-primary text-primary-foreground' : 'hover:bg-secondary'
-                    }`}
+                    } ${mostlyRemnantBySheet[i] ? 'border border-dashed border-amber-500/60 text-amber-600 dark:text-amber-400' : ''}`}
                   >
                     #{i + 1}
+                    {mostlyRemnantBySheet[i] && <span className="ml-0.5">·R</span>}
                   </button>
                 ))}
               </div>

@@ -27,6 +27,11 @@ export interface SheetYieldMetrics {
   remnant: SheetRemnant | null;
 }
 
+/** A presentation cutoff, not a compute rule: below this yield, a sheet reads as leftover stock rather than a real cutting job. */
+export function isMostlyRemnantSheet(grossYieldPct: number, thresholdPct = 30): boolean {
+  return grossYieldPct < thresholdPct;
+}
+
 export interface JobYieldMetrics {
   sheets: SheetYieldMetrics[];
   totalSheets: number;

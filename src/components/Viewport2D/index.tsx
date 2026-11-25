@@ -36,9 +36,10 @@ import { holesCache } from '@/stores/holesCache';
 import { bendLinesCache } from '@/stores/bendLinesCache';
 import { ImportThumbnailGrid } from '@/features/import/components/ImportThumbnailGrid';
 import { QuantitiesWorkspace } from '@/features/quantities/components/QuantitiesWorkspace';
-import { calculateSheetMetrics } from '@/utils/nestMetrics';
+import { calculateSheetMetrics, isMostlyRemnantSheet } from '@/utils/nestMetrics';
 import { estimateRequiredSheets } from '@/utils/sheetCalculation';
 import { fitsSheetInSomeRotation, largestByMaxDimension } from '@/utils/sheetFit';
+import { nestUnits } from '@/utils/nestUnits';
 import { useNest } from '@/features/nest/hooks/useNest';
 import { useSvgPanZoom } from './useSvgPanZoom';
 import { usePreviewNest } from './usePreviewNest';
@@ -115,7 +116,7 @@ export function Viewport2D() {
   // alone reads as "this many parts total," which is wrong whenever any part's
   // real quantity is > 1. This total is only for the preview's own label.
   const totalRequestedInstances = useMemo(() => requestedParts.reduce((sum, p) => sum + p.quantity, 0), [requestedParts]);
-  const largestPart = useMemo(() => largestByMaxDimension(requestedParts), [requestedParts]);
+  const largestPart = useMemo(() => largestByMaxDimension(nestUnits(requestedParts)), [requestedParts]);
   const usableWidth = Math.max(0, sheet.width - 2 * sheet.borderGap);
   const usableHeight = Math.max(0, sheet.height - 2 * sheet.borderGap);
   const largestFits = useMemo(() => {
@@ -346,6 +347,9 @@ export function Viewport2D() {
                 </button>
                 <span className="text-muted-foreground tabular-nums font-mono text-[11px]">
                   Sheet {sheetIndex + 1} / {sheetsCount}
+                  {currentSheetMetrics && isMostlyRemnantSheet(currentSheetMetrics.grossYieldPct) && (
+                    <span className="ml-1 text-amber-600 dark:text-amber-400 font-sans font-semibold">— Remnant</span>
+                  )}
                 </span>
                 <button
                   type="button"
@@ -474,10 +478,9 @@ export function Viewport2D() {
                       y={sheetRemnant.primaryRemnant.y}
                       width={sheetRemnant.primaryRemnant.width}
                       height={sheetRemnant.primaryRemnant.height}
-                      fill="rgba(245, 158, 11, 0.12)"
-                      stroke="rgba(245, 158, 11, 0.7)"
-                      strokeWidth={1.5}
-                      strokeDasharray="8 4"
+                      fill="rgba(100, 116, 139, 0.45)"
+                      stroke="rgba(71, 85, 105, 0.9)"
+                      strokeWidth={2}
                       vectorEffect="non-scaling-stroke"
                     />
                     {/* Guillotine Shear Cutoff Line */}
@@ -500,10 +503,9 @@ export function Viewport2D() {
                     y={sheetRemnant.secondaryRemnant.y}
                     width={sheetRemnant.secondaryRemnant.width}
                     height={sheetRemnant.secondaryRemnant.height}
-                    fill="rgba(245, 158, 11, 0.08)"
-                    stroke="rgba(245, 158, 11, 0.5)"
-                    strokeWidth={1.5}
-                    strokeDasharray="8 4"
+                    fill="rgba(100, 116, 139, 0.35)"
+                    stroke="rgba(71, 85, 105, 0.7)"
+                    strokeWidth={2}
                     vectorEffect="non-scaling-stroke"
                   />
                 )}

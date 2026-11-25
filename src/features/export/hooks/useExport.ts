@@ -15,6 +15,7 @@ import { useSheetStore } from '@/stores/sheetStore';
 import { useRemnantStore } from '@/stores/remnantStore';
 import { geometryCache } from '@/stores/geometryCache';
 import { buildFullParts } from '@/stores/buildFullParts';
+import { calculateSheetMetrics, isMostlyRemnantSheet } from '@/utils/nestMetrics';
 
 type Status = 'idle' | 'exporting' | 'error';
 export type ExportFormat = 'dxf' | 'svg';
@@ -102,8 +103,28 @@ export function useExport() {
     try {
       const fullParts = buildFullParts(parts);
       const tabConfig: TabConfig = { enabled: tabsEnabled, tabCount, tabWidthMM };
-      const dxfOptions = { tabConfig, commonLineCutting };
+      // Embeds both RTK_SHEET_BOUNDARY round-trip layers so re-importing this
+      // export can restore Sheet Setup automatically: the working size
+      // placements were actually nested against (same as the cut geometry
+      // itself), AND the true physical stock size (remnantSheetConfig —
+      // already preTightenSize-aware, falls back to the working size itself
+      // when no tighten was ever applied) so Review/export yield stays
+      // correct after re-importing an already-tightened sheet.
+      const dxfOptions = {
+        tabConfig,
+        commonLineCutting,
+        sheetWidth: currentSheetConfig.width,
+        sheetHeight: currentSheetConfig.height,
+        physicalSheetWidth: remnantSheetConfig.width,
+        physicalSheetHeight: remnantSheetConfig.height,
+      };
       const remnants = getRemnantsForSheets();
+      // A sheet that's mostly leftover stock (few overflow parts, not a real
+      // cutting job) gets flagged in its own filename — same threshold the
+      // Viewport2D pager and CutTicketModal tab strip already use, so an
+      // operator unzipping the bundle sees it before opening the file.
+      const sheetFileSuffix = (i: number) =>
+        isMostlyRemnantSheet(calculateSheetMetrics(result.sheets[i], i, remnantSheetConfig).grossYieldPct) ? '-remnant' : '';
 
       if (exportFormat === 'dxf') {
         if (result.sheets.length === 1) {
@@ -112,7 +133,7 @@ export function useExport() {
         } else {
           const zip = new JSZip();
           result.sheets.forEach((_, i) => {
-            zip.file(`nest-sheet-${i + 1}.dxf`, writeDXF(result, fullParts, i, dxfOptions));
+            zip.file(`nest-sheet-${i + 1}${sheetFileSuffix(i)}.dxf`, writeDXF(result, fullParts, i, dxfOptions));
           });
           // Also bundle reusable remnants into zip if present
           remnants.forEach(({ sheetIndex, remnant }) => {
@@ -141,7 +162,7 @@ export function useExport() {
         } else {
           const zip = new JSZip();
           result.sheets.forEach((_, i) => {
-            zip.file(`nest-sheet-${i + 1}.svg`, writeSVG(result, fullParts, i, svgOptions));
+            zip.file(`nest-sheet-${i + 1}${sheetFileSuffix(i)}.svg`, writeSVG(result, fullParts, i, svgOptions));
           });
           // Also bundle remnants as DXF in remnants folder
           remnants.forEach(({ sheetIndex, remnant }) => {
@@ -161,7 +182,7 @@ export function useExport() {
       setStatus('error');
       setError(err instanceof Error ? err.message : String(err));
     }
-  }, [result, parts, sheetWidth, sheetHeight, sheetBorderGap, exportFormat, tabsEnabled, tabCount, tabWidthMM, commonLineCutting, getRemnantsForSheets, remnantSheetConfig, saveRemnantItem]);
+  }, [result, parts, sheetWidth, sheetHeight, sheetBorderGap, exportFormat, tabsEnabled, tabCount, tabWidthMM, commonLineCutting, getRemnantsForSheets, remnantSheetConfig, saveRemnantItem, currentSheetConfig]);
 
   const exportRemnantsOnly = useCallback(async () => {
     const remnants = getRemnantsForSheets();
