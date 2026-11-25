@@ -1834,11 +1834,17 @@ const LAHC_HISTORY_LENGTH = 5;
  * same spirit as this file's other tuned constants. Configurable via
  * `NestNFPOptions.timeBudgetMs` so a caller (or a test) can always override
  * this regardless of job size.
+ *
+ * Above 15 instances the budget is a ceiling, not a target: the search ends
+ * itself once it stalls (`lahcStagnationLimit`). It must be long enough for
+ * that to happen — each layout is a full re-placement (seconds cold, under a
+ * second warm), and a budget that only fits a handful of them returns
+ * whatever luck gave. Measurements: PROGRESS.md, session 42.
  */
 function defaultTimeBudgetMs(requested: number): number {
   if (requested <= 6) return 1500;
   if (requested <= 15) return 5000;
-  return 15000;
+  return 45000;
 }
 
 /**
@@ -1850,7 +1856,7 @@ function defaultTimeBudgetMs(requested: number): number {
  * still actively improving keeps going right up to the deadline regardless.
  *
  * Scales with job size — found directly, not assumed: a flat `10` cut a
- * real 30+ instance job off after only a few seconds of its full 15s
+ * real 30+ instance job off after only a few seconds of its full
  * budget, well before the search had actually converged (a larger job's
  * mutation space is bigger, so 10 non-improving tries in a row is far less
  * conclusive evidence of convergence than it is for a 10-instance job).
