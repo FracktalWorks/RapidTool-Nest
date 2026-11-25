@@ -11,6 +11,7 @@ import { useRemnantStore } from '@/stores/remnantStore';
 import { useNestStore } from '@/stores/nestStore';
 import { estimateRequiredSheets, recommendSheetSize } from '@/utils/sheetCalculation';
 import { fitsSheetInSomeRotation, largestByMaxDimension } from '@/utils/sheetFit';
+import { nestUnits } from '@/utils/nestUnits';
 import {
   SHEET_SIZE_PRESETS,
   MATERIAL_PRESETS,
@@ -94,7 +95,7 @@ export function SheetSetupStepContent() {
   const usableAreaM2 = (usableWidth * usableHeight) / 1_000_000;
 
   const requestedParts = useMemo(() => parts.filter((p) => p.quantity > 0), [parts]);
-  const largestPart = useMemo(() => largestByMaxDimension(requestedParts), [requestedParts]);
+  const largestPart = useMemo(() => largestByMaxDimension(nestUnits(requestedParts)), [requestedParts]);
   const largestFits = useMemo(() => {
     if (!largestPart) return true;
     return fitsSheetInSomeRotation(largestPart.bbox, usableWidth, usableHeight);

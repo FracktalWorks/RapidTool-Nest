@@ -7,6 +7,7 @@
 import type { NestResult } from '@rapidtool/nest-core';
 import type { PartMeta } from '@/stores/nestStore';
 import type { SheetState } from '@/stores/sheetStore';
+import { nestUnits } from './nestUnits';
 
 /**
  * Conservative packing-efficiency assumption (shelf/BLF-style packing
@@ -83,7 +84,8 @@ export function estimateRequiredSheets(
 
   const spacing = Math.max(0, sheet.spacing);
   let totalPartArea = 0;
-  for (const part of parts) {
+  // A nest-sheet export occupies its whole block, not the sum of its members.
+  for (const part of nestUnits(parts)) {
     if (part.quantity <= 0) continue;
     const partW = part.bbox.width + spacing;
     const partH = part.bbox.height + spacing;

@@ -13,6 +13,7 @@ import { useNestStore, registerActiveNestCancel, cancelActiveNestRun } from '@/s
 import { useSheetStore } from '@/stores/sheetStore';
 import { buildFullParts } from '@/stores/buildFullParts';
 import { fitsSheetInSomeRotation, largestByMaxDimension } from '@/utils/sheetFit';
+import { nestUnits } from '@/utils/nestUnits';
 import { runNestInWorker } from '../worker/runNestInWorker';
 
 type Status = 'idle' | 'running' | 'success' | 'error' | 'cancelled';
@@ -64,7 +65,7 @@ export function useNest() {
     // itself uses (src/utils/sheetFit.ts) so the two can't disagree. Checked
     // against the *usable* area (inside the border gap), matching what
     // nestBLF itself actually places into.
-    const largest = largestByMaxDimension(requestedParts)!;
+    const largest = largestByMaxDimension(nestUnits(requestedParts))!;
     const usableWidth = Math.max(0, currentSheet.width - 2 * currentSheet.borderGap);
     const usableHeight = Math.max(0, currentSheet.height - 2 * currentSheet.borderGap);
     if (!fitsSheetInSomeRotation(largest.bbox, usableWidth, usableHeight)) {

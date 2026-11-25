@@ -5,6 +5,7 @@ import { AlertTriangle, CheckCircle2, Sparkles, Plus, Layers } from 'lucide-reac
 import { useNestStore } from '@/stores/nestStore';
 import { useSheetStore, type SheetState } from '@/stores/sheetStore';
 import { estimateRequiredSheets } from '@/utils/sheetCalculation';
+import { nestUnits } from '@/utils/nestUnits';
 import { calculateJobMetrics } from '@/utils/nestMetrics';
 import type { NestResult } from '@rapidtool/nest-core';
 import { useNest } from '../hooks/useNest';
@@ -91,8 +92,10 @@ export function NestStepContent() {
     })),
   );
 
+  // Counted in nesting units — a nest-sheet export is one rigid block to the
+  // engine (src/utils/rigidGroups.ts), not its dozens of member parts.
   const totalRequested = useMemo(
-    () => parts.reduce((sum, p) => sum + Math.max(0, p.quantity), 0),
+    () => nestUnits(parts).reduce((sum, p) => sum + Math.max(0, p.quantity), 0),
     [parts],
   );
 

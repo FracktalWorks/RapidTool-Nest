@@ -7,13 +7,13 @@
  * it's independently unit-testable without rendering a hook or mocking a
  * Worker.
  */
-import type { Part } from '@rapidtool/nest-core';
 import type { PartMeta } from './nestStore';
+import type { NestablePart } from '@/utils/rigidGroups';
 import { geometryCache } from './geometryCache';
 import { holesCache } from './holesCache';
 import { bendLinesCache } from './bendLinesCache';
 
-export function buildFullParts(parts: PartMeta[]): Part[] {
+export function buildFullParts(parts: PartMeta[]): NestablePart[] {
   return parts.map((meta) => ({
     ...meta,
     outline: geometryCache.get(meta.id) ?? [],

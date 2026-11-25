@@ -34,6 +34,8 @@ export interface SerializedPart {
   bbox: { width: number; height: number };
   quantity: number;
   rotationAllowed: number[] | 'free';
+  /** Shared by every part of one re-imported nest-sheet export, which nests as one rigid block. Omitted for ordinary parts. */
+  groupId?: string;
 }
 
 export interface SerializedSheet {

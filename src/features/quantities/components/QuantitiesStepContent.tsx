@@ -9,10 +9,12 @@ import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
 import { bendLinesCache } from '@/stores/bendLinesCache';
 import { PartThumbnail } from '@/components/PartThumbnail';
+import { FileDrawing } from '@/components/FileDrawing';
+import { groupShapes } from '@/utils/nestUnits';
 import { ALL_RIGHT_ANGLES, isRotationEnabled, useQuantities } from '../hooks/useQuantities';
 
 export function QuantitiesStepContent() {
-  const { parts, setQuantity, setRotationAllowed, setAllQuantities, setAllRotationAllowed, allCanRotate } = useQuantities();
+  const { parts, storeParts, setQuantity, setRotationAllowed, setAllQuantities, setAllRotationAllowed, allCanRotate } = useQuantities();
 
   if (parts.length === 0) {
     return <div className="p-4 text-sm text-muted-foreground">Import a part first.</div>;
@@ -24,7 +26,7 @@ export function QuantitiesStepContent() {
       <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-card/60 p-2.5 text-xs">
         <div className="flex items-center justify-between text-muted-foreground font-medium">
           <span>Batch Actions</span>
-          <span>{parts.length} parts</span>
+          <span>{parts.length} item{parts.length === 1 ? '' : 's'}</span>
         </div>
         <div className="flex items-center gap-1.5 pt-1">
           <span className="text-muted-foreground text-[11px]">Set all qty:</span>
@@ -82,13 +84,17 @@ export function QuantitiesStepContent() {
           return (
             <Card key={part.id} className="p-3 space-y-2.5">
               <div className="flex items-center gap-2">
-                <PartThumbnail
-                  outline={outline}
-                  holes={holes}
-                  bendLines={bendLines}
-                  size={36}
-                  className="shrink-0"
-                />
+                {part.groupId ? (
+                  <FileDrawing shapes={groupShapes(storeParts, part.groupId)} className="h-9 w-9 shrink-0" />
+                ) : (
+                  <PartThumbnail
+                    outline={outline}
+                    holes={holes}
+                    bendLines={bendLines}
+                    size={36}
+                    className="shrink-0"
+                  />
+                )}
                 <div className="flex-1 min-w-0">
                   <p
                     className="text-xs font-medium text-foreground truncate"
@@ -98,6 +104,7 @@ export function QuantitiesStepContent() {
                   </p>
                   <p className="text-[11px] text-muted-foreground tabular-nums">
                     {part.bbox.width.toFixed(1)} × {part.bbox.height.toFixed(1)} mm
+                    {part.groupId && ' · nested sheet, moves as one block'}
                   </p>
                 </div>
               </div>

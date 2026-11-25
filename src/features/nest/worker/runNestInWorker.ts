@@ -13,7 +13,8 @@
  * at all: `cancel()` just terminates the worker outright, something a
  * blocked main thread could never offer.
  */
-import type { NestResult, Part, SheetConfig } from '@rapidtool/nest-core';
+import type { NestResult, SheetConfig } from '@rapidtool/nest-core';
+import { collapseRigidGroups, type NestablePart } from '@/utils/rigidGroups';
 import type { NestRequest, NestWorkerResponse } from './protocol';
 
 export interface NestRun {
@@ -21,7 +22,10 @@ export interface NestRun {
   cancel: () => void;
 }
 
-export function runNestInWorker(parts: Part[], sheet: SheetConfig, algorithm?: 'blf' | 'nfp'): NestRun {
+export function runNestInWorker(parts: NestablePart[], sheet: SheetConfig, algorithm?: 'blf' | 'nfp'): NestRun {
+  // A nest-sheet export nests as one rigid block (src/utils/rigidGroups.ts) —
+  // the engine only ever sees its proxy, and every caller only its members.
+  const { nestParts, expand } = collapseRigidGroups(parts);
   const worker = new Worker(new URL('./nest.worker.ts', import.meta.url), { type: 'module' });
   let settled = false;
 
@@ -30,7 +34,7 @@ export function runNestInWorker(parts: Part[], sheet: SheetConfig, algorithm?: '
       if (settled) return;
       settled = true;
       worker.terminate();
-      if (event.data.type === 'success') resolve(event.data.result);
+      if (event.data.type === 'success') resolve(expand(event.data.result));
       else reject(new Error(event.data.message));
     };
     worker.onerror = (event) => {
@@ -48,7 +52,7 @@ export function runNestInWorker(parts: Part[], sheet: SheetConfig, algorithm?: '
       sheetCount: sheet.sheetCount,
       bendClearance: sheet.bendClearance,
     };
-    const request: NestRequest = { parts, sheet: cleanSheet, algorithm };
+    const request: NestRequest = { parts: nestParts, sheet: cleanSheet, algorithm };
     worker.postMessage(request);
   });
 

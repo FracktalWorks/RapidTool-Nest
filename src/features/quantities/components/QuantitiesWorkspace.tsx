@@ -11,10 +11,12 @@ import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
 import { bendLinesCache } from '@/stores/bendLinesCache';
 import { PartThumbnail } from '@/components/PartThumbnail';
+import { FileDrawing } from '@/components/FileDrawing';
+import { groupShapes } from '@/utils/nestUnits';
 import { ALL_RIGHT_ANGLES, isRotationEnabled, useQuantities } from '../hooks/useQuantities';
 
 export function QuantitiesWorkspace() {
-  const { parts, setQuantity, setRotationAllowed, setAllQuantities, setAllRotationAllowed, allCanRotate } = useQuantities();
+  const { parts, storeParts, setQuantity, setRotationAllowed, setAllQuantities, setAllRotationAllowed, allCanRotate } = useQuantities();
 
   const [search, setSearch] = useState('');
 
@@ -49,7 +51,7 @@ export function QuantitiesWorkspace() {
           {/* Summary Readout */}
           <div className="flex items-center gap-2 text-xs">
             <span className="font-semibold text-foreground">
-              {parts.length} distinct part{parts.length === 1 ? '' : 's'}
+              {parts.length} item{parts.length === 1 ? '' : 's'}
             </span>
             <span className="text-muted-foreground">·</span>
             <Badge variant="secondary" className="font-mono text-xs">
@@ -130,13 +132,17 @@ export function QuantitiesWorkspace() {
               >
                 {/* Visual Preview */}
                 <div className="relative flex h-44 shrink-0 items-center justify-center bg-background/80 p-4 border-b border-border/60">
-                  <PartThumbnail
-                    outline={outline}
-                    holes={holes}
-                    bendLines={bendLines}
-                    size={150}
-                    className="h-36 w-36 max-h-full max-w-full"
-                  />
+                  {part.groupId ? (
+                    <FileDrawing shapes={groupShapes(storeParts, part.groupId)} className="h-36 w-full" />
+                  ) : (
+                    <PartThumbnail
+                      outline={outline}
+                      holes={holes}
+                      bendLines={bendLines}
+                      size={150}
+                      className="h-36 w-36 max-h-full max-w-full"
+                    />
+                  )}
                   {/* Badges Overlay */}
                   <div className="absolute top-2 left-2 flex items-center gap-1.5">
                     <Badge variant="outline" className="text-[10px] bg-card/80">
@@ -172,6 +178,11 @@ export function QuantitiesWorkspace() {
                     <p className="mt-0.5 text-xs text-muted-foreground font-mono">
                       {part.bbox.width.toFixed(1)} × {part.bbox.height.toFixed(1)} mm
                     </p>
+                    {part.groupId && (
+                      <p className="mt-0.5 text-[11px] text-muted-foreground">
+                        Nested sheet · {storeParts.filter((p) => p.groupId === part.groupId).length} parts, moves as one block
+                      </p>
+                    )}
                   </div>
 
                   {/* Quantity Stepper */}

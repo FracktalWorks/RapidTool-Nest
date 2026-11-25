@@ -16,6 +16,8 @@ export interface PartMeta {
   bbox: { width: number; height: number };
   quantity: number;
   rotationAllowed: number[] | 'free';
+  /** Set on every part read from one nest-sheet export (the file name): the file nests as one rigid block — see src/utils/rigidGroups.ts. */
+  groupId?: string;
 }
 
 interface NestState {
