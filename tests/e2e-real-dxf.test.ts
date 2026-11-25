@@ -2044,6 +2044,103 @@ async function runEndToEndTests() {
     }
   }
 
+  console.log('\n--- SUITE 24: nestNFP Never Double-Books a Hole Between packLargestIntoHostHoles and rescueIntoHoles ---');
+  {
+    // Real collision bug (session 42, found from a live user-reported real
+    // job): `rescueIntoHoles` (a post-pass at the end of each `runOneNfpPass`)
+    // had no exclusion for a host whose hole `packLargestIntoHostHoles`
+    // (inline, during the main placement loop, earlier in the SAME pass)
+    // already packed guests into — each is its own fresh
+    // `packInstancesIntoHost` call with no memory of the other's placements,
+    // so `rescueIntoHoles` could re-discover the same hole as empty and place
+    // something directly on top of what's already there. Reproduced first
+    // against the real DXF job (confirmed via true-outline overlap check)
+    // before being engineered down to this deterministic synthetic case.
+    //
+    // Same 300x300 host / 200x200 hole shape as SUITE 17 (already a proven
+    // configuration). Two "row" guests (185x85 each) exactly fill the
+    // hole via `packLargestIntoHostHoles`'s own single call (row 1, then a
+    // new row 2) with no room left for a third. A third guest (185x80) is
+    // engineered to fail INSIDE that same combined call (no row/new-row has
+    // room left) but to fit easily in a hole that's entirely empty — exactly
+    // the asymmetry that lets `rescueIntoHoles`'s later, unprotected call
+    // double-book it. The main sheet is sized with no slack beyond the host's
+    // own footprint, so the third guest has nowhere else to go and must
+    // either land safely in the hole or go correctly unplaced — never overlap
+    // what's already there.
+    const dbHostOutline: Polygon = [
+      { x: 0, y: 0 }, { x: 300, y: 0 }, { x: 300, y: 300 }, { x: 0, y: 300 },
+    ];
+    const dbHostHole: Polygon = [
+      { x: 50, y: 50 }, { x: 250, y: 50 }, { x: 250, y: 250 }, { x: 50, y: 250 },
+    ];
+    const dbHostPart: Part = {
+      id: 'suite24-host',
+      sourceFileName: 'DoubleBookHost.dxf',
+      outline: dbHostOutline,
+      holes: [dbHostHole],
+      bbox: { width: 300, height: 300 },
+      quantity: 1,
+      rotationAllowed: [0],
+    };
+    const dbRowGuestOutline: Polygon = [{ x: 0, y: 0 }, { x: 185, y: 0 }, { x: 185, y: 85 }, { x: 0, y: 85 }];
+    const dbRowGuestParts: Part[] = [0, 1].map((i) => ({
+      id: `suite24-row-${i}`,
+      sourceFileName: `DoubleBookRow${i}.dxf`,
+      outline: dbRowGuestOutline,
+      bbox: { width: 185, height: 85 },
+      quantity: 1,
+      rotationAllowed: [0],
+    }));
+    const dbOverflowGuestOutline: Polygon = [{ x: 0, y: 0 }, { x: 185, y: 0 }, { x: 185, y: 80 }, { x: 0, y: 80 }];
+    const dbOverflowGuestPart: Part = {
+      id: 'suite24-overflow',
+      sourceFileName: 'DoubleBookOverflow.dxf',
+      outline: dbOverflowGuestOutline,
+      bbox: { width: 185, height: 80 },
+      quantity: 1,
+      rotationAllowed: [0],
+    };
+    const dbSheet: SheetConfig = { width: 320, height: 305, spacing: 3, borderGap: 0, sheetCount: 1 };
+
+    const dbParts = [dbHostPart, ...dbRowGuestParts, dbOverflowGuestPart];
+    const dbPartsById = new Map(dbParts.map((p) => [p.id, p]));
+    // Forced anchor-pass-only (no LAHC perturbation) — this test's whole
+    // point is to deterministically trigger a specific internal sequencing
+    // (packLargestIntoHostHoles's pool happening to leave the overflow guest
+    // behind), which a perturbed ordering could sidestep entirely.
+    const dbResult = await nestNFP(dbParts, dbSheet, { timeBudgetMs: 1 });
+
+    assert(dbResult.sheets.length === 1, 'Everything that placed fit on a single sheet');
+    const dbPlacements = dbResult.sheets[0].placements;
+    const dbRowPlacements = dbPlacements.filter((p) => p.partId.startsWith('suite24-row-'));
+    assert(dbRowPlacements.length === 2 && dbRowPlacements.every((p) => p.nestedInHoleOfPartId === dbHostPart.id), 'Both row guests landed in the host\'s hole via packLargestIntoHostHoles');
+
+    const dbOverflowPlacement = dbPlacements.find((p) => p.partId === dbOverflowGuestPart.id);
+    // The fix's own documented tradeoff: a host already touched this pass is
+    // excluded from rescue ENTIRELY (lost capacity, never a safety issue) —
+    // so the overflow guest going correctly unplaced here is the fix working
+    // as intended, not a missed assertion.
+    assert(dbResult.placed === 3 && dbResult.requested === 4 && dbOverflowPlacement === undefined, `The overflow guest is correctly left unplaced rather than double-booked into the already-used hole (placed: ${dbResult.placed}/${dbResult.requested})`);
+
+    const dbOutlines = dbPlacements.map((pl) => ({
+      partId: pl.partId,
+      nested: pl.nestedInHoleOfPartId,
+      outline: reconstructPlacedOutline(dbPartsById.get(pl.partId)!, pl),
+    }));
+    let dbCollisionCount = 0;
+    for (let i = 0; i < dbOutlines.length; i++) {
+      for (let j = i + 1; j < dbOutlines.length; j++) {
+        const a = dbOutlines[i];
+        const b = dbOutlines[j];
+        const isHostChildPair = (a.nested === b.partId && b.partId === dbHostPart.id) || (b.nested === a.partId && a.partId === dbHostPart.id);
+        if (isHostChildPair) continue;
+        if (polygonsCollide(a.outline, b.outline, dbSheet.spacing)) dbCollisionCount++;
+      }
+    }
+    assert(dbCollisionCount === 0, 'Zero real collisions among any placements, including the two guests sharing the same host hole');
+  }
+
   // ---------------------------------------------------------------------------
   // SUMMARY
   // ---------------------------------------------------------------------------

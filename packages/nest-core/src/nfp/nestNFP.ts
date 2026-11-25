@@ -1011,9 +1011,22 @@ function rescueIntoHoles(
   sheet: SheetConfig,
   epsilon: number,
   baseSimplifiedCache: Map<string, Polygon>,
+  hostsAlreadyTouched: Set<Placement> | undefined,
 ): { placedCount: number; hostsUsed: Set<Placement> } {
   if (unplacedInstances.length === 0) return { placedCount: 0, hostsUsed: new Set() };
-  const results = subNestIntoHoles(state.placements, parts, unplacedInstances, sheet);
+  // Same reasoning as `backfillTopIntoHoles`'s own `hostsAlreadyTouched`
+  // exclusion, applied here too: `packLargestIntoHostHoles` runs earlier in
+  // THIS SAME pass's main loop and may have already packed one or more
+  // instances into a host's hole — `subNestIntoHoles` has no memory of that
+  // (a fresh `packInstancesIntoHost` call per invocation, see that
+  // function's own doc comment), so without this filter it can re-discover
+  // the same hole as empty and place something directly on top of what's
+  // already there. A real collision this caused was confirmed directly
+  // (real DXF job, true-outline overlap check) before this fix.
+  const availableHosts = hostsAlreadyTouched
+    ? state.placements.filter((p) => !hostsAlreadyTouched.has(p))
+    : state.placements;
+  const results = subNestIntoHoles(availableHosts, parts, unplacedInstances, sheet);
   if (results.length === 0) return { placedCount: 0, hostsUsed: new Set() };
 
   const converted = results.map((r) => {
@@ -1293,7 +1306,7 @@ function runOneNfpPass(
 
   for (const state of sheetsState) {
     if (unplacedInstances.length === 0) break;
-    const rescued = rescueIntoHoles(state, parts, unplacedInstances, usableSheet, epsilon, baseSimplifiedCache);
+    const rescued = rescueIntoHoles(state, parts, unplacedInstances, usableSheet, epsilon, baseSimplifiedCache, hostsAlreadyTouched.get(state));
     placedCount += rescued.placedCount;
     recordHostsTouched(state, rescued.hostsUsed);
   }
