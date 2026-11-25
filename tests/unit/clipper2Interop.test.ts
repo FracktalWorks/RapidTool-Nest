@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import { ensureClipper2ModuleLoaded, unionPolygons2, differencePolygons2 } from '../packages/nest-core/src/nfp/clipper2Interop';
-import { area } from '../packages/nest-core/src/geometry/polygon';
+import { ensureClipper2ModuleLoaded, unionPolygons2, differencePolygons2 } from '../../packages/nest-core/src/nfp/clipper2Interop';
+import { area } from '../../packages/nest-core/src/geometry/polygon';
 
-// Mirrors tests/clipperInterop.test.ts's unionPolygons/differencePolygons cases
+// Mirrors tests/unit/clipperInterop.test.ts's unionPolygons/differencePolygons cases
 // exactly, against the clipper2-wasm replacements that migrated `nestNFP.ts`'s
 // `findBestFit` hot path — same inputs, same expected areas, confirming fill-rule
 // and empty-clip parity between the two engines.

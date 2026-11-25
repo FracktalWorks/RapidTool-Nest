@@ -27,7 +27,7 @@
  * `findBestFit` only calls `differencePolygons2`, never `unionPolygons2`
  * composed in front of it — see `differencePolygons2`'s own comment below
  * for why the two must never be chained. `unionPolygons2` remains exported
- * as a standalone primitive (`tests/clipper2Interop.test.ts`) for a caller
+ * as a standalone primitive (`tests/unit/clipper2Interop.test.ts`) for a caller
  * that needs a real union and doesn't feed the result back through
  * `differencePolygons2`.
  */

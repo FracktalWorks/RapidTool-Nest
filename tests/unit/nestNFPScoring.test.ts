@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { scoreCandidate, buildConcaveHostSeeds, outlineAlignmentSegments, computeAlignedEdgeLength } from '../packages/nest-core/src/nfp/nestNFP';
-import type { Instance } from '../packages/nest-core/src/algorithms/placementUtils';
+import { scoreCandidate, buildConcaveHostSeeds, outlineAlignmentSegments, computeAlignedEdgeLength } from '../../packages/nest-core/src/nfp/nestNFP';
+import type { Instance } from '../../packages/nest-core/src/algorithms/placementUtils';
 
 /**
  * Isolated unit test of `scoreCandidate`'s `INTRUSION_MIN_AREA_FRACTION`
@@ -77,7 +77,7 @@ describe('scoreCandidate — INTRUSION_MIN_AREA_FRACTION gate', () => {
  * Tests the SEED-BUILDING logic directly, since proving seeding specifically
  * (as opposed to LAHC's own random mutation) caused a given end-to-end
  * result isn't practical to isolate through the full `nestNFP()` entry
- * point — see `tests/e2e-real-dxf.test.ts`'s own concave-host-seeding suite
+ * point — see `tests/real-dxf/e2e-real-dxf.test.ts`'s own concave-host-seeding suite
  * for the end-to-end demonstration.
  */
 describe('buildConcaveHostSeeds', () => {
@@ -131,7 +131,7 @@ describe('buildConcaveHostSeeds', () => {
  * rectangle's own best-compaction corner and its best-alignment corner
  * coincide in practice) — same "test the primitive directly" rationale as
  * the `scoreCandidate`/`buildConcaveHostSeeds` suites above. The real,
- * permanent end-to-end lock-in is SUITE 23b in `tests/e2e-real-dxf.test.ts`
+ * permanent end-to-end lock-in is SUITE 23b in `tests/real-dxf/e2e-real-dxf.test.ts`
  * (flush, zero-gap placement into a stepped skyline).
  */
 describe('outlineAlignmentSegments', () => {

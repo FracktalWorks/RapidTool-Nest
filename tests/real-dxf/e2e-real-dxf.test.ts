@@ -36,20 +36,20 @@ import {
   findSheetCommonCuts,
   DEFAULT_BEND_CLEARANCE_MM,
   area,
-} from '../packages/nest-core/src/index.ts';
+} from '../../packages/nest-core/src/index.ts';
 // Not yet on the public barrel — app wiring (`NestStepContent.tsx`,
 // `nest.worker.ts`) imports it directly from this path too.
-import { nestNFP } from '../packages/nest-core/src/nfp/nestNFP.ts';
-import type { Part, SheetConfig, Placement, Polygon, NestResult } from '../packages/nest-core/src/types.ts';
-import { geometryCache } from '../src/stores/geometryCache.ts';
-import { holesCache } from '../src/stores/holesCache.ts';
-import { bendLinesCache } from '../src/stores/bendLinesCache.ts';
-import { calculateJobMetrics } from '../src/utils/nestMetrics.ts';
-import { fitsSheetInSomeRotation } from '../src/utils/sheetFit.ts';
+import { nestNFP } from '../../packages/nest-core/src/nfp/nestNFP.ts';
+import type { Part, SheetConfig, Placement, Polygon, NestResult } from '../../packages/nest-core/src/types.ts';
+import { geometryCache } from '../../src/stores/geometryCache.ts';
+import { holesCache } from '../../src/stores/holesCache.ts';
+import { bendLinesCache } from '../../src/stores/bendLinesCache.ts';
+import { calculateJobMetrics } from '../../src/utils/nestMetrics.ts';
+import { fitsSheetInSomeRotation } from '../../src/utils/sheetFit.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const FIXTURES_DIR = path.join(__dirname, 'fixtures');
+const FIXTURES_DIR = path.join(__dirname, '..', 'fixtures');
 
 let testsPassed = 0;
 let testsFailed = 0;
@@ -92,7 +92,7 @@ function reconstructPlacedOutline(part: Part, placement: Placement): Polygon {
  * This deliberately bypasses the parser's own hole/part classification for
  * this file — the import pipeline correctly resolves it to one part with 84
  * real holes via the even-odd containment rule (see
- * `tests/nestedArtworkContainment.test.ts`), which is the behavior a user
+ * `tests/unit/nestedArtworkContainment.test.ts`), which is the behavior a user
  * actually sees. This helper exists only so the nesting-engine stress tests
  * can keep exercising ~85 real complex shapes without that depending on, or
  * asserting anything about, this file's correct part/hole classification.
@@ -338,7 +338,7 @@ async function runEndToEndTests() {
   // (the same one every real nesting/CAM tool uses — Clipper's PolyTree,
   // SVGnest/Deepnest's nesting tree) resolves that unconditionally to one
   // part with 84 real holes, not 85 independent parts — see
-  // `tests/nestedArtworkContainment.test.ts` for the dedicated regression
+  // `tests/unit/nestedArtworkContainment.test.ts` for the dedicated regression
   // coverage of that rule itself.
   assert(parsedMosaic.parts.length === 1, `Bauhaus mosaic DXF resolves to one composite part (got ${parsedMosaic.parts.length})`);
   assert((parsedMosaic.parts[0].holes ?? []).length === 84, `Composite part carries all 84 nested loops as real holes (got ${(parsedMosaic.parts[0].holes ?? []).length})`);

@@ -258,7 +258,7 @@ const SCORE_EPSILON_EDGE_ALIGN = 1.5;
  * Every long straight edge of `outline`, paired with its length and unit
  * direction — used both to generate flush-alignment snap candidates (Phase
  * A) and to score genuine edge-alignment against placed neighbors/borders
- * (`scoreCandidate`). Exported for `tests/nestNFPScoring.test.ts` only, same
+ * (`scoreCandidate`). Exported for `tests/unit/nestNFPScoring.test.ts` only, same
  * "internal heuristic, not part of the package's real contract" status as
  * `scoreCandidate` itself — not on the public `@rapidtool/nest-core` barrel.
  */
@@ -357,7 +357,7 @@ function generateEdgeAlignSnapPoints(
  * duplicating the projection/distance math — see that function's own
  * comment for why it generalizes cleanly to a non-zero offset.
  *
- * Exported for `tests/nestNFPScoring.test.ts` only — same "internal
+ * Exported for `tests/unit/nestNFPScoring.test.ts` only — same "internal
  * heuristic, not part of the package's real contract" status as
  * `scoreCandidate` itself.
  */
@@ -502,7 +502,7 @@ const HEIGHT_TIE_EPSILON_MM = 1;
  * safety-grown outline instead of the true one doesn't matter here the way
  * it does in `verifyNoRealCollision`.
  *
- * Exported for `tests/nestNFPScoring.test.ts` only — a direct, isolated unit
+ * Exported for `tests/unit/nestNFPScoring.test.ts` only — a direct, isolated unit
  * test of `INTRUSION_MIN_AREA_FRACTION`'s gating arithmetic, since the
  * floating-part bug it fixes depends on exact candidate-pool/band
  * interactions that are impractical to force deterministically through the
@@ -1694,7 +1694,7 @@ function insertAfterIndex(ordering: Instance[], toInsert: Instance, afterIndex: 
  * a seed built from a merely-slightly-concave instance wouldn't expose any
  * real cavity worth testing, and would just cost a pass for no benefit.
  *
- * Exported for `tests/nestNFPScoring.test.ts` only — a direct, isolated
+ * Exported for `tests/unit/nestNFPScoring.test.ts` only — a direct, isolated
  * unit test of the gating/seed-construction logic, same reasoning as
  * `scoreCandidate`'s own export. Not on the public barrel.
  */

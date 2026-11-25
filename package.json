@@ -11,7 +11,7 @@
     "build": "vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "test": "tsx --tsconfig ./tsconfig.app.json tests/e2e-real-dxf.test.ts",
+    "test": "tsx --tsconfig ./tsconfig.app.json tests/real-dxf/e2e-real-dxf.test.ts",
     "test:unit": "vitest run",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",

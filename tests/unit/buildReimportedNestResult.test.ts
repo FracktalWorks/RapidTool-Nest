@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { buildReimportedNestResult } from '../src/utils/buildReimportedNestResult';
-import type { PartEntry } from '../src/features/import/utils/ingestParsedParts';
-import type { Polygon } from '../packages/nest-core/src/types';
+import { buildReimportedNestResult } from '../../src/utils/buildReimportedNestResult';
+import type { PartEntry } from '../../src/features/import/utils/ingestParsedParts';
+import type { Polygon } from '../../packages/nest-core/src/types';
 
 const rect = (x: number, y: number, w: number, h: number): Polygon => [
   { x, y },

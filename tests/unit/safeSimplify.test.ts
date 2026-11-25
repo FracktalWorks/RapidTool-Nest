@@ -1,12 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { simplifyOutlineSafe, nfpEpsilonForSpacing } from '../packages/nest-core/src/nfp/safeSimplify';
-import { pointInPolygon, pointToSegmentDistance } from '../packages/nest-core/src/geometry/polygon';
-import { parseDXF } from '../packages/nest-core/src/dxf/parser';
-import type { Polygon } from '../packages/nest-core/src/types';
+import { simplifyOutlineSafe, nfpEpsilonForSpacing } from '../../packages/nest-core/src/nfp/safeSimplify';
+import { pointInPolygon, pointToSegmentDistance } from '../../packages/nest-core/src/geometry/polygon';
+import { parseDXF } from '../../packages/nest-core/src/dxf/parser';
+import type { Polygon } from '../../packages/nest-core/src/types';
 
-const FIXTURES_DIR = join(__dirname, 'fixtures');
+const FIXTURES_DIR = join(__dirname, '..', 'fixtures');
 
 function loadOutline(fileName: string): Polygon {
   const content = readFileSync(join(FIXTURES_DIR, fileName), 'utf-8');

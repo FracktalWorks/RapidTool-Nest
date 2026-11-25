@@ -28,7 +28,7 @@ import { useImportedFiles } from '../hooks/useImportedFiles';
  * a single malformed/huge file.
  *
  * 50MB, not 5MB: this path also re-imports this app's own nest-sheet
- * exports (tests/sourceLayerRoundtrip.test.ts), which routinely exceed 5MB
+ * exports (tests/unit/sourceLayerRoundtrip.test.ts), which routinely exceed 5MB
  * once holes/tabs/common-cut lines are in verbose ASCII R12 DXF.
  */
 const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024;

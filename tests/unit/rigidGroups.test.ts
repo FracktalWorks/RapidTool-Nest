@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { collapseRigidGroups, type NestablePart } from '../src/utils/rigidGroups';
-import { centroid, rotateAbout, translate } from '../packages/nest-core/src/geometry/polygon';
-import type { NestResult, Placement, Polygon } from '../packages/nest-core/src/types';
+import { collapseRigidGroups, type NestablePart } from '../../src/utils/rigidGroups';
+import { centroid, rotateAbout, translate } from '../../packages/nest-core/src/geometry/polygon';
+import type { NestResult, Placement, Polygon } from '../../packages/nest-core/src/types';
 
 const rect = (x: number, y: number, w: number, h: number): Polygon => [
   { x, y },

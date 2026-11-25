@@ -7,8 +7,8 @@ import {
   unionPolygons,
   differencePolygons,
   CLIPPER_SCALE,
-} from '../packages/nest-core/src/nfp/clipperInterop';
-import { area } from '../packages/nest-core/src/geometry/polygon';
+} from '../../packages/nest-core/src/nfp/clipperInterop';
+import { area } from '../../packages/nest-core/src/geometry/polygon';
 
 describe('clipperInterop', () => {
   it('loads clipper-lib and runs a trivial offset + Minkowski-sum round trip', () => {

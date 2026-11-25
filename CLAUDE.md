@@ -122,8 +122,8 @@ npx tsc -b --noEmit       # typecheck — the `-b` matters, a bare `tsc --noEmit
 npm run lint              # eslint
 npm run dev                # vite dev server
 npm run build              # vite build
-npm test                   # the real-DXF end-to-end suite (tests/e2e-real-dxf.test.ts) — custom script, not a test runner
-npm run test:unit          # vitest — small, focused unit tests (tests/*.test.ts, excluding the above)
+npm test                   # the real-DXF end-to-end suite (tests/real-dxf/e2e-real-dxf.test.ts) — custom script, not a test runner
+npm run test:unit          # vitest — small, focused unit tests (tests/unit/*.test.ts)
 npm run test:e2e           # Playwright — tests/e2e/*.spec.ts, drives the real app in a browser
 ```
 

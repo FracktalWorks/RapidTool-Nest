@@ -2,11 +2,11 @@
 // Invariant-2 caches) — the thing nest-core's own tests can never exercise,
 // since they construct Part objects directly.
 import { describe, it, expect, beforeEach } from 'vitest';
-import { buildFullParts } from '../src/stores/buildFullParts';
-import { geometryCache } from '../src/stores/geometryCache';
-import { holesCache } from '../src/stores/holesCache';
-import { bendLinesCache } from '../src/stores/bendLinesCache';
-import type { PartMeta } from '../src/stores/nestStore';
+import { buildFullParts } from '../../src/stores/buildFullParts';
+import { geometryCache } from '../../src/stores/geometryCache';
+import { holesCache } from '../../src/stores/holesCache';
+import { bendLinesCache } from '../../src/stores/bendLinesCache';
+import type { PartMeta } from '../../src/stores/nestStore';
 
 describe('buildFullParts', () => {
   beforeEach(() => {

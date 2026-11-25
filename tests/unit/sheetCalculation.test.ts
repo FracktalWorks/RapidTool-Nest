@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import type { NestResult } from '@rapidtool/nest-core';
-import { estimateRequiredSheets, recommendSheetSize, type SheetSizeOption } from '../src/utils/sheetCalculation';
-import type { PartMeta } from '../src/stores/nestStore';
-import type { SheetState } from '../src/stores/sheetStore';
+import { estimateRequiredSheets, recommendSheetSize, type SheetSizeOption } from '../../src/utils/sheetCalculation';
+import type { PartMeta } from '../../src/stores/nestStore';
+import type { SheetState } from '../../src/stores/sheetStore';
 
 describe('estimateRequiredSheets', () => {
   const dummySheet: SheetState = {

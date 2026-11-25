@@ -8,7 +8,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { parseDXF, nestBLF, writeDXF, inspectDXFLayers, type Part } from '@rapidtool/nest-core';
 
-const FIXTURE = join(__dirname, 'fixtures', 'Top_Plate_Sheet_Metal_Section_T_1.2mm.dxf');
+const FIXTURE = join(__dirname, '..', 'fixtures', 'Top_Plate_Sheet_Metal_Section_T_1.2mm.dxf');
 
 function loadQuantifiedParts(): Part[] {
   const content = readFileSync(FIXTURE, 'utf-8');
