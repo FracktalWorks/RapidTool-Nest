@@ -5,6 +5,8 @@
 
 **Why this exists:** earlier research in this project leaned on marketing copy and static screenshots, and was explicitly called out mid-project for being too abstract ("you're sort of simply hallucinating"). Since then, every claim here was obtained one of three ways: (1) live, authenticated use of the real Nest&Cut product with our own real shop DXF files, screenshotted and/or asserted against in a live browser; (2) direct reading of nest2d's actual current source code (cloned fresh this session, not recalled from an earlier skim); (3) direct inspection of our own real test files' raw bytes. Nothing here is inferred from a feature list or a pricing page.
 
+**Algorithm landscape (session 42):** [research/nesting-algorithm-landscape.md](research/nesting-algorithm-landscape.md) surveys how SigmaNEST, ProNest, Lantek, Nest&Cut, SVGnest/Deepnest, jagua-rs/sparrow and the academic literature approach nesting, and where our NFP + LAHC engine sits. Its source notes are in [research/nesting-algorithm-landscape-notes/](research/nesting-algorithm-landscape-notes/). Unlike the sections below, it works from public claims and published papers, not hands-on testing.
+
 ---
 
 ## 1. Nest&Cut — live, authenticated, hands-on (app.nestandcut.com)
