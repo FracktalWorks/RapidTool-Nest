@@ -18,7 +18,7 @@
  * closed loops, not one. `groupLoopsIntoParts` resolves this two ways, in
  * priority order:
  *
- * 1. **Layer-based (authoritative, when present).** Real CAD exports often
+ * 1. **Layer-based (preferred, when present).** Real CAD exports often
  *    tag outer-boundary and interior-cutout geometry on distinct, named
  *    layers — researched directly rather than guessed: Autodesk Inventor's
  *    `WriteFlatPatternAsDXF` defaults to `IV_OUTER_PROFILE`/
@@ -26,10 +26,12 @@
  *    project's own real shop test files use, minus the `IV_` prefix); Solid
  *    Edge uses `"Outer Loop"`/`"Interior Loop"`; Onshape uses `"Cut
  *    outside"`/`"Cut inside"`. Not universal — SolidWorks puts all cut
- *    geometry on one layer by default — so a loop whose layer matches
- *    `OUTER_LAYER_KEYWORDS`/`INTERIOR_LAYER_KEYWORDS` is trusted outright
- *    (always a part / always a hole, regardless of geometric nesting),
- *    falling through to (2) only when no such tag is present.
+ *    geometry on one layer by default. An interior-tagged loop is always a
+ *    hole. An outer-tagged loop is a part as a root or inside a hole, but a
+ *    hole when sitting directly in solid material (two parts can't share
+ *    stock — real files export lettering/slots on the outer layer). Only an
+ *    explicit user override to "outer" in the Layer Mapping card is a part
+ *    unconditionally. Untagged loops fall through to (2).
  * 2. **Geometric fallback (even-odd containment depth)**, the same
  *    convention every real nesting/CAM tool and CAD/SVG fill rule already
  *    uses for nested profiles, and the one this parser applies
@@ -99,7 +101,7 @@
  * matching this project's prior behavior for files that don't say.
  */
 import { Helper } from 'dxf';
-import type { DxfLayer } from 'dxf';
+import type { DxfLayer, DxfPolyline } from 'dxf';
 import type { Part, Point, Polygon } from '../types';
 import { area, boundingBox, boundingBoxMin, pointInPolygon } from '../geometry/polygon';
 import {
@@ -108,6 +110,8 @@ import {
   INTERIOR_LAYER_NAME,
   SOURCE_OUTER_LAYER_NAME,
   SOURCE_INTERIOR_LAYER_NAME,
+  SHEET_BOUNDARY_LAYER_NAME,
+  SHEET_BOUNDARY_PHYSICAL_LAYER_NAME,
   RESERVED_SOURCE_LAYER_NAMES,
 } from './writer';
 
@@ -129,7 +133,49 @@ function isBendLineLayer(layer: DxfLayer | undefined): boolean {
   return BEND_LAYER_KEYWORDS.some((kw) => name.includes(kw)) || BEND_LINETYPE_KEYWORDS.some((kw) => lineType.includes(kw));
 }
 
-export type LayerRole = 'outer' | 'interior' | 'unknown';
+/**
+ * Sheet-metal flat-pattern reference layers that are neither cut geometry
+ * nor a bend line — e.g. `BEND_EXTENT` (closed rectangles marking each flat
+ * face between bends) and Inventor's `IV_TANGENT` (bend-zone boundary
+ * lines). Checked before `isBendLineLayer`, which would otherwise claim
+ * `BEND_EXTENT` by its "bend" substring. Real shop files hit this: a
+ * `BEND_EXTENT` face rectangle read as cut geometry became a 755×495mm fake
+ * hole in a chassis, flipping every mounting hole inside it into a fake
+ * separate part.
+ */
+// Substring match, so e.g. a "Tangential_Cut" layer would also be skipped —
+// accepted: no CAD convention researched names cut geometry that way, and
+// the user can force any layer back via the Layer Mapping card.
+const ANNOTATION_LAYER_KEYWORDS = ['extent', 'tangent'];
+
+function isAnnotationLayer(layer: DxfLayer | undefined): boolean {
+  if (!layer) return false;
+  const name = (layer.name ?? '').toLowerCase();
+  return ANNOTATION_LAYER_KEYWORDS.some((kw) => name.includes(kw));
+}
+
+/**
+ * `Helper.toPolylines()` resolves each polyline's layer by looking the
+ * entity's layer NAME up in the file's LAYER table — a file whose entities
+ * reference layers it never declared there (real shop exports: only layer
+ * "0" declared, every entity still on OUTER_PROFILES/INTERIOR_PROFILES/
+ * BEND/...) comes back with `layer: undefined` on every polyline, silently
+ * discarding all role and bend tagging. `helper.denormalised` is the exact
+ * entity list `toPolylines()` maps 1:1 in order, so the name is recovered
+ * from there whenever the table lookup came back empty.
+ */
+function polylinesWithEntityLayers(helper: Helper): DxfPolyline[] {
+  const { polylines } = helper.toPolylines();
+  const entities = helper.denormalised;
+  if (entities.length !== polylines.length) return polylines;
+  return polylines.map((p, i) => {
+    const entityLayerName = entities[i].layer;
+    return p.layer || !entityLayerName ? p : { ...p, layer: { name: entityLayerName } };
+  });
+}
+
+/** `'forced-outer'` comes only from an explicit user override in the Layer Mapping card — unlike a layer-name-detected `'outer'`, it stays a part boundary even inside solid material (see `groupLoopsIntoParts`). */
+export type LayerRole = 'outer' | 'forced-outer' | 'interior' | 'unknown';
 
 export type LayerRoleOverride = 'auto' | 'outer' | 'interior' | 'bend' | 'mark' | 'ignore';
 export type LayerOverrides = Record<string, LayerRoleOverride>;
@@ -203,7 +249,9 @@ function buildLayerInfo(polylines: { layer?: DxfLayer }[]): DxfLayerInfo[] {
   for (const [name, count] of countMap.entries()) {
     const layer = layerMap.get(name);
     let detectedRole: LayerRoleOverride = 'auto';
-    if (isBendLineLayer(layer)) {
+    if (isAnnotationLayer(layer)) {
+      detectedRole = 'ignore';
+    } else if (isBendLineLayer(layer)) {
       detectedRole = 'bend';
     } else {
       const role = classifyLayerRole(layer);
@@ -219,7 +267,7 @@ function buildLayerInfo(polylines: { layer?: DxfLayer }[]): DxfLayerInfo[] {
 export function inspectDXFLayers(fileContents: string): DxfLayerInfo[] {
   try {
     const helper = new Helper(fileContents);
-    return buildLayerInfo(helper.toPolylines().polylines);
+    return buildLayerInfo(polylinesWithEntityLayers(helper));
   } catch {
     return [];
   }
@@ -414,7 +462,8 @@ function loopFullyInside(inner: Polygon, outer: Polygon): boolean {
 
 /**
  * Groups closed loops into `{ outline, holes }` pairs — layer-tagged loops
- * (see `classifyLayerRole`) are resolved authoritatively; untagged loops
+ * (see `classifyLayerRole` and the header comment's rule (1) for exactly
+ * when an outer tag is honored); untagged loops
  * fall back to the even-odd containment-depth rule described in this file's
  * header comment, applied unconditionally (no hole-count cap — see that
  * comment for why this is safe).
@@ -446,9 +495,9 @@ function groupLoopsIntoParts(
 
   // Resolve each loop's solid/hole state parents-before-children (valid
   // order since containment on simple polygons is a strict partial order —
-  // no cycles), letting an explicit layer tag override at that node and
-  // otherwise flipping from the immediate parent's resolved state. The
-  // flip-based fallback is provably identical to the old `depth[i] % 2`
+  // no cycles), letting an interior tag or a user-forced outer tag override
+  // at that node and otherwise flipping from the immediate parent's
+  // resolved state. The flip-based fallback is provably identical to the old `depth[i] % 2`
   // rule by induction (depth 0's parent is conceptually 'hole', flipping an
   // untagged root to 'solid'; each further level flips again) — a file
   // where every loop is 'unknown' (no recognized layer tag anywhere, e.g. a
@@ -462,8 +511,16 @@ function groupLoopsIntoParts(
     const parent = directParent[i];
     const parentState: ResolvedState = parent === null ? 'hole' : resolvedState[parent];
 
-    if (roles[i] === 'outer') {
-      resolvedState[i] = 'solid'; // authoritative — two outer-tagged loops nested for efficient material use both resolve independently, not as part+hole
+    if (roles[i] === 'forced-outer') {
+      resolvedState[i] = 'solid'; // the user explicitly said so in the Layer Mapping card — honored even inside solid material
+    } else if (roles[i] === 'outer') {
+      // A layer-NAME-detected outer tag is a part as a root or inside a hole
+      // (a part nested in another's cutout), but never directly inside solid
+      // material: two parts can't occupy the same stock, so a closed contour
+      // there is a cut-out regardless of its layer name. Real shop files hit
+      // this — lettering and slot outlines exported on OUTER_PROFILES inside
+      // a chassis panel came out as 20 tiny fake parts instead of holes.
+      resolvedState[i] = parentState === 'solid' ? 'hole' : 'solid';
     } else if (roles[i] === 'interior') {
       resolvedState[i] = 'hole'; // authoritative
     } else {
@@ -528,17 +585,36 @@ interface RawBendLine {
  * A bend line only means something in the context of the part it folds, but
  * parts aren't known until after `groupLoopsIntoParts` runs — so bend
  * detection happens first (while entities are still being scanned) and
- * assignment happens after, matching each line to whichever part's outline
- * contains its midpoint. A line whose midpoint lands in no part (e.g. a
+ * assignment happens after, matching each line to whichever part's material
+ * (inside its outline, outside its holes) contains its midpoint. A line whose midpoint lands in no part (e.g. a
  * bend drawn fractionally outside a since-adjusted outline) is dropped
  * rather than guessed at.
  */
-function assignBendLinesToParts(bendLines: RawBendLine[], outlines: Polygon[]): RawBendLine[][] {
-  const assigned: RawBendLine[][] = outlines.map(() => []);
+const BEND_SAMPLES = 9;
+
+function assignBendLinesToParts(bendLines: RawBendLine[], parts: { outline: Polygon; holes: Polygon[] }[]): RawBendLine[][] {
+  const assigned: RawBendLine[][] = parts.map(() => []);
   for (const line of bendLines) {
-    const midpoint = { x: (line.start.x + line.end.x) / 2, y: (line.start.y + line.end.y) / 2 };
-    const partIndex = outlines.findIndex((outline) => pointInPolygon(midpoint, outline));
-    if (partIndex !== -1) assigned[partIndex].push(line);
+    // Owner = the part with the most of the line on its material (inside its
+    // outline, outside its holes). Outline-only containment is not enough: a
+    // part sitting in another part's hole (pre-nested files, re-imported nest
+    // sheets) lies inside that host's outline too. Several samples, not just
+    // the midpoint, because a real bend may cross a slot in its own part.
+    let best = -1;
+    let bestHits = 0;
+    parts.forEach(({ outline, holes }, i) => {
+      let hits = 0;
+      for (let k = 1; k <= BEND_SAMPLES; k++) {
+        const t = k / (BEND_SAMPLES + 1);
+        const pt = { x: line.start.x + (line.end.x - line.start.x) * t, y: line.start.y + (line.end.y - line.start.y) * t };
+        if (pointInPolygon(pt, outline) && !holes.some((hole) => pointInPolygon(pt, hole))) hits++;
+      }
+      if (hits > bestHits) {
+        best = i;
+        bestHits = hits;
+      }
+    });
+    if (best !== -1) assigned[best].push(line);
   }
   return assigned;
 }
@@ -556,6 +632,12 @@ export interface ParsedDXF {
   warnings: string[];
   /** Same shape `inspectDXFLayers` returns, from this call's own parse pass — read this instead of also calling `inspectDXFLayers` on the same contents, which would parse the file a second time for nothing. */
   layers: DxfLayerInfo[];
+  /** True when this file carries the `RTK_SOURCE_OUTER`/`RTK_SOURCE_INTERIOR` round-trip layers (writer.ts) — i.e. this is this app's own nest-sheet export being re-imported, not a fresh raw part file. The app nests such a file's parts as one rigid block (src/utils/rigidGroups.ts) and, when a project is made only of these, restores the exported layout as-is. */
+  isReimportedNestSheet: boolean;
+  /** Present when this file carries the `RTK_SHEET_BOUNDARY` round-trip rectangle (writer.ts) — the sheet size this export's placements were actually nested against. The Import step applies this to `sheetStore` so re-importing restores the correct Sheet Setup dimensions automatically. */
+  reimportedSheetSize?: { width: number; height: number };
+  /** Present when this file carries the `RTK_SHEET_BOUNDARY_PHYSICAL` round-trip rectangle (writer.ts) — the true pre-auto-tighten physical stock size. The Import step applies this to `sheetStore.preTightenSize` alongside `reimportedSheetSize` so Review/export yield stays correct after re-importing an already-tightened sheet. */
+  reimportedPhysicalSheetSize?: { width: number; height: number };
 }
 
 function formatGapWarning(gap: OpenContourGap): string {
@@ -577,7 +659,7 @@ export function parseDXF(
   let scale: number;
   try {
     const helper = new Helper(fileContents);
-    polylines = helper.toPolylines().polylines;
+    polylines = polylinesWithEntityLayers(helper);
     scale = mmScaleFromInsUnits(helper.parsed.header?.insUnits);
   } catch (err) {
     throw new Error(
@@ -599,10 +681,29 @@ export function parseDXF(
     [OUTER_LAYER_NAME, INTERIOR_LAYER_NAME, COMMON_CUT_LAYER_NAME].map((n) => n.toLowerCase()),
   );
 
+  // `RTK_SHEET_BOUNDARY` (writer.ts) — a single rectangle at (0,0)-(width,
+  // height), the sheet size this export's placements were actually nested
+  // against. Never a part outline, so captured and skipped unconditionally,
+  // independent of `hasSourceLayers`/ready-to-cut exclusion below.
+  let reimportedSheetSize: { width: number; height: number } | undefined;
+  let reimportedPhysicalSheetSize: { width: number; height: number } | undefined;
+
   for (const { vertices, layer } of polylines) {
     if (vertices.length < 2) continue;
 
     const rawLayerName = layer?.name ?? '0';
+    if (rawLayerName.toLowerCase() === SHEET_BOUNDARY_LAYER_NAME.toLowerCase()) {
+      const pts = vertices.map(([x, y]): Point => ({ x: x * scale, y: y * scale }));
+      const { width, height } = boundingBox(pts);
+      reimportedSheetSize = { width, height };
+      continue;
+    }
+    if (rawLayerName.toLowerCase() === SHEET_BOUNDARY_PHYSICAL_LAYER_NAME.toLowerCase()) {
+      const pts = vertices.map(([x, y]): Point => ({ x: x * scale, y: y * scale }));
+      const { width, height } = boundingBox(pts);
+      reimportedPhysicalSheetSize = { width, height };
+      continue;
+    }
     if (hasSourceLayers && readyToCutLayerNames.has(rawLayerName.toLowerCase())) continue;
 
     const rawOverride = layerOverrides
@@ -612,18 +713,25 @@ export function parseDXF(
 
     // User chose to exclude annotations, title blocks, or mark lines from cut generation
     if (override === 'ignore' || override === 'mark') continue;
+    if (!override && isAnnotationLayer(layer)) continue;
 
     const points = vertices.map(([x, y]): Point => ({ x: x * scale, y: y * scale }));
     const isBend = override === 'bend' || (!override && isBendLineLayer(layer));
 
     if (isBend) {
-      // A bend line is open by design — pulled out here, before it can be
-      // mistaken for a real open-contour gap below.
+      // A bend line is open by design — a closed shape on a bend-ish layer
+      // is a region annotation (a bend-zone/face outline under some name
+      // `ANNOTATION_LAYER_KEYWORDS` doesn't cover), not a fold line, and not
+      // cut geometry either. Recording it as start->end would fabricate a
+      // bend along one of its own edges.
+      if (!override && isClosed(points, JOIN_TOLERANCE_MM) && points.length > 3) continue;
+      // Pulled out here, before it can be mistaken for a real open-contour
+      // gap below.
       rawBendLines.push({ start: points[0], end: points[points.length - 1] });
     } else {
       let role: LayerRole = 'unknown';
       if (override === 'outer') {
-        role = 'outer';
+        role = 'forced-outer';
       } else if (override === 'interior') {
         role = 'interior';
       } else {
@@ -646,10 +754,7 @@ export function parseDXF(
   const degenerateCount = closedLoops.length - significantLoops.length;
 
   const { parts: groupedParts, warnings: holeGroupingWarnings } = groupLoopsIntoParts(significantLoops);
-  const bendLinesByPart = assignBendLinesToParts(
-    rawBendLines,
-    groupedParts.map((p) => p.outline),
-  );
+  const bendLinesByPart = assignBendLinesToParts(rawBendLines, groupedParts);
 
   const parts: Part[] = groupedParts.map(({ outline, holes }, i) => ({
     id: generatePartId(),
@@ -679,5 +784,5 @@ export function parseDXF(
     ...holeGroupingWarnings,
   ];
 
-  return { parts, warnings, layers: buildLayerInfo(polylines) };
+  return { parts, warnings, layers: buildLayerInfo(polylines), isReimportedNestSheet: hasSourceLayers, reimportedSheetSize, reimportedPhysicalSheetSize };
 }

@@ -67,8 +67,28 @@ export const INTERIOR_LAYER_NAME = 'INTERIOR_PROFILES';
  */
 export const SOURCE_OUTER_LAYER_NAME = 'RTK_SOURCE_OUTER';
 export const SOURCE_INTERIOR_LAYER_NAME = 'RTK_SOURCE_INTERIOR';
-/** Single source of truth for "is this one of our own round-trip bookkeeping layers" — read side (`parser.ts`) and layer-list UI filtering both key off this instead of repeating the two names. */
-export const RESERVED_SOURCE_LAYER_NAMES: readonly string[] = [SOURCE_OUTER_LAYER_NAME, SOURCE_INTERIOR_LAYER_NAME];
+/**
+ * A single rectangle at (0,0)-(sheetWidth,sheetHeight) — the sheet size this
+ * export's placements were actually nested against (the working/tightened
+ * size, same as `writeDXF`'s own cut geometry, not necessarily the original
+ * pre-tighten physical stock). Lets re-importing this app's own export
+ * restore the correct sheet dimensions automatically instead of leaving
+ * Sheet Setup at whatever it was before the import. Invisible/frozen, same
+ * convention as the two layers above.
+ */
+export const SHEET_BOUNDARY_LAYER_NAME = 'RTK_SHEET_BOUNDARY';
+/**
+ * A second rectangle, same convention, carrying the TRUE pre-auto-tighten
+ * physical stock size (`sheetStore.preTightenSize`) when one exists — without
+ * this, re-importing an export of an already-tightened sheet would restore
+ * only the cropped working size via `SHEET_BOUNDARY_LAYER_NAME` above and
+ * silently lose the real stock size forever — the size Review's yield and
+ * remnant numbers are measured against. Equal to the working size when no
+ * tighten was ever applied.
+ */
+export const SHEET_BOUNDARY_PHYSICAL_LAYER_NAME = 'RTK_SHEET_BOUNDARY_PHYSICAL';
+/** Single source of truth for "is this one of our own round-trip bookkeeping layers" — read side (`parser.ts`) and layer-list UI filtering both key off this instead of repeating the names. */
+export const RESERVED_SOURCE_LAYER_NAMES: readonly string[] = [SOURCE_OUTER_LAYER_NAME, SOURCE_INTERIOR_LAYER_NAME, SHEET_BOUNDARY_LAYER_NAME, SHEET_BOUNDARY_PHYSICAL_LAYER_NAME];
 
 /** Defaults matching common shop practice for a small-to-medium light-gauge part; adjustable later, not yet exposed per-part. */
 export const DEFAULT_TAB_COUNT = 4;
@@ -83,6 +103,12 @@ export interface TabConfig {
 export interface DxfWriterOptions {
   tabConfig?: TabConfig;
   commonLineCutting?: boolean;
+  /** When both given, embeds the `RTK_SHEET_BOUNDARY` round-trip rectangle — see that constant's own comment. Omit either to skip it (e.g. existing tests that don't care about round-tripping sheet size). */
+  sheetWidth?: number;
+  sheetHeight?: number;
+  /** When both given, embeds the `RTK_SHEET_BOUNDARY_PHYSICAL` round-trip rectangle — see that constant's own comment. Pass the true pre-tighten stock size when one exists, else the same value as `sheetWidth`/`sheetHeight`. */
+  physicalSheetWidth?: number;
+  physicalSheetHeight?: number;
 }
 
 /**
@@ -131,7 +157,7 @@ export function writeDXF(
     throw new Error(`writeDXF: sheet index ${sheetIndex} out of range (result has ${result.sheets.length} sheet(s))`);
   }
 
-  const { tabConfig, commonLineCutting = false } = options;
+  const { tabConfig, commonLineCutting = false, sheetWidth, sheetHeight, physicalSheetWidth, physicalSheetHeight } = options;
 
   const partsById = new Map(parts.map((p) => [p.id, p]));
   const lines: string[] = [];
@@ -147,7 +173,7 @@ export function writeDXF(
   lines.push('0', 'LTYPE', '2', 'CONTINUOUS', '70', '0', '3', 'Solid line', '72', '65', '73', '0', '40', '0.0');
   lines.push('0', 'LTYPE', '2', 'DASHED', '70', '0', '3', 'Dashed line', '72', '65', '73', '2', '40', '0.75', '49', '0.5', '49', '-0.25');
   lines.push('0', 'ENDTAB');
-  lines.push('0', 'TABLE', '2', 'LAYER', '70', '6');
+  lines.push('0', 'TABLE', '2', 'LAYER', '70', '8');
   lines.push('0', 'LAYER', '2', OUTER_LAYER_NAME, '70', '0', '62', '7', '6', 'CONTINUOUS');
   lines.push('0', 'LAYER', '2', INTERIOR_LAYER_NAME, '70', '0', '62', '1', '6', 'CONTINUOUS');
   lines.push('0', 'LAYER', '2', BEND_LAYER_NAME, '70', '0', '62', '2', '6', 'DASHED');
@@ -157,10 +183,29 @@ export function writeDXF(
   // convention) — see this module's SOURCE_OUTER_LAYER_NAME comment above.
   lines.push('0', 'LAYER', '2', SOURCE_OUTER_LAYER_NAME, '70', '1', '62', '-8', '6', 'CONTINUOUS');
   lines.push('0', 'LAYER', '2', SOURCE_INTERIOR_LAYER_NAME, '70', '1', '62', '-8', '6', 'CONTINUOUS');
+  lines.push('0', 'LAYER', '2', SHEET_BOUNDARY_LAYER_NAME, '70', '1', '62', '-8', '6', 'CONTINUOUS');
+  lines.push('0', 'LAYER', '2', SHEET_BOUNDARY_PHYSICAL_LAYER_NAME, '70', '1', '62', '-8', '6', 'CONTINUOUS');
   lines.push('0', 'ENDTAB');
   lines.push('0', 'ENDSEC');
 
   lines.push('0', 'SECTION', '2', 'ENTITIES');
+
+  if (sheetWidth !== undefined && sheetHeight !== undefined) {
+    writePolylineR12(
+      lines,
+      [{ x: 0, y: 0 }, { x: sheetWidth, y: 0 }, { x: sheetWidth, y: sheetHeight }, { x: 0, y: sheetHeight }],
+      true,
+      SHEET_BOUNDARY_LAYER_NAME,
+    );
+  }
+  if (physicalSheetWidth !== undefined && physicalSheetHeight !== undefined) {
+    writePolylineR12(
+      lines,
+      [{ x: 0, y: 0 }, { x: physicalSheetWidth, y: 0 }, { x: physicalSheetWidth, y: physicalSheetHeight }, { x: 0, y: physicalSheetHeight }],
+      true,
+      SHEET_BOUNDARY_PHYSICAL_LAYER_NAME,
+    );
+  }
 
   // Detect common lines if enabled
   const commonCutResult = commonLineCutting

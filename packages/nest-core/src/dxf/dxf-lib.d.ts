@@ -24,5 +24,7 @@ declare module 'dxf' {
     constructor(contents: string);
     toPolylines(): { polylines: DxfPolyline[] };
     readonly parsed: { header?: DxfHeader };
+    /** The same entity list `toPolylines()` maps 1:1, in order — each entity still carries its own raw layer NAME even when the file's LAYER table never declared it. */
+    readonly denormalised: { layer?: string }[];
   }
 }
