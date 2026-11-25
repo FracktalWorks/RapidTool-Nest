@@ -2,21 +2,23 @@
  * Step 1 — Import Parts. DXF upload -> @rapidtool/nest-core's parseDXF ->
  * geometryCache + nestStore (Invariant 2, root CLAUDE.md).
  * Phase B.4: Supports DXF layer inspection, per-layer role overrides, and live re-parse.
+ * Everything here is listed per uploaded file, never per extracted part.
  */
 import { useCallback, useRef, useState } from 'react';
 import { Upload, Trash2, Sparkles, Box } from 'lucide-react';
 import { Button } from '@rapidtool/cad-ui';
 import { parseDXF, inspectDXFLayers } from '@rapidtool/nest-core';
-import type { DxfLayerInfo, LayerRoleOverride } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
-import { geometryCache } from '@/stores/geometryCache';
-import { holesCache } from '@/stores/holesCache';
-import { bendLinesCache } from '@/stores/bendLinesCache';
+import { useSheetStore, type SheetState } from '@/stores/sheetStore';
 import { dxfFileCache, dxfLayerInfoCache, useLayerOverridesStore, useImportMessagesStore } from '@/stores/dxfFileCache';
-import { ImportedPartRow } from './ImportedPartRow';
+import { buildReimportedNestResult } from '@/utils/buildReimportedNestResult';
+import { ImportedFileRow } from './ImportedFileRow';
 import { LayerMappingCard } from './LayerMappingCard';
 import { SAMPLE_SHEET_METAL_FIXTURES, type SampleFixture } from '../sampleFixtures';
 import { ingestParsedParts, type PartEntry } from '../utils/ingestParsedParts';
+import { mergeLayerInfo } from '../utils/mergeLayerInfo';
+import { useRemoveImportedFile } from '../hooks/useRemoveImportedFile';
+import { useImportedFiles } from '../hooks/useImportedFiles';
 
 /**
  * No cap on file COUNT per batch — the browser's own file picker has none
@@ -24,38 +26,61 @@ import { ingestParsedParts, type PartEntry } from '../utils/ingestParsedParts';
  * yields to the browser between files, keeping a large batch responsive
  * without needing one. The per-file size check below still guards against
  * a single malformed/huge file.
+ *
+ * 50MB, not 5MB: this path also re-imports this app's own nest-sheet
+ * exports (tests/sourceLayerRoundtrip.test.ts), which routinely exceed 5MB
+ * once holes/tabs/common-cut lines are in verbose ASCII R12 DXF.
  */
-const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024;
+const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024;
 
-/** Merges each file's already-computed layer summary — cheap, no DXF re-parse (see `dxfLayerInfoCache`'s own comment for why that matters). */
-function extractUniqueLayers(perFileLayers: Map<string, DxfLayerInfo[]>): DxfLayerInfo[] {
-  const mergedMap = new Map<string, { count: number; detectedRole: LayerRoleOverride }>();
-  for (const layers of perFileLayers.values()) {
-    for (const l of layers) {
-      const existing = mergedMap.get(l.name);
-      if (existing) {
-        existing.count += l.entityCount;
-        if (existing.detectedRole === 'auto' && l.detectedRole !== 'auto') {
-          existing.detectedRole = l.detectedRole;
-        }
-      } else {
-        mergedMap.set(l.name, { count: l.entityCount, detectedRole: l.detectedRole });
-      }
-    }
+interface ExportedSheetFile {
+  fileName: string;
+  size?: { width: number; height: number };
+  physicalSize?: { width: number; height: number };
+  entries: PartEntry[];
+}
+
+/**
+ * When a fresh project is opened from this app's own nest-sheet export(s)
+ * alone, the sheet size and layout they were cut with — so continuing
+ * straight to Review/Export gives back the exact exported sheet. `undefined`
+ * when the sheets disagree on size. Exports written before
+ * `RTK_SHEET_BOUNDARY` existed carry no size; their cut sheet was the
+ * auto-tightened one, i.e. the contents' extent plus the border margin.
+ */
+function exportedSheetSize(sheets: ExportedSheetFile[]): Partial<SheetState> | undefined {
+  const sized = sheets.filter((s) => s.size);
+  if (sized.length === sheets.length) {
+    const keys = new Set(sized.map((s) => `${s.size!.width}x${s.size!.height}`));
+    if (keys.size !== 1) return undefined;
+    // `preTightenSize` explicit — `updateSheet`'s own guard clears it on a
+    // bare width/height patch (see `RTK_SHEET_BOUNDARY_PHYSICAL`, writer.ts).
+    return { ...sized[0].size!, preTightenSize: sized[0].physicalSize ?? null };
   }
-  return Array.from(mergedMap.entries())
-    .map(([name, data]) => ({
-      name,
-      entityCount: data.count,
-      detectedRole: data.detectedRole,
-    }))
-    .sort((a, b) => b.entityCount - a.entityCount);
+  if (sized.length > 0) return undefined;
+  let maxX = 0;
+  let maxY = 0;
+  for (const s of sheets) for (const e of s.entries) for (const p of e.outline) {
+    maxX = Math.max(maxX, p.x);
+    maxY = Math.max(maxY, p.y);
+  }
+  const { borderGap } = useSheetStore.getState();
+  return { width: Math.ceil(maxX + borderGap), height: Math.ceil(maxY + borderGap), preTightenSize: null };
+}
+
+/** nest-sheet-1, nest-sheet-2, … nest-sheet-10 — the sheet order the exports were written in. */
+function sortSheetFiles<T extends { fileName: string }>(sheets: T[]): T[] {
+  return [...sheets].sort((a, b) => a.fileName.localeCompare(b.fileName, undefined, { numeric: true }));
+}
+
+/** A nest-sheet export is one finished layout: its parts nest together as one rigid block (src/utils/rigidGroups.ts). */
+function markRigidGroup(entries: PartEntry[], fileName: string) {
+  for (const e of entries) e.meta.groupId = fileName;
 }
 
 export function ImportStepContent() {
   const parts = useNestStore((s) => s.parts);
   const addParts = useNestStore((s) => s.addParts);
-  const removePart = useNestStore((s) => s.removePart);
   const resetStore = useNestStore((s) => s.reset);
 
   const overrides = useLayerOverridesStore((s) => s.overrides);
@@ -71,6 +96,7 @@ export function ImportStepContent() {
   const setWarnings = useImportMessagesStore((s) => s.setWarnings);
   const [isImporting, setIsImporting] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const removeFile = useRemoveImportedFile();
 
   const handleFiles = useCallback(
     async (fileList: FileList | null) => {
@@ -81,24 +107,34 @@ export function ImportStepContent() {
       const newErrors: string[] = [];
       const newWarnings: string[] = [];
       const allEntries: PartEntry[] = [];
+      const exportedSheets: ExportedSheetFile[] = [];
+      const readFileNames = new Set<string>();
+      let everyFileIsAnExport = true;
 
       for (const file of files) {
         if (file.size > MAX_FILE_SIZE_BYTES) {
-          newErrors.push(`${file.name}: exceeds 5MB limit`);
+          newErrors.push(`${file.name}: exceeds ${MAX_FILE_SIZE_BYTES / (1024 * 1024)}MB limit`);
+          everyFileIsAnExport = false;
           continue;
         }
         let contents: string | undefined;
         try {
           contents = await file.text();
           dxfFileCache.set(file.name, contents);
+          readFileNames.add(file.name);
 
-          const { parts: extractedParts, warnings: fileWarnings, layers } = parseDXF(contents, file.name, overrides);
+          const { parts: extractedParts, warnings: fileWarnings, layers, isReimportedNestSheet, reimportedSheetSize, reimportedPhysicalSheetSize } = parseDXF(contents, file.name, overrides);
           dxfLayerInfoCache.set(file.name, layers);
-
           const { errors: fileErrors, warnings: classifiedWarnings, entries } = ingestParsedParts(file.name, extractedParts, fileWarnings);
+          if (isReimportedNestSheet) markRigidGroup(entries, file.name);
           newErrors.push(...fileErrors);
           newWarnings.push(...classifiedWarnings);
           allEntries.push(...entries);
+          if (isReimportedNestSheet && entries.length > 0) {
+            exportedSheets.push({ fileName: file.name, size: reimportedSheetSize, physicalSize: reimportedPhysicalSheetSize, entries });
+          } else {
+            everyFileIsAnExport = false;
+          }
         } catch (err) {
           newErrors.push(err instanceof Error ? err.message : String(err));
           // parseDXF throws before returning `layers` (e.g. "no closed part
@@ -106,17 +142,36 @@ export function ImportStepContent() {
           // file still shows up in the Layer Mapping card instead of
           // vanishing from it entirely just because it had zero parts.
           if (contents !== undefined) dxfLayerInfoCache.set(file.name, inspectDXFLayers(contents));
+          everyFileIsAnExport = false;
         }
       }
 
-      addParts(allEntries);
-      setDetectedLayers(extractUniqueLayers(dxfLayerInfoCache));
+      // Re-uploading a file replaces it — the file is the unit, so its old
+      // parts must not linger alongside the new ones under the same name.
+      const { parts: existingParts, removePart } = useNestStore.getState();
+      for (const p of existingParts) if (readFileNames.has(p.sourceFileName)) removePart(p.id);
+
+      // Read after the awaits (and the replacement above), so a batch that landed meanwhile counts.
+      const startedEmpty = useNestStore.getState().parts.length === 0;
+      const sheetPatch = startedEmpty && everyFileIsAnExport && exportedSheets.length > 0 && newErrors.length === 0
+        ? exportedSheetSize(exportedSheets)
+        : undefined;
+
+      if (sheetPatch) useSheetStore.getState().updateSheet(sheetPatch);
+      if (allEntries.length > 0) addParts(allEntries);
+      if (sheetPatch) {
+        // After `updateSheet` and `addParts` — both null `result`.
+        const ordered = sortSheetFiles(exportedSheets);
+        useNestStore.getState().setResult(buildReimportedNestResult(ordered.map((s) => s.entries)));
+      }
+
+      setDetectedLayers(mergeLayerInfo(dxfLayerInfoCache));
       setErrors(newErrors);
       setWarnings(newWarnings);
       setIsImporting(false);
       if (inputRef.current) inputRef.current.value = '';
     },
-    [addParts, overrides, setDetectedLayers],
+    [addParts, overrides, setDetectedLayers, setErrors, setWarnings],
   );
 
   const reparseAllFiles = useCallback(() => {
@@ -143,10 +198,12 @@ export function ImportStepContent() {
     // guarantees this reparse sees the change that triggered it, independent
     // of how many renders have or haven't happened yet.
     const { overrides: currentOverrides } = useLayerOverridesStore.getState();
+    const exportedSheets: { fileName: string; entries: PartEntry[] }[] = [];
+    let everyFileIsAnExport = true;
 
     for (const [fileName, contents] of dxfFileCache.entries()) {
       try {
-        const { parts: extractedParts, warnings: fileWarnings } = parseDXF(contents, fileName, currentOverrides);
+        const { parts: extractedParts, warnings: fileWarnings, isReimportedNestSheet } = parseDXF(contents, fileName, currentOverrides);
         const savedConfig = currentSettings.get(fileName);
         const { errors: fileErrors, warnings: classifiedWarnings, entries } = ingestParsedParts(
           fileName,
@@ -154,37 +211,34 @@ export function ImportStepContent() {
           fileWarnings,
           savedConfig ? () => savedConfig : undefined,
         );
+        if (isReimportedNestSheet) markRigidGroup(entries, fileName);
+        if (isReimportedNestSheet && entries.length > 0) exportedSheets.push({ fileName, entries });
+        else everyFileIsAnExport = false;
         newErrors.push(...fileErrors);
         newWarnings.push(...classifiedWarnings);
         allEntries.push(...entries);
       } catch (err) {
         newErrors.push(err instanceof Error ? err.message : String(err));
+        everyFileIsAnExport = false;
       }
     }
 
     addParts(allEntries);
+    // Same convenience `handleFiles` offers: a project made only of exported
+    // nest sheets keeps their exact layout through a re-parse instead of
+    // dropping back to "needs nesting".
+    if (everyFileIsAnExport && exportedSheets.length > 0 && newErrors.length === 0) {
+      useNestStore.getState().setResult(buildReimportedNestResult(sortSheetFiles(exportedSheets).map((s) => s.entries)));
+    }
     // Layer detection itself doesn't depend on `overrides` (see
     // `dxfLayerInfoCache`'s own comment), so the cache built up across
     // earlier imports is still valid here — no need to re-run
     // `inspectDXFLayers` just because the role overrides changed.
-    setDetectedLayers(extractUniqueLayers(dxfLayerInfoCache));
+    setDetectedLayers(mergeLayerInfo(dxfLayerInfoCache));
     setErrors(newErrors);
     setWarnings(newWarnings);
     setIsImporting(false);
-  }, [parts, resetStore, addParts, setDetectedLayers]);
-
-  // Reads `useNestStore.getState().parts` imperatively, not the reactive
-  // `parts` selector — keeps this callback referentially stable (no `parts`
-  // dependency) across imports, which `ImportedPartRow`'s `React.memo` relies on.
-  const handleRemovePart = useCallback((id: string, fileName: string) => {
-    removePart(id);
-    const remainingPartsForFile = useNestStore.getState().parts.filter((p) => p.id !== id && p.sourceFileName === fileName);
-    if (remainingPartsForFile.length === 0) {
-      dxfFileCache.delete(fileName);
-      dxfLayerInfoCache.delete(fileName);
-      setDetectedLayers(extractUniqueLayers(dxfLayerInfoCache));
-    }
-  }, [removePart, setDetectedLayers]);
+  }, [parts, resetStore, addParts, setDetectedLayers, setErrors, setWarnings]);
 
   const handleClearAll = () => {
     resetStore();
@@ -225,11 +279,13 @@ export function ImportStepContent() {
     }
 
     addParts(allEntries);
-    setDetectedLayers(extractUniqueLayers(dxfLayerInfoCache));
+    setDetectedLayers(mergeLayerInfo(dxfLayerInfoCache));
     setErrors(newErrors);
     setWarnings(newWarnings);
     setIsImporting(false);
   };
+
+  const { files } = useImportedFiles();
 
   return (
     <div className="p-4 space-y-3">
@@ -299,8 +355,10 @@ export function ImportStepContent() {
       )}
 
       <div className="flex items-center justify-between text-xs text-muted-foreground pt-1">
-        <span>{parts.length} part(s) imported</span>
-        {parts.length > 0 && (
+        <span>
+          {files.length} file{files.length === 1 ? '' : 's'} · {parts.length} part{parts.length === 1 ? '' : 's'}
+        </span>
+        {files.length > 0 && (
           <Button
             type="button"
             variant="ghost"
@@ -314,17 +372,10 @@ export function ImportStepContent() {
         )}
       </div>
 
-      {parts.length > 0 && (
+      {files.length > 0 && (
         <div className="space-y-1.5 max-h-64 overflow-y-auto pr-0.5">
-          {parts.map((part) => (
-            <ImportedPartRow
-              key={part.id}
-              part={part}
-              outline={geometryCache.get(part.id)}
-              holes={holesCache.get(part.id)}
-              bendLines={bendLinesCache.get(part.id)}
-              onRemove={handleRemovePart}
-            />
+          {files.map((file) => (
+            <ImportedFileRow key={file.fileName} fileName={file.fileName} parts={file.parts} onRemove={removeFile} />
           ))}
         </div>
       )}

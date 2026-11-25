@@ -14,10 +14,9 @@ test.describe('Import step — Quick-Load sample fixtures', () => {
   test('loads exactly 5 parts (1 plate + 4 brackets)', async ({ page }) => {
     await page.getByRole('button', { name: /Industrial Sheet Metal/ }).click();
 
-    // Main-workspace grid header (ImportThumbnailGrid).
-    await expect(page.getByText('5 parts imported')).toBeVisible();
-    // Sidebar panel count (ImportStepContent).
-    await expect(page.getByText('5 part(s) imported')).toBeVisible();
+    // Main-workspace grid header (ImportThumbnailGrid) and sidebar count (ImportStepContent).
+    await expect(page.getByText('5 files · 5 parts')).toHaveCount(2);
+    await expect(page.locator('div.grid > div[role="button"]')).toHaveCount(5);
 
     await expect(page.locator('text=Open contour')).toHaveCount(0);
   });

@@ -36,6 +36,7 @@ import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
 import { bendLinesCache } from '@/stores/bendLinesCache';
 import { dxfFileCache, dxfLayerInfoCache, useLayerOverridesStore, useImportMessagesStore } from '@/stores/dxfFileCache';
+import { mergeLayerInfo } from '@/features/import/utils/mergeLayerInfo';
 
 const HISTORY_DEBOUNCE_MS = 500;
 
@@ -83,6 +84,18 @@ function restoreSnapshot(snapshot: Snapshot): void {
   }
   useNestStore.getState().restoreParts(snapshot.parts);
   useSheetStore.getState().updateSheet(snapshot.sheet);
+  // The Import step lists uploaded files from `dxfFileCache` and "Apply Layer
+  // Rules" re-parses it — a file whose parts this restore removed (undoing
+  // its import) must leave both, or it lingers and its parts come back.
+  const restoredFiles = new Set(snapshot.parts.map((p) => p.sourceFileName));
+  let pruned = false;
+  for (const name of [...dxfFileCache.keys()]) {
+    if (restoredFiles.has(name)) continue;
+    dxfFileCache.delete(name);
+    dxfLayerInfoCache.delete(name);
+    pruned = true;
+  }
+  if (pruned) useLayerOverridesStore.getState().setDetectedLayers(mergeLayerInfo(dxfLayerInfoCache));
 }
 
 function snapshotToFile(snapshot: Snapshot, projectName: string): RapidToolNestFile {
@@ -100,6 +113,7 @@ function snapshotToFile(snapshot: Snapshot, projectName: string): RapidToolNestF
       bbox: part.bbox,
       quantity: part.quantity,
       rotationAllowed: part.rotationAllowed,
+      ...(part.groupId ? { groupId: part.groupId } : {}),
     })),
   };
 }
@@ -116,6 +130,7 @@ function fileToSnapshot(file: RapidToolNestFile): Snapshot {
       bbox: part.bbox,
       quantity: part.quantity,
       rotationAllowed: part.rotationAllowed,
+      ...(part.groupId ? { groupId: part.groupId } : {}),
     });
     outlines[part.id] = part.outline;
     if (part.holes && part.holes.length > 0) holes[part.id] = part.holes;

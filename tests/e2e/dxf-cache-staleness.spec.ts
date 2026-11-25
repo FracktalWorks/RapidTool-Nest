@@ -12,18 +12,18 @@ test.describe('Import step — stale dxfFileCache regression', () => {
 
     // Simulate a leftover upload from earlier in the session.
     await page.locator('input[type="file"]').setInputFiles(BAUHAUS_FIXTURE);
-    await expect(page.getByText('90 parts imported')).toBeVisible();
+    await expect(page.getByText('6 files · 6 parts').first()).toBeVisible();
 
     // Re-clicking Quick-Load must fully purge the foreign file, not just
     // append the sample set on top of it.
     await industrialButton.click();
-    await expect(page.getByText('5 parts imported')).toBeVisible();
+    await expect(page.getByText('5 files · 5 parts').first()).toBeVisible();
     await expect(page.locator('text=Open contour')).toHaveCount(0);
 
     // "Apply Layer Rules" re-parses dxfFileCache directly — it must not
     // resurrect the purged file either.
     await page.getByRole('button', { name: 'Apply Layer Rules' }).click();
-    await expect(page.getByText('5 parts imported')).toBeVisible();
+    await expect(page.getByText('5 files · 5 parts').first()).toBeVisible();
     await expect(page.locator('text=Open contour')).toHaveCount(0);
   });
 
@@ -37,7 +37,7 @@ test.describe('Import step — stale dxfFileCache regression', () => {
     await loadIndustrialFixture(page);
 
     await page.getByRole('button', { name: 'Reset session' }).click();
-    await expect(page.getByText('0 parts imported')).toBeVisible();
+    await expect(page.getByText('0 files · 0 parts').first()).toBeVisible();
 
     // The stale-cache bug surfaces specifically via "Apply Layer Rules" —
     // if dxfFileCache wasn't cleared, this resurrects all 5 parts.
@@ -45,6 +45,6 @@ test.describe('Import step — stale dxfFileCache regression', () => {
     if (await applyLayerRules.isVisible().catch(() => false)) {
       await applyLayerRules.click();
     }
-    await expect(page.getByText('0 parts imported')).toBeVisible();
+    await expect(page.getByText('0 files · 0 parts').first()).toBeVisible();
   });
 });
