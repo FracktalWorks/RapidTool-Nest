@@ -1537,7 +1537,7 @@ async function runEndToEndTests() {
     // — `optimizeSequence`'s own `best` only ever updates on a STRICTLY
     // better cost than whatever it started from (the anchor pass alone), so
     // the full multi-start result can never be worse than a single
-    // `timeBudgetMs: 1` run (anchor pass only) — true by construction, not
+    // `timeBudgetMs: 0` run (anchor pass only) — true by construction, not
     // something that can flake on a slow CI machine; (2) that the loop
     // genuinely iterates (not just running the anchor pass and calling it
     // done), confirmed via `onPassComplete` telemetry rather than assumed.
@@ -1565,7 +1565,7 @@ async function runEndToEndTests() {
     ];
     const lahcSheet: SheetConfig = { width: 420, height: 420, spacing: 3, borderGap: 0, sheetCount: 3 };
 
-    const lahcAnchorOnly = await nestNFP(lahcParts, lahcSheet, { timeBudgetMs: 1 });
+    const lahcAnchorOnly = await nestNFP(lahcParts, lahcSheet, { timeBudgetMs: 0 });
     const lahcTelemetry: Array<{ label: string }> = [];
     const lahcFull = await nestNFP(lahcParts, lahcSheet, {
       timeBudgetMs: 3000,
@@ -1740,13 +1740,13 @@ async function runEndToEndTests() {
   console.log('\n--- SUITE 21: nestNFP Skyline-Peak Compaction — Relocates a Stuck Instance Without the Sequence Optimizer ---');
   {
     // Same host/beneficiary/filler geometry as SUITE 20, but run with
-    // `timeBudgetMs: 1` — tight enough that the sequence optimizer gets, at
-    // most, a sliver of leftover time after the anchor pass itself
-    // completes (machine-load-dependent, so not asserted as "exactly zero
-    // optimizer iterations" — that would be a flaky claim; found directly
-    // while authoring this suite, not assumed). Either way,
-    // `compactSkylinePeaks` runs unconditionally on top of whatever `best`
-    // comes out — this suite asserts what it reliably contributes:
+    // `timeBudgetMs: 0`: the deadline is already past when the anchor pass
+    // ends, so no sequence-optimizer layout ever runs. It must be 0, not 1:
+    // a 1 ms budget let one LAHC layout run whenever the anchor pass
+    // finished inside that millisecond, and that layout nests the big part
+    // in the host's cavity instead, failing the assertion below (flaked on
+    // CI). `compactSkylinePeaks` runs unconditionally on top of the anchor
+    // pass — this suite asserts what it contributes:
     // relocating the small filler (which the anchor pass alone parks far
     // to the right, well past the host) into the host's now-available
     // cavity, a real, measurable improvement. (The big beneficiary itself
@@ -1790,7 +1790,7 @@ async function runEndToEndTests() {
     const compactSheet: SheetConfig = { width: 700, height: 750, spacing: 3, borderGap: 0, sheetCount: 1 };
     const compactParts = [compactHostPart, compactBigPart, compactSmallPart];
 
-    const compactResult = await nestNFP(compactParts, compactSheet, { timeBudgetMs: 1 });
+    const compactResult = await nestNFP(compactParts, compactSheet, { timeBudgetMs: 0 });
     assert(compactResult.placed === 3 && compactResult.requested === 3, `All 3 instances placed (placed: ${compactResult.placed}/${compactResult.requested})`);
 
     const compactSmallPlacement = compactResult.sheets[0].placements.find((p) => p.partId === compactSmallPart.id);
@@ -1802,7 +1802,7 @@ async function runEndToEndTests() {
     const smallCenterInsideHostBbox =
       smallCenterX > compactHostPlacement!.x && smallCenterX < compactHostPlacement!.x + 320 &&
       smallCenterY > compactHostPlacement!.y && smallCenterY < compactHostPlacement!.y + 320;
-    assert(smallCenterInsideHostBbox, 'The skyline-peak compaction pass relocated the small filler into the host\'s now-available cavity, with no sequence optimizer involved (timeBudgetMs: 1)');
+    assert(smallCenterInsideHostBbox, 'The skyline-peak compaction pass relocated the small filler into the host\'s now-available cavity, with no sequence optimizer involved (timeBudgetMs: 0)');
 
     const compactPartsById = new Map(compactParts.map((p) => [p.id, p]));
     const compactOutlines = compactResult.sheets[0].placements.map((pl) => reconstructPlacedOutline(compactPartsById.get(pl.partId)!, pl));
@@ -2109,7 +2109,7 @@ async function runEndToEndTests() {
     // point is to deterministically trigger a specific internal sequencing
     // (packLargestIntoHostHoles's pool happening to leave the overflow guest
     // behind), which a perturbed ordering could sidestep entirely.
-    const dbResult = await nestNFP(dbParts, dbSheet, { timeBudgetMs: 1 });
+    const dbResult = await nestNFP(dbParts, dbSheet, { timeBudgetMs: 0 });
 
     assert(dbResult.sheets.length === 1, 'Everything that placed fit on a single sheet');
     const dbPlacements = dbResult.sheets[0].placements;
