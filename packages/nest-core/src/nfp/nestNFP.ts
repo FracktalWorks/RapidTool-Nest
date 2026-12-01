@@ -1625,6 +1625,8 @@ interface PassCost {
   sheets: number;
   primaryExtent: number;
   secondaryExtent: number;
+  /** Area-weighted mean bbox-centre position along the primary axis, on the last sheet — see `searchCompare`. */
+  gravity: number;
 }
 
 /** Same tolerance philosophy as `HEIGHT_TIE_EPSILON_MM`, scaled to an area (mm²) instead of a length — absorbs float noise between two passes over the exact same unplaced set without masking a real difference. */
@@ -1637,7 +1639,46 @@ function passCost(result: NfpPassResult, requested: number, axisIsWidth: boolean
     sheets: result.sheetsState.length,
     primaryExtent: totalUsedExtent(result.sheetsState, axisIsWidth),
     secondaryExtent: totalUsedExtent(result.sheetsState, !axisIsWidth),
+    gravity: areaWeightedMeanPrimary(result.sheetsState, axisIsWidth),
   };
+}
+
+/** Last non-empty sheet only — pooling every sheet would reward moving material onto a later sheet instead of packing the one whose leftover becomes the remnant. */
+function areaWeightedMeanPrimary(sheetsState: NfpSheetState[], axisIsWidth: boolean): number {
+  const last = [...sheetsState].reverse().find((state) => state.placed.length > 0);
+  if (!last) return 0;
+  let weighted = 0;
+  let total = 0;
+  for (const p of last.placed) {
+    const a = Math.abs(area(p.trueOutline));
+    const centre = axisIsWidth ? (p.bbox.minX + p.bbox.maxX) / 2 : (p.bbox.minY + p.bbox.maxY) / 2;
+    weighted += a * centre;
+    total += a;
+  }
+  return total > 0 ? weighted / total : 0;
+}
+
+/**
+ * What `optimizeSequence` steers by — `compareCost` still decides the result
+ * it returns. On the open sheet most layouts tie on `primaryExtent` (one
+ * tall part sets it), so a search that only accepts on that has no gradient
+ * and stalls. Adding the area-weighted mean position along the primary
+ * axis (`gravity`) rewards layouts that pack material toward the sheet's
+ * start, which is what eventually pulls the extent down. Measured on a real 34-part job (1250×2500): used length
+ * 2026.3 → 1963.9 mm in the default budget. Weighting `gravity` ×0.5 tied
+ * ×1; ×2 lost most of the gain.
+ */
+function searchCompare(a: PassCost, b: PassCost): number {
+  if (a.unplaced !== b.unplaced) return a.unplaced - b.unplaced;
+  if (Math.abs(a.unplacedArea - b.unplacedArea) > UNPLACED_AREA_TIE_EPSILON_MM2) return a.unplacedArea - b.unplacedArea;
+  if (a.sheets !== b.sheets) return a.sheets - b.sheets;
+  const diff = (a.primaryExtent + a.gravity) - (b.primaryExtent + b.gravity);
+  // Float-noise band only — without it, equivalent layouts summed in a
+  // different order read as progress and defeat the stall rule. Not
+  // `HEIGHT_TIE_EPSILON_MM`: the sub-millimetre `gravity` gains this search
+  // steers by would all read as ties (measured: the real job falls back to
+  // 2026.3 mm after 28 layouts).
+  return Math.abs(diff) > FLOAT_EPSILON_MM ? diff : 0;
 }
 
 /**
@@ -1876,9 +1917,9 @@ function lahcStagnationLimit(requested: number): number {
  * mutation's own comment), re-runs the full placement search against it
  * (reusing the SAME shared `NfpCache` passed in — a warm pass measures
  * ~750ms on the real 31-part job, not the ~3s pass #1 pays cold), and
- * accepts it as the new `current` under the standard LAHC rule: no worse
- * than `current` OR no worse than `history[iter % L]` (the cost exactly L
- * iterations ago). The global `best` is tracked completely separately from
+ * accepts it as the new `current` under the standard LAHC rule, judged by
+ * `searchCompare`: no worse than `current` OR no worse than
+ * `history[iter % L]` (the cost exactly L iterations ago). The global `best` is tracked completely separately from
  * `current` — LAHC's whole point is that `current` can wander to something
  * slightly worse to escape a local optimum, so the actual best-ever result
  * must never be allowed to regress just because the search moved on.
@@ -1900,6 +1941,7 @@ function optimizeSequence(
   let current = initialPass;
   let currentCost = bestCost;
   let currentSequence = initialSequence;
+  let bestSearchCost = bestCost;
   const history: PassCost[] = new Array(LAHC_HISTORY_LENGTH).fill(bestCost);
   let iter = 0;
   let sinceImprovement = 0;
@@ -1915,16 +1957,22 @@ function optimizeSequence(
     const candidatePass = runPass(iter < seeds.length ? `lahc-seed-${iter}` : `lahc-iter-${iter}`, candidateSequence);
     const candidateCost = passCost(candidatePass, requested, axisIsWidth);
 
+    // Progress on either measure keeps the search alive — the stall rule
+    // must not end a search that is still lowering `gravity`.
+    const improvesSearch = searchCompare(candidateCost, bestSearchCost) < 0;
+    if (improvesSearch) bestSearchCost = candidateCost;
     if (compareCost(candidateCost, bestCost) < 0) {
       best = candidatePass;
       bestCost = candidateCost;
+      sinceImprovement = 0;
+    } else if (improvesSearch) {
       sinceImprovement = 0;
     } else {
       sinceImprovement++;
     }
 
     const historySlot = iter % LAHC_HISTORY_LENGTH;
-    if (compareCost(candidateCost, history[historySlot]) <= 0 || compareCost(candidateCost, currentCost) <= 0) {
+    if (searchCompare(candidateCost, history[historySlot]) <= 0 || searchCompare(candidateCost, currentCost) <= 0) {
       current = candidatePass;
       currentCost = candidateCost;
       currentSequence = candidateSequence;
@@ -1933,7 +1981,10 @@ function optimizeSequence(
     iter++;
   }
 
-  return best;
+  // `compareCost`'s tie bands make it non-transitive: a chain of "better
+  // within 1 mm" steps can drift past the starting layout. Enforce the
+  // never-worse-than-the-anchor guarantee directly.
+  return compareCost(bestCost, passCost(initialPass, requested, axisIsWidth)) > 0 ? initialPass : best;
 }
 
 export interface NestNFPPassTelemetry {
