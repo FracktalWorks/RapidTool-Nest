@@ -18,6 +18,14 @@ export interface SheetYieldMetrics {
   usableSheetAreaMM2: number;
   grossYieldPct: number;
   usableYieldPct: number;
+  /** How far the layout reaches along the sheet's nesting axis (the longer side), from the sheet edge. */
+  usedLengthMM: number;
+  /**
+   * Net part area over the used strip (used length × full sheet width) — the
+   * "efficiency" most nesting tools headline. It grades the packing itself;
+   * `grossYieldPct` grades the stock, which also counts the remnant left over.
+   */
+  usedLengthEfficiencyPct: number;
   scrapAreaMM2: number;
   totalCutLengthM: number;
   commonCutLengthM: number;
@@ -102,6 +110,13 @@ export function calculateSheetMetrics(
     netPlacedAreaMM2,
   );
 
+  const nestsAlongWidth = sheetConfig.width > sheetConfig.height;
+  const usedLengthMM = remnant
+    ? Math.min(nestsAlongWidth ? sheetConfig.width : sheetConfig.height, nestsAlongWidth ? remnant.nestedBounds.maxX : remnant.nestedBounds.maxY)
+    : 0;
+  const usedStripAreaMM2 = usedLengthMM * (nestsAlongWidth ? sheetConfig.height : sheetConfig.width);
+  const usedLengthEfficiencyPct = usedStripAreaMM2 > 0 ? (netPlacedAreaMM2 / usedStripAreaMM2) * 100 : 0;
+
   const commonCutResult = findSheetCommonCuts(
     sheet,
     sheetIndex,
@@ -120,6 +135,8 @@ export function calculateSheetMetrics(
     usableSheetAreaMM2,
     grossYieldPct,
     usableYieldPct,
+    usedLengthMM,
+    usedLengthEfficiencyPct,
     scrapAreaMM2,
     totalCutLengthM,
     commonCutLengthM,

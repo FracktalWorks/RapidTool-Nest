@@ -636,7 +636,7 @@ export interface ParsedDXF {
   isReimportedNestSheet: boolean;
   /** Present when this file carries the `RTK_SHEET_BOUNDARY` round-trip rectangle (writer.ts) — the sheet size this export's placements were actually nested against. The Import step applies this to `sheetStore` so re-importing restores the correct Sheet Setup dimensions automatically. */
   reimportedSheetSize?: { width: number; height: number };
-  /** Present when this file carries the `RTK_SHEET_BOUNDARY_PHYSICAL` round-trip rectangle (writer.ts) — the true pre-auto-tighten physical stock size. The Import step applies this to `sheetStore.preTightenSize` alongside `reimportedSheetSize` so Review/export yield stays correct after re-importing an already-tightened sheet. */
+  /** Present when this file carries the `RTK_SHEET_BOUNDARY_PHYSICAL` round-trip rectangle (writer.ts) — the physical stock size. The Import step restores this as the sheet size, so an export from a version that cropped the sheet after nesting comes back on its real stock. */
   reimportedPhysicalSheetSize?: { width: number; height: number };
 }
 

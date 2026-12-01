@@ -33,10 +33,9 @@ export function useNest() {
   const isRunningRef = useRef(false);
 
   // Returns whether THIS call's own run landed a fully-placed result still
-  // valid for the sheet config it was computed against — callers that want
-  // to chain a follow-up action onto a genuine success (e.g. NestStepContent's
-  // auto-tighten) must check this rather than assume every call that didn't
-  // throw produced a fresh, complete result.
+  // valid for the sheet config it was computed against — a caller that wants
+  // to chain a follow-up action onto a genuine success must check this rather
+  // than assume every call that didn't throw produced a fresh, complete result.
   const generate = useCallback(async (sheetCountOverride?: number, algorithm?: 'blf' | 'nfp'): Promise<boolean> => {
     if (isRunningRef.current || useNestStore.getState().isNesting) return false;
 

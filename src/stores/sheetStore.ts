@@ -21,26 +21,28 @@ export interface SheetState {
    * full three-way behavior, including the different meaning of `undefined`.
    */
   bendClearance?: number;
-  /**
-   * Physical stock size from before `applyTightenedSheetSize` auto-cropped
-   * `width`/`height` to the nest's tight-fit boundary — lets Review-step
-   * yield/remnant measure the real sheet instead of the crop, which has no
-   * leftover area of its own to report. `null` when no crop is in effect.
-   */
-  preTightenSize?: { width: number; height: number } | null;
 }
 
 interface SheetActions {
   updateSheet: (patch: Partial<SheetState>) => void;
-  /**
-   * Auto-tighten's own setter — separate from `updateSheet` so a manual
-   * resize (which clears `preTightenSize`, since it redefines "configured")
-   * never gets confused with this crop. Won't overwrite an already-set
-   * `preTightenSize`, so re-tightening after a non-size change can't record
-   * an already-cropped size as if it were the original.
-   */
-  applyTightenedSheetSize: (size: { width: number; height: number }) => void;
   resetSheet: () => void;
+}
+
+/**
+ * Saved sessions and DXF exports from before the post-nest auto-crop was
+ * removed can carry the cropped size as width/height plus the real stock as
+ * a separate pre-tighten size. The working sheet is always the stock now —
+ * the leftover shows as a remnant instead of being cropped away.
+ */
+export function stockSheetSize(
+  size: { width: number; height: number },
+  preTightenSize: { width: number; height: number } | null | undefined,
+): { width: number; height: number } {
+  // Never smaller than the working size — placements were nested against it.
+  return {
+    width: Math.max(size.width, preTightenSize?.width ?? 0),
+    height: Math.max(size.height, preTightenSize?.height ?? 0),
+  };
 }
 
 // nest2d's own defaults are a reasonable starting bar (docs/PRD.md §4/§10).
@@ -51,7 +53,6 @@ const DEFAULT_SHEET: SheetState = {
   borderGap: 5, // mm — matches the default shown in competitor tooling's own sheet-setting screens
   sheetCount: 1,
   bendClearance: 0,
-  preTightenSize: null,
 };
 
 export const useSheetStore = create<SheetState & SheetActions>()(
@@ -63,26 +64,6 @@ export const useSheetStore = create<SheetState & SheetActions>()(
         updateSheet: (patch) =>
           set((state) => {
             Object.assign(state, patch);
-            // A manual width/height edit redefines "configured", so it
-            // invalidates any recorded pre-tighten original — unless the
-            // caller explicitly supplied its own preTightenSize (snapshot
-            // restore in useProjectSession.ts), in which case that value
-            // wins instead of being immediately cleared again.
-            if (
-              (patch.width !== undefined || patch.height !== undefined) &&
-              patch.preTightenSize === undefined
-            ) {
-              state.preTightenSize = null;
-            }
-          }),
-
-        applyTightenedSheetSize: (size) =>
-          set((state) => {
-            if (!state.preTightenSize) {
-              state.preTightenSize = { width: state.width, height: state.height };
-            }
-            state.width = size.width;
-            state.height = size.height;
           }),
 
         resetSheet: () =>

@@ -268,8 +268,20 @@ export function Viewport2D() {
             {currentSheetMetrics && (
               <div className="flex items-center gap-1.5 rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5">
                 <Gauge className="h-3 w-3 text-primary" />
-                <span className="font-semibold text-primary">
-                  Yield: {currentSheetMetrics.grossYieldPct.toFixed(1)}%
+                <span
+                  className="font-semibold text-primary"
+                  title="Part area over the used strip (used length × sheet width)"
+                >
+                  Efficiency: {currentSheetMetrics.usedLengthEfficiencyPct.toFixed(1)}%
+                </span>
+                <span className="text-[10px] text-muted-foreground tabular-nums">
+                  {(currentSheetMetrics.usedLengthMM / 1000).toFixed(2)} m used
+                </span>
+                <span
+                  className="text-[10px] text-muted-foreground tabular-nums"
+                  title="Part area over the whole stock sheet, remnant included"
+                >
+                  · Stock yield {currentSheetMetrics.grossYieldPct.toFixed(1)}%
                 </span>
                 <span className="text-[10px] text-muted-foreground tabular-nums">
                   ({currentSheetMetrics.totalCutLengthM.toFixed(1)}m cut)

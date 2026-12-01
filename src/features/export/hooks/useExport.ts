@@ -40,7 +40,6 @@ export function useExport() {
   const sheetHeight = useSheetStore((s) => s.height);
   const sheetBorderGap = useSheetStore((s) => s.borderGap);
   const sheetSpacing = useSheetStore((s) => s.spacing);
-  const preTightenSize = useSheetStore((s) => s.preTightenSize);
   const saveRemnantItem = useRemnantStore((s) => s.saveRemnantItem);
 
   const canExport = result !== null && result.placed > 0;
@@ -56,18 +55,6 @@ export function useExport() {
     [sheetWidth, sheetHeight, sheetBorderGap, sheetSpacing, result?.sheets.length],
   );
 
-  // Remnant calc/export specifically needs the physical stock size, same
-  // reasoning as ReviewStepContent's `metricsSheet` — the cut/placement
-  // boundary itself (`currentSheetConfig` above, used for writeDXF/writeSVG)
-  // correctly stays the auto-tightened working size.
-  const remnantSheetConfig = useMemo<SheetConfig>(
-    () =>
-      preTightenSize
-        ? { ...currentSheetConfig, width: preTightenSize.width, height: preTightenSize.height }
-        : currentSheetConfig,
-    [currentSheetConfig, preTightenSize],
-  );
-
   const getRemnantsForSheets = useCallback(() => {
     if (!result) return [];
     return result.sheets
@@ -75,19 +62,19 @@ export function useExport() {
         const rem = calculateSheetRemnant(
           sheet,
           i,
-          remnantSheetConfig,
+          currentSheetConfig,
           (id) => geometryCache.get(id),
           0,
         );
         return { sheetIndex: i, remnant: rem };
       })
       .filter((entry) => entry.remnant?.isUsable && entry.remnant.primaryRemnant);
-  }, [result, remnantSheetConfig]);
+  }, [result, currentSheetConfig]);
 
   // `getRemnantsForSheets` is itself a stable useCallback reference, but
   // calling it directly here re-runs its real work (a calculateSheetRemnant
   // pass per sheet) on every render of this hook's consumer, not just when
-  // result/remnantSheetConfig actually change — memoize the call, not just
+  // result/currentSheetConfig actually change — memoize the call, not just
   // the function.
   const hasRemnants = useMemo(() => getRemnantsForSheets().length > 0, [getRemnantsForSheets]);
 
@@ -103,20 +90,15 @@ export function useExport() {
     try {
       const fullParts = buildFullParts(parts);
       const tabConfig: TabConfig = { enabled: tabsEnabled, tabCount, tabWidthMM };
-      // Embeds both RTK_SHEET_BOUNDARY round-trip layers so re-importing this
-      // export can restore Sheet Setup automatically: the working size
-      // placements were actually nested against (same as the cut geometry
-      // itself), AND the true physical stock size (remnantSheetConfig —
-      // already preTightenSize-aware, falls back to the working size itself
-      // when no tighten was ever applied) so Review/export yield stays
-      // correct after re-importing an already-tightened sheet.
+      // Embeds the RTK_SHEET_BOUNDARY round-trip layers so re-importing this
+      // export restores Sheet Setup automatically.
       const dxfOptions = {
         tabConfig,
         commonLineCutting,
         sheetWidth: currentSheetConfig.width,
         sheetHeight: currentSheetConfig.height,
-        physicalSheetWidth: remnantSheetConfig.width,
-        physicalSheetHeight: remnantSheetConfig.height,
+        physicalSheetWidth: currentSheetConfig.width,
+        physicalSheetHeight: currentSheetConfig.height,
       };
       const remnants = getRemnantsForSheets();
       // A sheet that's mostly leftover stock (few overflow parts, not a real
@@ -124,7 +106,7 @@ export function useExport() {
       // Viewport2D pager and CutTicketModal tab strip already use, so an
       // operator unzipping the bundle sees it before opening the file.
       const sheetFileSuffix = (i: number) =>
-        isMostlyRemnantSheet(calculateSheetMetrics(result.sheets[i], i, remnantSheetConfig).grossYieldPct) ? '-remnant' : '';
+        isMostlyRemnantSheet(calculateSheetMetrics(result.sheets[i], i, currentSheetConfig).grossYieldPct) ? '-remnant' : '';
 
       if (exportFormat === 'dxf') {
         if (result.sheets.length === 1) {
@@ -138,9 +120,9 @@ export function useExport() {
           // Also bundle reusable remnants into zip if present
           remnants.forEach(({ sheetIndex, remnant }) => {
             if (remnant?.primaryRemnant) {
-              const remDxf = writeRemnantDXF(remnant.primaryRemnant, remnantSheetConfig, sheetIndex);
+              const remDxf = writeRemnantDXF(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
               zip.file(`remnants/sheet-${sheetIndex + 1}-remnant-${Math.round(remnant.primaryRemnant.width)}x${Math.round(remnant.primaryRemnant.height)}mm.dxf`, remDxf);
-              saveRemnantItem(remnant.primaryRemnant, remnantSheetConfig, sheetIndex);
+              saveRemnantItem(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
             }
           });
           const archive = await zip.generateAsync({ type: 'arraybuffer' });
@@ -167,9 +149,9 @@ export function useExport() {
           // Also bundle remnants as DXF in remnants folder
           remnants.forEach(({ sheetIndex, remnant }) => {
             if (remnant?.primaryRemnant) {
-              const remDxf = writeRemnantDXF(remnant.primaryRemnant, remnantSheetConfig, sheetIndex);
+              const remDxf = writeRemnantDXF(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
               zip.file(`remnants/sheet-${sheetIndex + 1}-remnant.dxf`, remDxf);
-              saveRemnantItem(remnant.primaryRemnant, remnantSheetConfig, sheetIndex);
+              saveRemnantItem(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
             }
           });
           const archive = await zip.generateAsync({ type: 'arraybuffer' });
@@ -182,7 +164,7 @@ export function useExport() {
       setStatus('error');
       setError(err instanceof Error ? err.message : String(err));
     }
-  }, [result, parts, sheetWidth, sheetHeight, sheetBorderGap, exportFormat, tabsEnabled, tabCount, tabWidthMM, commonLineCutting, getRemnantsForSheets, remnantSheetConfig, saveRemnantItem, currentSheetConfig]);
+  }, [result, parts, sheetWidth, sheetHeight, sheetBorderGap, exportFormat, tabsEnabled, tabCount, tabWidthMM, commonLineCutting, getRemnantsForSheets, currentSheetConfig, saveRemnantItem]);
 
   const exportRemnantsOnly = useCallback(async () => {
     const remnants = getRemnantsForSheets();
@@ -191,27 +173,27 @@ export function useExport() {
     if (remnants.length === 1) {
       const { sheetIndex, remnant } = remnants[0];
       if (remnant?.primaryRemnant) {
-        const dxf = writeRemnantDXF(remnant.primaryRemnant, remnantSheetConfig, sheetIndex);
+        const dxf = writeRemnantDXF(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
         downloadFile(
           dxf,
           `sheet-${sheetIndex + 1}-remnant-${Math.round(remnant.primaryRemnant.width)}x${Math.round(remnant.primaryRemnant.height)}mm.dxf`,
           'application/dxf',
         );
-        saveRemnantItem(remnant.primaryRemnant, remnantSheetConfig, sheetIndex);
+        saveRemnantItem(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
       }
     } else {
       const zip = new JSZip();
       remnants.forEach(({ sheetIndex, remnant }) => {
         if (remnant?.primaryRemnant) {
-          const dxf = writeRemnantDXF(remnant.primaryRemnant, remnantSheetConfig, sheetIndex);
+          const dxf = writeRemnantDXF(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
           zip.file(`sheet-${sheetIndex + 1}-remnant-${Math.round(remnant.primaryRemnant.width)}x${Math.round(remnant.primaryRemnant.height)}mm.dxf`, dxf);
-          saveRemnantItem(remnant.primaryRemnant, remnantSheetConfig, sheetIndex);
+          saveRemnantItem(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
         }
       });
       const archive = await zip.generateAsync({ type: 'arraybuffer' });
       downloadFile(archive, 'salvaged-remnants.zip', 'application/zip');
     }
-  }, [getRemnantsForSheets, remnantSheetConfig, saveRemnantItem]);
+  }, [getRemnantsForSheets, currentSheetConfig, saveRemnantItem]);
 
   return {
     status,

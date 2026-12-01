@@ -9,7 +9,7 @@ import { Upload, Trash2, Sparkles, Box } from 'lucide-react';
 import { Button } from '@rapidtool/cad-ui';
 import { parseDXF, inspectDXFLayers } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
-import { useSheetStore, type SheetState } from '@/stores/sheetStore';
+import { useSheetStore, stockSheetSize, type SheetState } from '@/stores/sheetStore';
 import { dxfFileCache, dxfLayerInfoCache, useLayerOverridesStore, useImportMessagesStore } from '@/stores/dxfFileCache';
 import { buildReimportedNestResult } from '@/utils/buildReimportedNestResult';
 import { ImportedFileRow } from './ImportedFileRow';
@@ -44,18 +44,20 @@ interface ExportedSheetFile {
  * When a fresh project is opened from this app's own nest-sheet export(s)
  * alone, the sheet size and layout they were cut with — so continuing
  * straight to Review/Export gives back the exact exported sheet. `undefined`
- * when the sheets disagree on size. Exports written before
- * `RTK_SHEET_BOUNDARY` existed carry no size; their cut sheet was the
- * auto-tightened one, i.e. the contents' extent plus the border margin.
+ * when the sheets disagree on size. An export that also carries the physical
+ * stock size (`RTK_SHEET_BOUNDARY_PHYSICAL`) restores that stock, so its
+ * leftover shows as a remnant. Exports written before `RTK_SHEET_BOUNDARY`
+ * existed carry no size; their cut sheet was the auto-tightened one, i.e.
+ * the contents' extent plus the border margin.
  */
 function exportedSheetSize(sheets: ExportedSheetFile[]): Partial<SheetState> | undefined {
   const sized = sheets.filter((s) => s.size);
   if (sized.length === sheets.length) {
     const keys = new Set(sized.map((s) => `${s.size!.width}x${s.size!.height}`));
     if (keys.size !== 1) return undefined;
-    // `preTightenSize` explicit — `updateSheet`'s own guard clears it on a
-    // bare width/height patch (see `RTK_SHEET_BOUNDARY_PHYSICAL`, writer.ts).
-    return { ...sized[0].size!, preTightenSize: sized[0].physicalSize ?? null };
+    // Largest stock across the batch, so a mix of old cropped and new exports doesn't depend on file order.
+    const stocks = sized.map((s) => stockSheetSize(s.size!, s.physicalSize));
+    return { width: Math.max(...stocks.map((s) => s.width)), height: Math.max(...stocks.map((s) => s.height)) };
   }
   if (sized.length > 0) return undefined;
   let maxX = 0;
@@ -65,7 +67,7 @@ function exportedSheetSize(sheets: ExportedSheetFile[]): Partial<SheetState> | u
     maxY = Math.max(maxY, p.y);
   }
   const { borderGap } = useSheetStore.getState();
-  return { width: Math.ceil(maxX + borderGap), height: Math.ceil(maxY + borderGap), preTightenSize: null };
+  return { width: Math.ceil(maxX + borderGap), height: Math.ceil(maxY + borderGap) };
 }
 
 /** nest-sheet-1, nest-sheet-2, … nest-sheet-10 — the sheet order the exports were written in. */

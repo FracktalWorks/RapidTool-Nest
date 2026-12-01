@@ -103,10 +103,10 @@ export function SheetSetupStepContent() {
 
   // The inverse of "too small": nothing otherwise stops the user from
   // nesting a handful of small parts onto an oversized sheet and getting a
-  // technically-correct but mostly-empty result. Only surfaced once a nest
-  // hasn't already run for this config — once `result` exists, the Nest
-  // step's own post-nest auto-tighten (`applyTightFitAfterNest`, grounded
-  // in the actual placements, not an estimate) has already taken over.
+  // technically-correct but mostly-empty result. Only surfaced before a nest
+  // has run for this config — once `result` exists, the viewport's remnant
+  // overlay shows the real leftover (grounded in the actual placements, not
+  // an estimate).
   const sizeRecommendation = useMemo(
     () => recommendSheetSize(requestedParts, spacing, borderGap, SHEET_SIZE_PRESETS),
     [requestedParts, spacing, borderGap],

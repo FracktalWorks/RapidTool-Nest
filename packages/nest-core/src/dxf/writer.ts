@@ -69,22 +69,17 @@ export const SOURCE_OUTER_LAYER_NAME = 'RTK_SOURCE_OUTER';
 export const SOURCE_INTERIOR_LAYER_NAME = 'RTK_SOURCE_INTERIOR';
 /**
  * A single rectangle at (0,0)-(sheetWidth,sheetHeight) — the sheet size this
- * export's placements were actually nested against (the working/tightened
- * size, same as `writeDXF`'s own cut geometry, not necessarily the original
- * pre-tighten physical stock). Lets re-importing this app's own export
+ * export's placements were nested against. Lets re-importing this app's own export
  * restore the correct sheet dimensions automatically instead of leaving
  * Sheet Setup at whatever it was before the import. Invisible/frozen, same
  * convention as the two layers above.
  */
 export const SHEET_BOUNDARY_LAYER_NAME = 'RTK_SHEET_BOUNDARY';
 /**
- * A second rectangle, same convention, carrying the TRUE pre-auto-tighten
- * physical stock size (`sheetStore.preTightenSize`) when one exists — without
- * this, re-importing an export of an already-tightened sheet would restore
- * only the cropped working size via `SHEET_BOUNDARY_LAYER_NAME` above and
- * silently lose the real stock size forever — the size Review's yield and
- * remnant numbers are measured against. Equal to the working size when no
- * tighten was ever applied.
+ * A second rectangle, same convention, carrying the physical stock size.
+ * Exports from versions that cropped the sheet after nesting wrote the crop
+ * as `SHEET_BOUNDARY_LAYER_NAME` and the real stock here, so re-importing one
+ * restores the stock; current exports write the same size to both.
  */
 export const SHEET_BOUNDARY_PHYSICAL_LAYER_NAME = 'RTK_SHEET_BOUNDARY_PHYSICAL';
 /** Single source of truth for "is this one of our own round-trip bookkeeping layers" — read side (`parser.ts`) and layer-list UI filtering both key off this instead of repeating the names. */
@@ -106,7 +101,7 @@ export interface DxfWriterOptions {
   /** When both given, embeds the `RTK_SHEET_BOUNDARY` round-trip rectangle — see that constant's own comment. Omit either to skip it (e.g. existing tests that don't care about round-tripping sheet size). */
   sheetWidth?: number;
   sheetHeight?: number;
-  /** When both given, embeds the `RTK_SHEET_BOUNDARY_PHYSICAL` round-trip rectangle — see that constant's own comment. Pass the true pre-tighten stock size when one exists, else the same value as `sheetWidth`/`sheetHeight`. */
+  /** When both given, embeds the `RTK_SHEET_BOUNDARY_PHYSICAL` round-trip rectangle — see that constant's own comment. */
   physicalSheetWidth?: number;
   physicalSheetHeight?: number;
 }
