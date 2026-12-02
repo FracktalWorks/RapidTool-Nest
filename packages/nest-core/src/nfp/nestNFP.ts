@@ -1590,6 +1590,7 @@ function compactSkylinePeaks(
 
 /** Marks a compaction item that stands in as its convex hull — see `compactLastSheet`. */
 const HULL_KEY_SUFFIX = '#hull';
+const ORIGIN: Point = { x: 0, y: 0 };
 
 /**
  * Runs `compactStrip` (overlap-minimisation strip shrinking, see
@@ -1632,6 +1633,23 @@ function compactLastSheet(
     if (!hostOf.has(i)) return pass;
   }
 
+  // How to build each item key's local shape at any rotation — memoised, so
+  // every NFP request for a (key, rotation) pair hands `NfpCache` the
+  // identical outline it requires.
+  const shapeSource = new Map<string, { base: Polygon; pivot: Point; hull: boolean }>();
+  const localShapes = new Map<string, Polygon>();
+  const localShape = (key: string, deg: number): Polygon => {
+    const memoKey = `${key}|${deg}`;
+    let shape = localShapes.get(memoKey);
+    if (!shape) {
+      const src = shapeSource.get(key)!;
+      const rotated = rotateAbout(src.base, deg, src.pivot);
+      shape = src.hull ? convexHull(rotated) : rotated;
+      localShapes.set(memoKey, shape);
+    }
+    return shape;
+  };
+
   const items: CompactionItem[] = [];
   const itemPlacementIdx: number[] = [];
   for (let i = 0; i < sheetState.placements.length; i++) {
@@ -1647,15 +1665,16 @@ function compactLastSheet(
     // so the overlap search must see the hull too, or it parks neighbours in
     // notches the final check treats as solid.
     const collisionIsConcave = sheetState.placed[i].collisionIsConcave;
+    // Distinct NFP-cache key for the hull stand-in — `NfpCache` keys on (partId, rotation) and rejects a second outline under the same key.
+    const key = collisionIsConcave ? part.id : `${part.id}${HULL_KEY_SUFFIX}`;
+    shapeSource.set(key, { base: baseSimplified, pivot, hull: !collisionIsConcave });
     const shapes: CompactionShape[] = rotations.map((deg) => {
-      const rotated = rotateAbout(baseSimplified, deg, pivot);
-      const local = collisionIsConcave ? rotated : convexHull(rotated);
+      const local = localShape(key, deg);
       const bb = outlineBbox(local);
       return { rotationDeg: deg, local, minX: bb.minX, minY: bb.minY, maxX: bb.maxX, maxY: bb.maxY };
     });
     items.push({
-      // Distinct NFP-cache key for the hull stand-in — `NfpCache` keys on (partId, rotation) and rejects a second outline under the same key.
-      partId: collisionIsConcave ? part.id : `${part.id}${HULL_KEY_SUFFIX}`,
+      partId: key,
       hasBendLines: sheetState.placed[i].hasBendLines,
       shapes,
       shapeIdx: rotations.indexOf(placement.rotationDeg),
@@ -1677,6 +1696,7 @@ function compactLastSheet(
     return hull;
   };
 
+  const relativeNfps = new Map<string, Polygon[]>();
   const compacted = compactStrip(items, {
     sheetWidth: usableSheet.width,
     sheetHeight: usableSheet.height,
@@ -1692,13 +1712,27 @@ function compactLastSheet(
         const hull = convexHull(diffs);
         return [area(hull) < 0 ? [...hull].reverse() : hull];
       }
-      // Merged once per pair: the raw Minkowski output is one sliver per edge
-      // pair, which measures overlap depth badly and costs a check per sliver.
-      return unionPolygons2(nfpCache.getOrCompute(
-        { partId: stationary.partId, rotationDeg: stationary.shape.rotationDeg, outline: stationary.shape.local },
-        { partId: moving.partId, rotationDeg: moving.shape.rotationDeg, outline: moving.shape.local },
-        spacing,
-      ));
+      // Rotation-equivariant: with S at r1 and M at r2 (each rotated about its
+      // own pivot), NFP = R(r1)·N + (pS − pM), where N is the NFP of S at 0°
+      // and M at r2 − r1, shifted by −(pS − pM). One Minkowski sum per
+      // rotation difference serves every (r1, r2) pair with that difference.
+      const r1 = stationary.shape.rotationDeg;
+      const delta = (((moving.shape.rotationDeg - r1) % 360) + 360) % 360;
+      const pS = shapeSource.get(stationary.partId)!.pivot;
+      const pM = shapeSource.get(moving.partId)!.pivot;
+      const relKey = `${stationary.partId}|${moving.partId}|${delta}|${spacing}`;
+      let rel = relativeNfps.get(relKey);
+      if (!rel) {
+        // Merged once: the raw Minkowski output can be several overlapping
+        // paths, and depth must be measured to the union's boundary.
+        rel = unionPolygons2(nfpCache.getOrCompute(
+          { partId: stationary.partId, rotationDeg: 0, outline: localShape(stationary.partId, 0) },
+          { partId: moving.partId, rotationDeg: delta, outline: localShape(moving.partId, delta) },
+          spacing,
+        )).map((path) => translate(path, pM.x - pS.x, pM.y - pS.y));
+        relativeNfps.set(relKey, rel);
+      }
+      return rel.map((path) => translate(rotateAbout(path, r1, ORIGIN), pS.x - pM.x, pS.y - pM.y));
     },
     spacing: (a, b) => effectiveSpacing(a, b, usableSheet.spacing, usableSheet.bendClearance),
     rand: mulberry32(1439),
