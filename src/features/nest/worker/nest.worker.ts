@@ -12,7 +12,7 @@
  * incompatible global `self` types when combined in one TS project — not
  * worth a second tsconfig just for this one file.
  */
-import { nestBLF, nestNFP } from '@rapidtool/nest-core';
+import { nestBLF, nestNFP, nestResultCost } from '@rapidtool/nest-core';
 import type { NestRequest, NestWorkerResponse } from './protocol';
 
 interface DedicatedWorkerScope {
@@ -27,10 +27,11 @@ ctx.onmessage = async (event) => {
     // `nestNFP` is async (its own `clipper2-wasm` module load), `nestBLF`
     // isn't — `await` on a plain, already-resolved value is a no-op, so this
     // handles both without branching on which path was taken.
-    const result = event.data.algorithm === 'nfp'
-      ? await nestNFP(event.data.parts, event.data.sheet)
-      : nestBLF(event.data.parts, event.data.sheet);
-    ctx.postMessage({ type: 'success', result });
+    const { parts, sheet, algorithm, seed } = event.data;
+    const result = algorithm === 'nfp'
+      ? await nestNFP(parts, sheet, seed === undefined ? undefined : { seed })
+      : nestBLF(parts, sheet);
+    ctx.postMessage({ type: 'success', result, cost: nestResultCost(result, parts, sheet) });
   } catch (err) {
     ctx.postMessage({ type: 'error', message: err instanceof Error ? err.message : String(err) });
   }
