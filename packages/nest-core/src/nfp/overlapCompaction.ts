@@ -1,0 +1,460 @@
+/**
+ * Strip compaction by overlap minimisation — the placement-level search
+ * `nestNFP` runs after its sequence search. Greedy constructive placement
+ * (every pass `optimizeSequence` tries) can only put a part where it fits
+ * right now; a better layout often needs several parts to move at once,
+ * through states where they overlap. This module allows that:
+ *
+ * 1. Take the best feasible layout and shorten the strip by a small ratio.
+ * 2. Pull every item that now sticks out back inside — creating overlaps.
+ * 3. Move colliding items one at a time to the position that minimises their
+ *    weighted overlap with the rest (Guided Local Search: pairs that stay
+ *    in collision get heavier weights, so the search stops re-trying the
+ *    same compromise).
+ * 4. Zero overlap means a feasible, shorter layout: keep it and shrink again.
+ *    No way out within the iteration limits means the ratio was too
+ *    ambitious: halve it and retry from the best layout.
+ *
+ * Same scheme as sparrow (Gardeyn & Wauters) and Umetani et al.'s GLS for
+ * irregular strip packing. Overlap between two items is the penetration depth
+ * of their relative position inside the pair's no-fit polygon — built from
+ * the NFPs `nestNFP` already caches, so no new geometry kernel is needed.
+ * Pure TS with no host globals: it runs unchanged in the Worker and the Node
+ * job runner.
+ *
+ * The shrink step works on the simplified (safety-grown) outlines; the
+ * caller must still check the result against the true outlines.
+ */
+import type { Polygon } from '../types';
+import { area } from '../geometry/polygon';
+
+/** One allowed orientation of an item, in its own rotated-but-untranslated frame. */
+export interface CompactionShape {
+  rotationDeg: number;
+  /** Rotated simplified outline — the exact shape the NFP provider is keyed on. */
+  local: Polygon;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+export interface CompactionItem {
+  partId: string;
+  hasBendLines: boolean;
+  shapes: CompactionShape[];
+  /** Index into `shapes` currently in use. */
+  shapeIdx: number;
+  x: number;
+  y: number;
+}
+
+export interface CompactionContext {
+  /** Usable sheet size — the strip's fixed cross dimension and its maximum length. */
+  sheetWidth: number;
+  sheetHeight: number;
+  axisIsWidth: boolean;
+  /** Forbidden translations of `moving` relative to `stationary`, as one merged region: positive-wound outers, negative-wound holes (Clipper union output). */
+  nfp: (stationary: { partId: string; shape: CompactionShape }, moving: { partId: string; shape: CompactionShape }, spacing: number) => Polygon[];
+  spacing: (aHasBendLines: boolean, bHasBendLines: boolean) => number;
+  rand: () => number;
+  deadline: number;
+}
+
+interface NfpEntry {
+  /** Each path as `[x0, y0, x1, y1, …]`. */
+  coords: Float64Array[];
+  /** +1 for an outer boundary, -1 for a hole. */
+  signs: number[];
+  boxes: Array<{ minX: number; minY: number; maxX: number; maxY: number }>;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+/** Starting shrink step, as a fraction of the current used length. */
+const INITIAL_SHRINK_RATIO = 0.01;
+/** Smallest shrink step (≈2 mm on a 2 m strip); failures at this step keep trying with disruption until the deadline. */
+const MIN_SHRINK_RATIO = 0.001;
+/** Failed-separation states kept as restart points. */
+const POOL_SIZE = 5;
+/** Chance an attempt restarts from a pool state rather than re-slicing the best feasible layout. */
+const POOL_RESTART_PROBABILITY = 0.5;
+/** Consecutive failed shrinks before each new attempt also swaps two large items. */
+const DISRUPT_AFTER_FAILURES = 2;
+/** Separation rounds without a new lowest total overlap before a strike. */
+const SEPARATION_PATIENCE = 40;
+/** Strikes (restarts from the best overlap state seen) before giving up on one strip length. */
+const SEPARATION_STRIKES = 3;
+const SAMPLES_GLOBAL = 30;
+const SAMPLES_LOCAL = 30;
+/** GLS weight growth for a pair still colliding after a round, scaled by its share of the worst overlap. */
+const WEIGHT_GROWTH = 1.3;
+const WEIGHT_DECAY = 0.95;
+/** Overlap below this (mm of penetration) is float noise, not a collision. */
+const OVERLAP_EPSILON = 1e-6;
+
+export interface CompactionResult {
+  items: CompactionItem[];
+  /** Used length along the primary axis. */
+  extent: number;
+}
+
+function cloneItems(items: CompactionItem[]): CompactionItem[] {
+  return items.map((it) => ({ ...it }));
+}
+
+/**
+ * Depth of `(px, py)` inside the forbidden region: distance to the nearest
+ * boundary edge (outer or hole) when inside, 0 outside. Inside uses the
+ * nonzero vote over signed paths — positive outers, negative holes — the
+ * convention Clipper's union output follows. Hot path: flat coordinate
+ * arrays, a parity pass first, and the distance pass only when inside.
+ */
+function penetrationDepth(entry: NfpEntry, px: number, py: number): number {
+  if (px <= entry.minX || px >= entry.maxX || py <= entry.minY || py >= entry.maxY) return 0;
+  let vote = 0;
+  for (let k = 0; k < entry.coords.length; k++) {
+    const b = entry.boxes[k];
+    if (px <= b.minX || px >= b.maxX || py <= b.minY || py >= b.maxY) continue;
+    const c = entry.coords[k];
+    let inside = false;
+    let jx = c[c.length - 2];
+    let jy = c[c.length - 1];
+    for (let t = 0; t < c.length; t += 2) {
+      const ix = c[t];
+      const iy = c[t + 1];
+      if ((iy > py) !== (jy > py) && px < ((jx - ix) * (py - iy)) / (jy - iy) + ix) inside = !inside;
+      jx = ix;
+      jy = iy;
+    }
+    if (inside) vote += entry.signs[k];
+  }
+  if (vote === 0) return 0;
+  let minD2 = Infinity;
+  for (const c of entry.coords) {
+    let jx = c[c.length - 2];
+    let jy = c[c.length - 1];
+    for (let t = 0; t < c.length; t += 2) {
+      const ix = c[t];
+      const iy = c[t + 1];
+      const dx = ix - jx;
+      const dy = iy - jy;
+      const len2 = dx * dx + dy * dy;
+      let u = len2 > 0 ? ((px - jx) * dx + (py - jy) * dy) / len2 : 0;
+      if (u < 0) u = 0;
+      else if (u > 1) u = 1;
+      const ex = jx + u * dx - px;
+      const ey = jy + u * dy - py;
+      const d2 = ex * ex + ey * ey;
+      if (d2 < minD2) minD2 = d2;
+      jx = ix;
+      jy = iy;
+    }
+  }
+  return Math.sqrt(minD2);
+}
+
+export function usedExtent(items: CompactionItem[], axisIsWidth: boolean): number {
+  let max = 0;
+  for (const it of items) {
+    const s = it.shapes[it.shapeIdx];
+    max = Math.max(max, axisIsWidth ? it.x + s.maxX : it.y + s.maxY);
+  }
+  return max;
+}
+
+/**
+ * Shortens the strip that `initial` (a feasible, zero-overlap layout) occupies
+ * until `ctx.deadline`, returning the shortest feasible layout found — or
+ * `null` when nothing shorter than `initial` was found.
+ */
+export function compactStrip(initial: CompactionItem[], ctx: CompactionContext): CompactionResult | null {
+  const n = initial.length;
+  if (n < 2) return null;
+  const { axisIsWidth, rand } = ctx;
+  const spacingOf = new Float64Array(n * n);
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) spacingOf[i * n + j] = ctx.spacing(initial[i].hasBendLines, initial[j].hasBendLines);
+  }
+  const maxShapes = Math.max(...initial.map((it) => it.shapes.length));
+  // Copies of the same part share NFPs: key entries by part, not by item.
+  const partIndex = new Map<string, number>();
+  const partOf = initial.map((it) => {
+    let k = partIndex.get(it.partId);
+    if (k === undefined) {
+      k = partIndex.size;
+      partIndex.set(it.partId, k);
+    }
+    return k;
+  });
+  const partCount = partIndex.size;
+  const entries: Array<NfpEntry | undefined> = new Array(partCount * maxShapes * partCount * maxShapes);
+
+  const nfpEntry = (j: number, sShape: number, i: number, mShape: number): NfpEntry => {
+    const key = ((partOf[j] * maxShapes + sShape) * partCount + partOf[i]) * maxShapes + mShape;
+    let entry = entries[key];
+    if (!entry) {
+      const paths = ctx.nfp(
+        { partId: initial[j].partId, shape: initial[j].shapes[sShape] },
+        { partId: initial[i].partId, shape: initial[i].shapes[mShape] },
+        spacingOf[j * n + i],
+      );
+      const boxes = paths.map((path) => {
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (const q of path) {
+          if (q.x < minX) minX = q.x;
+          if (q.y < minY) minY = q.y;
+          if (q.x > maxX) maxX = q.x;
+          if (q.y > maxY) maxY = q.y;
+        }
+        return { minX, minY, maxX, maxY };
+      });
+      entry = {
+        coords: paths.map((path) => Float64Array.from(path.flatMap((q) => [q.x, q.y]))),
+        signs: paths.map((path) => (area(path) >= 0 ? 1 : -1)),
+        boxes,
+        minX: Math.min(...boxes.map((b) => b.minX)),
+        minY: Math.min(...boxes.map((b) => b.minY)),
+        maxX: Math.max(...boxes.map((b) => b.maxX)),
+        maxY: Math.max(...boxes.map((b) => b.maxY)),
+      };
+      entries[key] = entry;
+    }
+    return entry;
+  };
+
+  /** Overlap of item `i` (in `shapeIdx` at `x,y`) with item `j` where it stands now. */
+  const pairOverlap = (items: CompactionItem[], i: number, shapeIdx: number, x: number, y: number, j: number): number => {
+    const other = items[j];
+    const a = items[i].shapes[shapeIdx];
+    const b = other.shapes[other.shapeIdx];
+    // Bounding boxes further apart than the spacing can't overlap — skip the NFP entirely.
+    const gap = spacingOf[j * n + i];
+    if (x + a.minX >= other.x + b.maxX + gap || other.x + b.minX >= x + a.maxX + gap) return 0;
+    if (y + a.minY >= other.y + b.maxY + gap || other.y + b.minY >= y + a.maxY + gap) return 0;
+    return penetrationDepth(nfpEntry(j, other.shapeIdx, i, shapeIdx), x - other.x, y - other.y);
+  };
+
+  const rangeOf = (shape: CompactionShape, limit: number) => {
+    const lenX = axisIsWidth ? limit : ctx.sheetWidth;
+    const lenY = axisIsWidth ? ctx.sheetHeight : limit;
+    return { minX: -shape.minX, maxX: lenX - shape.maxX, minY: -shape.minY, maxY: lenY - shape.maxY };
+  };
+
+  /** Moves item `i` to the sampled position/orientation with the least weighted overlap; ties on overlap go to the lower primary coordinate. */
+  const moveItem = (items: CompactionItem[], i: number, weights: Float64Array, limit: number): void => {
+    const item = items[i];
+    /** Weighted overlap at a position; stops summing once past `cutoff`, since such a position can't win. */
+    const evaluate = (shapeIdx: number, x: number, y: number, cutoff = Infinity): number => {
+      let total = 0;
+      for (let j = 0; j < n; j++) {
+        if (j === i) continue;
+        const o = pairOverlap(items, i, shapeIdx, x, y, j);
+        if (o > 0) {
+          total += weights[i * n + j] * o;
+          if (total > cutoff) return total;
+        }
+      }
+      return total;
+    };
+    const primary = (shapeIdx: number, x: number, y: number) => {
+      const s = item.shapes[shapeIdx];
+      return axisIsWidth ? x + s.maxX : y + s.maxY;
+    };
+    let bestShape = item.shapeIdx;
+    let bestX = item.x;
+    let bestY = item.y;
+    let bestVal = evaluate(bestShape, bestX, bestY);
+    let bestPrimary = primary(bestShape, bestX, bestY);
+    const consider = (shapeIdx: number, x: number, y: number): boolean => {
+      const v = evaluate(shapeIdx, x, y, bestVal + OVERLAP_EPSILON);
+      const p = primary(shapeIdx, x, y);
+      if (v < bestVal - OVERLAP_EPSILON || (Math.abs(v - bestVal) <= OVERLAP_EPSILON && p < bestPrimary)) {
+        bestVal = v;
+        bestPrimary = p;
+        bestShape = shapeIdx;
+        bestX = x;
+        bestY = y;
+        return true;
+      }
+      return false;
+    };
+
+    for (let s = 0; s < SAMPLES_GLOBAL; s++) {
+      const shapeIdx = Math.floor(rand() * item.shapes.length);
+      const r = rangeOf(item.shapes[shapeIdx], limit);
+      if (r.maxX < r.minX || r.maxY < r.minY) continue;
+      consider(shapeIdx, r.minX + rand() * (r.maxX - r.minX), r.minY + rand() * (r.maxY - r.minY));
+    }
+    const cur = item.shapes[item.shapeIdx];
+    const size = Math.max(cur.maxX - cur.minX, cur.maxY - cur.minY);
+    for (let s = 0; s < SAMPLES_LOCAL; s++) {
+      const shapeIdx = rand() < 0.8 ? bestShape : Math.floor(rand() * item.shapes.length);
+      const r = rangeOf(item.shapes[shapeIdx], limit);
+      if (r.maxX < r.minX || r.maxY < r.minY) continue;
+      const spread = size * 0.25 * rand();
+      const x = Math.min(r.maxX, Math.max(r.minX, bestX + (rand() * 2 - 1) * spread));
+      const y = Math.min(r.maxY, Math.max(r.minY, bestY + (rand() * 2 - 1) * spread));
+      consider(shapeIdx, x, y);
+    }
+    // Coordinate descent from the best sample.
+    const r = rangeOf(item.shapes[bestShape], limit);
+    let step = size * 0.1;
+    while (step > 0.05 && bestVal > OVERLAP_EPSILON) {
+      const moved =
+        consider(bestShape, Math.min(r.maxX, bestX + step), bestY) ||
+        consider(bestShape, Math.max(r.minX, bestX - step), bestY) ||
+        consider(bestShape, bestX, Math.min(r.maxY, bestY + step)) ||
+        consider(bestShape, bestX, Math.max(r.minY, bestY - step));
+      if (!moved) step *= 0.5;
+    }
+    item.shapeIdx = bestShape;
+    item.x = bestX;
+    item.y = bestY;
+  };
+
+  /** Unweighted per-pair overlap matrix (symmetric, max of the two directions to absorb NFP asymmetry noise). */
+  const overlapMatrix = (items: CompactionItem[]): Float64Array => {
+    const m = new Float64Array(n * n);
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        const o = pairOverlap(items, i, items[i].shapeIdx, items[i].x, items[i].y, j);
+        if (o > OVERLAP_EPSILON) {
+          m[i * n + j] = o;
+          m[j * n + i] = o;
+        }
+      }
+    }
+    return m;
+  };
+
+  /** Separates `items` within `limit`; `feasible` false means `items` is the lowest-overlap state reached, with that `overlap`. */
+  const separate = (items: CompactionItem[], limit: number): { items: CompactionItem[]; feasible: boolean; overlap: number } => {
+    const weights = new Float64Array(n * n).fill(1);
+    let overlaps = overlapMatrix(items);
+    let total = overlaps.reduce((a, b) => a + b, 0);
+    if (total <= OVERLAP_EPSILON) return { items, feasible: true, overlap: 0 };
+    let bestItems = cloneItems(items);
+    let bestTotal = total;
+    let state = items;
+    for (let strike = 0; strike < SEPARATION_STRIKES; strike++) {
+      let sinceBest = 0;
+      while (sinceBest < SEPARATION_PATIENCE) {
+        if (Date.now() >= ctx.deadline) return { items: bestItems, feasible: false, overlap: bestTotal };
+        const colliding: number[] = [];
+        for (let i = 0; i < n; i++) {
+          for (let j = 0; j < n; j++) {
+            if (overlaps[i * n + j] > 0) {
+              colliding.push(i);
+              break;
+            }
+          }
+        }
+        for (let k = colliding.length - 1; k > 0; k--) {
+          const s = Math.floor(rand() * (k + 1));
+          [colliding[k], colliding[s]] = [colliding[s], colliding[k]];
+        }
+        for (const i of colliding) {
+          // Per move, not per round: a round over many cold NFP pairs can take a while.
+          if (Date.now() >= ctx.deadline) return { items: bestItems, feasible: false, overlap: bestTotal };
+          moveItem(state, i, weights, limit);
+        }
+        overlaps = overlapMatrix(state);
+        total = overlaps.reduce((a, b) => a + b, 0);
+        if (total <= OVERLAP_EPSILON) return { items: state, feasible: true, overlap: 0 };
+        if (total < bestTotal) {
+          bestTotal = total;
+          bestItems = cloneItems(state);
+          sinceBest = 0;
+        } else {
+          sinceBest++;
+        }
+        let maxO = 0;
+        for (let k = 0; k < n * n; k++) if (overlaps[k] > maxO) maxO = overlaps[k];
+        for (let k = 0; k < n * n; k++) {
+          if (overlaps[k] > 0) weights[k] *= WEIGHT_GROWTH + (WEIGHT_GROWTH - 1) * (overlaps[k] / maxO);
+          else weights[k] = Math.max(1, weights[k] * WEIGHT_DECAY);
+        }
+      }
+      state = cloneItems(bestItems);
+      overlaps = overlapMatrix(state);
+    }
+    return { items: bestItems, feasible: false, overlap: bestTotal };
+  };
+
+  const primaryLo = (it: CompactionItem) => {
+    const sh = it.shapes[it.shapeIdx];
+    return axisIsWidth ? it.x + sh.minX : it.y + sh.minY;
+  };
+  const bboxArea = (it: CompactionItem) => {
+    const sh = it.shapes[it.shapeIdx];
+    return (sh.maxX - sh.minX) * (sh.maxY - sh.minY);
+  };
+  const bySize = initial.map((_, i) => i).sort((a, b) => bboxArea(initial[b]) - bboxArea(initial[a]));
+  const largeHalf = bySize.slice(0, Math.max(2, Math.ceil(n / 2)));
+
+  /** Swaps two large items' bbox centres — a jump the overlap search can't make one move at a time. */
+  const disrupt = (items: CompactionItem[]) => {
+    const a = items[largeHalf[Math.floor(rand() * largeHalf.length)]];
+    const b = items[largeHalf[Math.floor(rand() * largeHalf.length)]];
+    if (a === b) return;
+    const sa = a.shapes[a.shapeIdx];
+    const sb = b.shapes[b.shapeIdx];
+    const ca = { x: a.x + (sa.minX + sa.maxX) / 2, y: a.y + (sa.minY + sa.maxY) / 2 };
+    const cb = { x: b.x + (sb.minX + sb.maxX) / 2, y: b.y + (sb.minY + sb.maxY) / 2 };
+    a.x = cb.x - (sa.minX + sa.maxX) / 2;
+    a.y = cb.y - (sa.minY + sa.maxY) / 2;
+    b.x = ca.x - (sb.minX + sb.maxX) / 2;
+    b.y = ca.y - (sb.minY + sb.maxY) / 2;
+  };
+
+  const startExtent = usedExtent(initial, axisIsWidth);
+  let best = cloneItems(initial);
+  let bestExtent = startExtent;
+  let ratio = INITIAL_SHRINK_RATIO;
+  let failures = 0;
+  // Lowest-overlap states of failed separations since the last success —
+  // restart points already most of the way to a shorter length, so a stuck
+  // length isn't attacked from the same feasible layout every time.
+  let pool: Array<{ items: CompactionItem[]; overlap: number }> = [];
+
+  while (Date.now() < ctx.deadline) {
+    const limit = bestExtent * (1 - ratio);
+    const shift = bestExtent - limit;
+    const fromPool = pool.length > 0 && rand() < POOL_RESTART_PROBABILITY;
+    // Biased towards the lowest-overlap entry (the pool is kept sorted).
+    const trial = fromPool ? cloneItems(pool[Math.floor(rand() * rand() * pool.length)].items) : cloneItems(best);
+    if (fromPool || failures >= DISRUPT_AFTER_FAILURES) disrupt(trial);
+    // Remove a thin slice at a random cut: everything starting past it moves
+    // back by the slice width, so the overlap spreads along one seam instead
+    // of piling up at the far end of the strip. A pool state already sits
+    // inside a length at most this one, so it only needs the clamp.
+    const cut = fromPool ? Infinity : rand() * limit;
+    for (const it of trial) {
+      if (primaryLo(it) >= cut) {
+        if (axisIsWidth) it.x -= shift;
+        else it.y -= shift;
+      }
+      const r = rangeOf(it.shapes[it.shapeIdx], limit);
+      if (r.maxX < r.minX || r.maxY < r.minY) continue;
+      it.x = Math.min(r.maxX, Math.max(r.minX, it.x));
+      it.y = Math.min(r.maxY, Math.max(r.minY, it.y));
+    }
+    const separated = separate(trial, limit);
+    if (separated.feasible) {
+      best = cloneItems(separated.items);
+      bestExtent = usedExtent(best, axisIsWidth);
+      failures = 0;
+      pool = [];
+    } else {
+      pool.push({ items: cloneItems(separated.items), overlap: separated.overlap });
+      pool.sort((x, y) => x.overlap - y.overlap);
+      if (pool.length > POOL_SIZE) pool.pop();
+      failures++;
+      ratio = Math.max(MIN_SHRINK_RATIO, ratio * 0.5);
+    }
+  }
+  return bestExtent < startExtent ? { items: best, extent: bestExtent } : null;
+}

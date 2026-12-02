@@ -98,8 +98,9 @@ import {
 import { subNestIntoHoles, packInstancesIntoHost, type HostCandidate } from '../algorithms/holeSubNest';
 import { simplifyOutlineSafe, nfpEpsilonForSpacing } from './safeSimplify';
 import { NfpCache, type SimplifiedShape } from './nfpConstruct';
-import { ensureClipper2ModuleLoaded, differencePolygons2 } from './clipper2Interop';
+import { ensureClipper2ModuleLoaded, differencePolygons2, unionPolygons2, offsetPolygonOutwardMiter2 } from './clipper2Interop';
 import { getCollinearOverlap } from '../common-cut/commonCut';
+import { compactStrip, type CompactionItem, type CompactionShape } from './overlapCompaction';
 
 interface Bbox {
   minX: number;
@@ -1587,6 +1588,176 @@ function compactSkylinePeaks(
   }
 }
 
+/** Marks a compaction item that stands in as its convex hull — see `compactLastSheet`. */
+const HULL_KEY_SUFFIX = '#hull';
+
+/**
+ * Runs `compactStrip` (overlap-minimisation strip shrinking, see
+ * `overlapCompaction.ts`) on the last sheet of `pass` until `deadline`, and
+ * returns a new pass with that sheet rebuilt — or `pass` itself when nothing
+ * shorter was found or the result fails the true-outline check.
+ *
+ * A host carrying hole-nested children moves as one rigid group: translation
+ * only, children shifted by the same delta, array order (child before host)
+ * untouched. Its outline already covers its holes in every NFP, so the
+ * children never need their own overlap terms.
+ */
+function compactLastSheet(
+  pass: NfpPassResult,
+  partsById: Map<string, Part>,
+  usableSheet: SheetConfig,
+  epsilon: number,
+  baseSimplifiedCache: Map<string, Polygon>,
+  nfpCache: NfpCache,
+  axisIsWidth: boolean,
+  deadline: number,
+): NfpPassResult {
+  const lastIdx = pass.sheetsState.length - 1;
+  if (lastIdx < 0 || Date.now() >= deadline) return pass;
+  const sheetState = pass.sheetsState[lastIdx];
+
+  // Index of the host each hole-nested child belongs to (the next non-child).
+  const hostOf = new Map<number, number>();
+  const hasChildren = new Set<number>();
+  for (let i = 0; i < sheetState.placements.length; i++) {
+    if (!sheetState.placements[i].nestedInHoleOfPartId) continue;
+    for (let j = i + 1; j < sheetState.placements.length; j++) {
+      if (!sheetState.placements[j].nestedInHoleOfPartId) {
+        hostOf.set(i, j);
+        hasChildren.add(j);
+        break;
+      }
+    }
+    // A child with no host after it breaks the cut-order contract already — don't move anything.
+    if (!hostOf.has(i)) return pass;
+  }
+
+  const items: CompactionItem[] = [];
+  const itemPlacementIdx: number[] = [];
+  for (let i = 0; i < sheetState.placements.length; i++) {
+    if (hostOf.has(i)) continue;
+    const placement = sheetState.placements[i];
+    const part = partsById.get(placement.partId);
+    if (!part) return pass;
+    const baseSimplified = getBaseSimplifiedOutline(part, epsilon, baseSimplifiedCache);
+    const pivot = centroid(part.outline);
+    const rotations = hasChildren.has(i) ? [placement.rotationDeg] : [...instanceTemplateForPart(part).rotations];
+    if (!rotations.includes(placement.rotationDeg)) rotations.push(placement.rotationDeg);
+    // A near-convex part is collision-checked as its hull (`verifyNoRealCollision`),
+    // so the overlap search must see the hull too, or it parks neighbours in
+    // notches the final check treats as solid.
+    const collisionIsConcave = sheetState.placed[i].collisionIsConcave;
+    const shapes: CompactionShape[] = rotations.map((deg) => {
+      const rotated = rotateAbout(baseSimplified, deg, pivot);
+      const local = collisionIsConcave ? rotated : convexHull(rotated);
+      const bb = outlineBbox(local);
+      return { rotationDeg: deg, local, minX: bb.minX, minY: bb.minY, maxX: bb.maxX, maxY: bb.maxY };
+    });
+    items.push({
+      // Distinct NFP-cache key for the hull stand-in — `NfpCache` keys on (partId, rotation) and rejects a second outline under the same key.
+      partId: collisionIsConcave ? part.id : `${part.id}${HULL_KEY_SUFFIX}`,
+      hasBendLines: sheetState.placed[i].hasBendLines,
+      shapes,
+      shapeIdx: rotations.indexOf(placement.rotationDeg),
+      x: placement.x,
+      y: placement.y,
+    });
+    itemPlacementIdx.push(i);
+  }
+
+  // Hull shapes, grown by half the spacing each — the same growth `NfpCache` applies.
+  const grownHulls = new Map<string, Polygon>();
+  const grownHull = (partId: string, shape: CompactionShape, spacing: number): Polygon => {
+    const key = `${partId}|${shape.rotationDeg}|${spacing}`;
+    let hull = grownHulls.get(key);
+    if (!hull) {
+      hull = convexHull(spacing > 0 ? offsetPolygonOutwardMiter2(shape.local, spacing / 2) : shape.local);
+      grownHulls.set(key, hull);
+    }
+    return hull;
+  };
+
+  const compacted = compactStrip(items, {
+    sheetWidth: usableSheet.width,
+    sheetHeight: usableSheet.height,
+    axisIsWidth,
+    nfp: (stationary, moving, spacing) => {
+      if (stationary.partId.endsWith(HULL_KEY_SUFFIX) && moving.partId.endsWith(HULL_KEY_SUFFIX)) {
+        // Two convex shapes: A ⊕ (−B) is the hull of the vertex differences —
+        // no Clipper call, and already a single merged region.
+        const a = grownHull(stationary.partId, stationary.shape, spacing);
+        const b = grownHull(moving.partId, moving.shape, spacing);
+        const diffs: Point[] = [];
+        for (const p of a) for (const q of b) diffs.push({ x: p.x - q.x, y: p.y - q.y });
+        const hull = convexHull(diffs);
+        return [area(hull) < 0 ? [...hull].reverse() : hull];
+      }
+      // Merged once per pair: the raw Minkowski output is one sliver per edge
+      // pair, which measures overlap depth badly and costs a check per sliver.
+      return unionPolygons2(nfpCache.getOrCompute(
+        { partId: stationary.partId, rotationDeg: stationary.shape.rotationDeg, outline: stationary.shape.local },
+        { partId: moving.partId, rotationDeg: moving.shape.rotationDeg, outline: moving.shape.local },
+        spacing,
+      ));
+    },
+    spacing: (a, b) => effectiveSpacing(a, b, usableSheet.spacing, usableSheet.bendClearance),
+    rand: mulberry32(1439),
+    deadline,
+  });
+  if (!compacted) return pass;
+
+  // Rebuild every placement on the sheet in its original array order.
+  const newPlacements: Placement[] = sheetState.placements.map((p) => ({ ...p }));
+  const delta = new Map<number, { dx: number; dy: number }>();
+  compacted.items.forEach((item, k) => {
+    const i = itemPlacementIdx[k];
+    const old = sheetState.placements[i];
+    delta.set(i, { dx: item.x - old.x, dy: item.y - old.y });
+    newPlacements[i] = { ...old, x: item.x, y: item.y, rotationDeg: item.shapes[item.shapeIdx].rotationDeg };
+  });
+  for (const [child, host] of hostOf) {
+    const d = delta.get(host)!;
+    newPlacements[child] = { ...sheetState.placements[child], x: sheetState.placements[child].x + d.dx, y: sheetState.placements[child].y + d.dy };
+  }
+  const newPlaced = newPlacements.map((p, i) => {
+    const part = partsById.get(p.partId)!;
+    const old = sheetState.placed[i];
+    return buildNfpPlacedInstance(p.partId, p.rotationDeg, p.x, p.y, part.outline, getBaseSimplifiedOutline(part, epsilon, baseSimplifiedCache), old.hasBendLines, old.collisionIsConcave);
+  });
+
+  // The overlap search works on simplified outlines; the exact true-outline
+  // check (`verifyNoRealCollision`) is still the final word, part by part.
+  // Hole-nested children aren't checked separately: each sits inside its
+  // host's outer outline, which both the NFPs and `polygonsOverlap`'s
+  // containment test treat as solid, so clearing the host clears its children.
+  const free: NfpSheetState = { placed: [], placements: [] };
+  for (const i of itemPlacementIdx) {
+    const p = newPlaced[i];
+    const range = sheetBoundaryRange(p.localSimplifiedOutline, usableSheet.width, usableSheet.height);
+    if (!range || p.dx < range.minX - FLOAT_EPSILON_MM || p.dx > range.maxX + FLOAT_EPSILON_MM || p.dy < range.minY - FLOAT_EPSILON_MM || p.dy > range.maxY + FLOAT_EPSILON_MM) return pass;
+    const localTrue = translate(p.trueOutline, -p.dx, -p.dy);
+    if (!verifyNoRealCollision(localTrue, convexHull(localTrue), p.collisionIsConcave, p.hasBendLines, p.dx, p.dy, free, usableSheet)) return pass;
+    free.placed.push(p);
+    free.placements.push(newPlacements[i]);
+  }
+
+  const state: NfpSheetState = { placed: newPlaced, placements: newPlacements };
+  const sheetsState = pass.sheetsState.slice();
+  sheetsState[lastIdx] = state;
+  // `hostsAlreadyTouched` is keyed by state and placement identity — carry it over to the rebuilt objects.
+  const hostsAlreadyTouched = new Map(pass.hostsAlreadyTouched);
+  const touched = hostsAlreadyTouched.get(sheetState);
+  hostsAlreadyTouched.delete(sheetState);
+  if (touched) {
+    const remapped = new Set<Placement>();
+    sheetState.placements.forEach((p, i) => {
+      if (touched.has(p)) remapped.add(newPlacements[i]);
+    });
+    hostsAlreadyTouched.set(state, remapped);
+  }
+  return { sheetsState, placedCount: pass.placedCount, hostsAlreadyTouched, unplacedInstances: pass.unplacedInstances };
+}
+
 /**
  * Max extent actually occupied ALONG ONE AXIS, across EVERY sheet, measured
  * against each instance's TRUE (unsimplified) outline — the single
@@ -1987,6 +2158,9 @@ function optimizeSequence(
   return compareCost(bestCost, passCost(initialPass, requested, axisIsWidth)) > 0 ? initialPass : best;
 }
 
+/** Share of the post-anchor budget the sequence search gets; `compactLastSheet` gets whatever it leaves (it stops early on a stall). */
+const SEQUENCE_SEARCH_BUDGET_SHARE = 0.3;
+
 export interface NestNFPPassTelemetry {
   label: string;
   elapsedMs: number;
@@ -2080,7 +2254,10 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
   let best = anchorPass;
   if (Date.now() < deadline) {
     const concaveHostSeeds = buildConcaveHostSeeds(areaDescOrdering);
-    best = optimizeSequence(areaDescOrdering, anchorPass, requested, deadline, (label, instances) => runPass(label, instances, true), axisIsWidth, concaveHostSeeds);
+    const searchStart = Date.now();
+    const sequenceDeadline = searchStart + (deadline - searchStart) * SEQUENCE_SEARCH_BUDGET_SHARE;
+    best = optimizeSequence(areaDescOrdering, anchorPass, requested, sequenceDeadline, (label, instances) => runPass(label, instances, true), axisIsWidth, concaveHostSeeds);
+    best = compactLastSheet(best, partsById, usableSheet, epsilon, baseSimplifiedCache, nfpCache, axisIsWidth, deadline);
   }
 
   // Applied once, to the final winning pass only — see
