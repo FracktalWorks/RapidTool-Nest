@@ -22,6 +22,7 @@ export * from './algorithms/holeSubNest';
 // explicit style as `nestBLF` above; its own internal `NfpPlacedInstance`/
 // `NfpSheetState` bookkeeping stays file-private, nothing else needs it).
 export { nestNFP } from './nfp/nestNFP';
+export * from './algorithms/resultCost';
 export * from './remnant/remnant';
 export * from './common-cut/commonCut';
 export * from './common-cut/commonCutWriter';

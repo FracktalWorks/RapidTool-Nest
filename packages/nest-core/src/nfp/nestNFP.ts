@@ -1612,6 +1612,7 @@ function compactLastSheet(
   nfpCache: NfpCache,
   axisIsWidth: boolean,
   deadline: number,
+  rngSeed: number,
 ): NfpPassResult {
   const lastIdx = pass.sheetsState.length - 1;
   if (lastIdx < 0 || Date.now() >= deadline) return pass;
@@ -1735,7 +1736,7 @@ function compactLastSheet(
       return rel.map((path) => translate(rotateAbout(path, r1, ORIGIN), pS.x - pM.x, pS.y - pM.y));
     },
     spacing: (a, b) => effectiveSpacing(a, b, usableSheet.spacing, usableSheet.bendClearance),
-    rand: mulberry32(1439),
+    rand: mulberry32(rngSeed),
     deadline,
   });
   if (!compacted) return pass;
@@ -2128,7 +2129,8 @@ function lahcStagnationLimit(requested: number): number {
  * `current` — LAHC's whole point is that `current` can wander to something
  * slightly worse to escape a local optimum, so the actual best-ever result
  * must never be allowed to regress just because the search moved on.
- * Deterministic (`mulberry32(42)`) so a benchmark or test run is exactly
+ * Deterministic (`mulberry32(rngSeed)`; 42 unless `NestNFPOptions.seed`
+ * is set) so a benchmark or test run is exactly
  * reproducible, not a different result every invocation.
  */
 function optimizeSequence(
@@ -2139,8 +2141,9 @@ function optimizeSequence(
   runPass: (label: string, instances: Instance[]) => NfpPassResult,
   axisIsWidth: boolean,
   seeds: Instance[][] = [],
+  rngSeed = 42,
 ): NfpPassResult {
-  const rand = mulberry32(42);
+  const rand = mulberry32(rngSeed);
   let best = initialPass;
   let bestCost = passCost(best, requested, axisIsWidth);
   let current = initialPass;
@@ -2210,6 +2213,8 @@ export interface NestNFPOptions {
   timeBudgetMs?: number;
   /** Fires once per ordering/perturbation pass actually run — purely an observability hook (benchmarking, debugging cache amortization), never consulted by `nestNFP` itself. Omit it in production call sites; every existing caller already does. */
   onPassComplete?: (telemetry: NestNFPPassTelemetry) => void;
+  /** Seeds the sequence search and compaction. Omitted gives the fixed default streams, so the same job and budget reproduce the same layout; different seeds give independent searches whose best result can be kept. */
+  seed?: number;
 }
 
 /**
@@ -2290,8 +2295,8 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
     const concaveHostSeeds = buildConcaveHostSeeds(areaDescOrdering);
     const searchStart = Date.now();
     const sequenceDeadline = searchStart + (deadline - searchStart) * SEQUENCE_SEARCH_BUDGET_SHARE;
-    best = optimizeSequence(areaDescOrdering, anchorPass, requested, sequenceDeadline, (label, instances) => runPass(label, instances, true), axisIsWidth, concaveHostSeeds);
-    best = compactLastSheet(best, partsById, usableSheet, epsilon, baseSimplifiedCache, nfpCache, axisIsWidth, deadline);
+    best = optimizeSequence(areaDescOrdering, anchorPass, requested, sequenceDeadline, (label, instances) => runPass(label, instances, true), axisIsWidth, concaveHostSeeds, options?.seed === undefined ? 42 : options.seed);
+    best = compactLastSheet(best, partsById, usableSheet, epsilon, baseSimplifiedCache, nfpCache, axisIsWidth, deadline, options?.seed === undefined ? 1439 : options.seed ^ 0x5bd1e995);
   }
 
   // Applied once, to the final winning pass only — see
