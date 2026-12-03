@@ -59,6 +59,9 @@ export interface CompactionContext {
   spacing: (aHasBendLines: boolean, bHasBendLines: boolean) => number;
   rand: () => number;
   deadline: number;
+  /** Time source compared against `deadline`; defaults to `Date.now`. See `NestNFPOptions.clock`. */
+  now?: () => number;  /** Stop after this many shrink attempts, whatever the clock says — reproducible benchmarking. See `NestNFPOptions.workLimits`. */
+  maxAttempts?: number;
 }
 
 interface NfpEntry {
@@ -174,6 +177,7 @@ export function compactStrip(initial: CompactionItem[], ctx: CompactionContext):
   const n = initial.length;
   if (n < 2) return null;
   const { axisIsWidth, rand } = ctx;
+  const now = ctx.now ?? Date.now;
   const spacingOf = new Float64Array(n * n);
   for (let i = 0; i < n; i++) {
     for (let j = 0; j < n; j++) spacingOf[i * n + j] = ctx.spacing(initial[i].hasBendLines, initial[j].hasBendLines);
@@ -353,7 +357,7 @@ export function compactStrip(initial: CompactionItem[], ctx: CompactionContext):
     for (let strike = 0; strike < SEPARATION_STRIKES; strike++) {
       let sinceBest = 0;
       while (sinceBest < SEPARATION_PATIENCE) {
-        if (Date.now() >= ctx.deadline) return { items: bestItems, feasible: false, overlap: bestTotal };
+        if (now() >= ctx.deadline) return { items: bestItems, feasible: false, overlap: bestTotal };
         const colliding: number[] = [];
         for (let i = 0; i < n; i++) {
           for (let j = 0; j < n; j++) {
@@ -369,7 +373,7 @@ export function compactStrip(initial: CompactionItem[], ctx: CompactionContext):
         }
         for (const i of colliding) {
           // Per move, not per round: a round over many cold NFP pairs can take a while.
-          if (Date.now() >= ctx.deadline) return { items: bestItems, feasible: false, overlap: bestTotal };
+          if (now() >= ctx.deadline) return { items: bestItems, feasible: false, overlap: bestTotal };
           moveItem(state, i, weights, limit);
         }
         overlaps = overlapMatrix(state);
@@ -431,7 +435,8 @@ export function compactStrip(initial: CompactionItem[], ctx: CompactionContext):
   // length isn't attacked from the same feasible layout every time.
   let pool: Array<{ items: CompactionItem[]; overlap: number }> = [];
 
-  while (Date.now() < ctx.deadline) {
+  const maxAttempts = ctx.maxAttempts ?? Infinity;
+  for (let attempt = 0; attempt < maxAttempts && now() < ctx.deadline; attempt++) {
     const limit = bestExtent * (1 - ratio);
     const shift = bestExtent - limit;
     const fromPool = pool.length > 0 && rand() < POOL_RESTART_PROBABILITY;
