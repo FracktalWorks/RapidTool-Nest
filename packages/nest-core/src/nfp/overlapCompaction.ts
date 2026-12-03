@@ -90,8 +90,8 @@ const DISRUPT_AFTER_FAILURES = 2;
 const SEPARATION_PATIENCE = 40;
 /** Strikes (restarts from the best overlap state seen) before giving up on one strip length. */
 const SEPARATION_STRIKES = 3;
-const SAMPLES_GLOBAL = 30;
-const SAMPLES_LOCAL = 30;
+const SAMPLES_GLOBAL = 50;
+const SAMPLES_LOCAL = 25;
 /** GLS weight growth for a pair still colliding after a round, scaled by its share of the worst overlap. */
 const WEIGHT_GROWTH = 1.3;
 const WEIGHT_DECAY = 0.95;
