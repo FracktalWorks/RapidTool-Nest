@@ -9,17 +9,15 @@ import { nestUnits } from '@/utils/nestUnits';
 import { useNest } from '../hooks/useNest';
 
 /**
- * Above this many requested instances, `nestNFP` is no longer auto-routed
- * to by default — its own multi-start search (Phase 2/3) is real time
- * well-spent for a typical shop job (a real 31-part job: ~3s end to end,
- * post Phase 1's clipper2-wasm swap), but its cost grows with instance
- * count in a way `nestBLF`'s shelf-packing doesn't, and nothing has
- * benchmarked this auto-routing choice past the real jobs seen so far.
- * Revisit once real usage data exists for jobs in this size range, per
- * root `CLAUDE.md`'s own "benchmark real job sizes before deciding" note —
- * this is a starting threshold, not a derived optimum.
+ * Above this many requested instances, `nestNFP` is no longer auto-routed to
+ * by default. Its search is time-budgeted, so only its first pass has to
+ * finish regardless of size. Measured on a real 31-file job at quantity ×1–×4
+ * (PROGRESS.md, 2026-12-03): 34 instances → 5.9 s, 68 → 8.2 s, 102 → 9.8 s,
+ * 136 → 10.9 s — each sheet holds a bounded number of parts, so the cost
+ * grows slowly. The old limit of 40 sent a real 47-part job to `nestBLF`,
+ * which used 4 sheets (one holding a single part) where `nestNFP` used 3.
  */
-const NFP_AUTO_ROUTE_MAX_INSTANCES = 40;
+const NFP_AUTO_ROUTE_MAX_INSTANCES = 150;
 
 export function NestStepContent() {
   const { status, error, generate, cancel, hasRunLayout } = useNest();
