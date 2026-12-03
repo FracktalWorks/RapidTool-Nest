@@ -67,8 +67,8 @@ export interface CompactionContext {
 }
 
 interface NfpEntry {
-  /** Each path as `[x0, y0, x1, y1, …]`. */
-  coords: Float64Array[];
+  /** Each path's edges — see `edgeArray`. */
+  edges: Float64Array[];
   /** +1 for an outer boundary, -1 for a hole. */
   signs: number[];
   boxes: Array<{ minX: number; minY: number; maxX: number; maxY: number }>;
@@ -114,51 +114,56 @@ function cloneItems(items: CompactionItem[]): CompactionItem[] {
  * Depth of `(px, py)` inside the forbidden region: distance to the nearest
  * boundary edge (outer or hole) when inside, 0 outside. Inside uses the
  * nonzero vote over signed paths — positive outers, negative holes — the
- * convention Clipper's union output follows. Hot path: flat coordinate
- * arrays, a parity pass first, and the distance pass only when inside.
+ * convention Clipper's union output follows.
  */
 function penetrationDepth(entry: NfpEntry, px: number, py: number): number {
   if (px <= entry.minX || px >= entry.maxX || py <= entry.minY || py >= entry.maxY) return 0;
+  // One walk over every edge computes both the inside vote and the nearest
+  // edge: most points that pass the bounding-box test are inside (~84% on a
+  // real job), so a separate distance pass would read every edge twice.
   let vote = 0;
-  for (let k = 0; k < entry.coords.length; k++) {
+  let minD2 = Infinity;
+  for (let k = 0; k < entry.edges.length; k++) {
+    const e = entry.edges[k];
     const b = entry.boxes[k];
-    if (px <= b.minX || px >= b.maxX || py <= b.minY || py >= b.maxY) continue;
-    const c = entry.coords[k];
+    const testInside = px > b.minX && px < b.maxX && py > b.minY && py < b.maxY;
     let inside = false;
-    let jx = c[c.length - 2];
-    let jy = c[c.length - 1];
-    for (let t = 0; t < c.length; t += 2) {
-      const ix = c[t];
-      const iy = c[t + 1];
-      if ((iy > py) !== (jy > py) && px < ((jx - ix) * (py - iy)) / (jy - iy) + ix) inside = !inside;
-      jx = ix;
-      jy = iy;
+    for (let t = 0; t < e.length; t += EDGE_STRIDE) {
+      const ax = e[t];
+      const ay = e[t + 1];
+      const dx = e[t + 2];
+      const dy = e[t + 3];
+      if (testInside && (ay > py) !== (ay + dy > py) && px < ax + ((py - ay) * dx) / dy) inside = !inside;
+      let u = ((px - ax) * dx + (py - ay) * dy) * e[t + 4];
+      if (u < 0) u = 0;
+      else if (u > 1) u = 1;
+      const ex = ax + u * dx - px;
+      const ey = ay + u * dy - py;
+      const d2 = ex * ex + ey * ey;
+      if (d2 < minD2) minD2 = d2;
     }
     if (inside) vote += entry.signs[k];
   }
-  if (vote === 0) return 0;
-  let minD2 = Infinity;
-  for (const c of entry.coords) {
-    let jx = c[c.length - 2];
-    let jy = c[c.length - 1];
-    for (let t = 0; t < c.length; t += 2) {
-      const ix = c[t];
-      const iy = c[t + 1];
-      const dx = ix - jx;
-      const dy = iy - jy;
-      const len2 = dx * dx + dy * dy;
-      let u = len2 > 0 ? ((px - jx) * dx + (py - jy) * dy) / len2 : 0;
-      if (u < 0) u = 0;
-      else if (u > 1) u = 1;
-      const ex = jx + u * dx - px;
-      const ey = jy + u * dy - py;
-      const d2 = ex * ex + ey * ey;
-      if (d2 < minD2) minD2 = d2;
-      jx = ix;
-      jy = iy;
-    }
+  return vote === 0 ? 0 : Math.sqrt(minD2);
+}
+
+const EDGE_STRIDE = 5;
+
+/** Each path's edges as `[ax, ay, dx, dy, 1/len²]` runs, so the hot loop does no per-edge setup. */
+function edgeArray(path: Polygon): Float64Array {
+  const e = new Float64Array(path.length * EDGE_STRIDE);
+  for (let i = 0, j = path.length - 1; i < path.length; j = i++) {
+    const t = i * EDGE_STRIDE;
+    const dx = path[i].x - path[j].x;
+    const dy = path[i].y - path[j].y;
+    const len2 = dx * dx + dy * dy;
+    e[t] = path[j].x;
+    e[t + 1] = path[j].y;
+    e[t + 2] = dx;
+    e[t + 3] = dy;
+    e[t + 4] = len2 > 0 ? 1 / len2 : 0;
   }
-  return Math.sqrt(minD2);
+  return e;
 }
 
 export function usedExtent(items: CompactionItem[], axisIsWidth: boolean): number {
@@ -218,7 +223,7 @@ export function compactStrip(initial: CompactionItem[], ctx: CompactionContext):
         return { minX, minY, maxX, maxY };
       });
       entry = {
-        coords: paths.map((path) => Float64Array.from(path.flatMap((q) => [q.x, q.y]))),
+        edges: paths.map(edgeArray),
         signs: paths.map((path) => (area(path) >= 0 ? 1 : -1)),
         boxes,
         minX: Math.min(...boxes.map((b) => b.minX)),
