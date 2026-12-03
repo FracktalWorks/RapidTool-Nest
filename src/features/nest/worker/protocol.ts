@@ -14,4 +14,8 @@ export interface NestRequest {
   seed?: number;
 }
 
-export type NestWorkerResponse = { type: 'success'; result: NestResult; cost: NestResultCost } | { type: 'error'; message: string };
+export type NestWorkerResponse =
+  | { type: 'success'; result: NestResult; cost: NestResultCost }
+  /** A better layout found mid-search (`nestNFP` only); more messages follow, ending in `success` or `error`. */
+  | { type: 'progress'; result: NestResult; cost: NestResultCost }
+  | { type: 'error'; message: string };

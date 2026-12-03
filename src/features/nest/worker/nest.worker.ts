@@ -29,7 +29,10 @@ ctx.onmessage = async (event) => {
     // handles both without branching on which path was taken.
     const { parts, sheet, algorithm, seed } = event.data;
     const result = algorithm === 'nfp'
-      ? await nestNFP(parts, sheet, seed === undefined ? undefined : { seed })
+      ? await nestNFP(parts, sheet, {
+        seed,
+        onImprovement: (progress) => ctx.postMessage({ type: 'progress', result: progress, cost: nestResultCost(progress, parts, sheet) }),
+      })
       : nestBLF(parts, sheet);
     ctx.postMessage({ type: 'success', result, cost: nestResultCost(result, parts, sheet) });
   } catch (err) {

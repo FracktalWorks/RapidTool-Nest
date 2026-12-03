@@ -25,6 +25,10 @@ function plateTooSmallMessage(largest: PartMeta, usableWidth: number, usableHeig
 export function useNest() {
   const [status, setStatus] = useState<Status>('idle');
   const [error, setError] = useState<string | null>(null);
+  // Whether THIS instance's current/last run has put a layout of its own in
+  // the store (a progress layout, or the best kept on Stop) — `result` alone
+  // can still be the previous run's layout.
+  const [hasRunLayout, setHasRunLayout] = useState(false);
   const setResult = useNestStore((s) => s.setResult);
 
   // `isRunningRef` alone can't see a run owned by a DIFFERENT `useNest()`
@@ -85,6 +89,7 @@ export function useNest() {
     isRunningRef.current = true;
     setStatus('running');
     setError(null);
+    setHasRunLayout(false);
     // Store-global, not local React state (src/stores/nestStore.ts) — every
     // `useNest()` call site (Nest step, Review step's re-nest, this one)
     // runs its own independent instance, so `Viewport2D`'s preview pass
@@ -100,7 +105,36 @@ export function useNest() {
         sheetCount: effectiveSheetCount,
         bendClearance: currentSheet.bendClearance,
       };
-      const run = runNestInWorker(fullParts, sheetConfig, algorithm);
+      // Either the sheet or the part set this run was computed against may
+      // no longer be what the store holds by the time a layout arrives — a
+      // sheet-setup edit, a quantity change, or another `generate()` call's
+      // `sheetCountOverride` can all land while this run is still in flight
+      // (the busy-guard above only blocks a *concurrent* run, not a store
+      // mutation from elsewhere). Committing a layout computed for a stale
+      // config would silently desync the displayed sheet/parts from the
+      // placements actually shown, so discard rather than commit in that
+      // case. `parts` reference inequality is a reliable staleness signal —
+      // immer's `set()` always produces a new array for every ancestor path
+      // up to a mutated leaf, so any real part/quantity edit changes it.
+      const isStale = () => {
+        const sheetNow = useSheetStore.getState();
+        return (
+          sheetNow.width !== sheetConfig.width ||
+          sheetNow.height !== sheetConfig.height ||
+          sheetNow.spacing !== sheetConfig.spacing ||
+          sheetNow.borderGap !== sheetConfig.borderGap ||
+          sheetNow.sheetCount !== sheetConfig.sheetCount ||
+          sheetNow.bendClearance !== sheetConfig.bendClearance ||
+          useNestStore.getState().parts !== partsAtStart
+        );
+      };
+      // Each better layout found mid-search goes straight to the viewport, so a
+      // long true-shape run shows its progress instead of a blank wait.
+      const run = runNestInWorker(fullParts, sheetConfig, algorithm, (progress) => {
+        if (isStale()) return;
+        setResult(progress);
+        setHasRunLayout(true);
+      });
       // Registered globally (src/stores/nestStore.ts), not just kept in a
       // local ref — lets ANY `useNest()` instance's Cancel control stop
       // THIS run, not only the one that started it. The closure below
@@ -108,7 +142,13 @@ export function useNest() {
       // instance actually calls it, the result still lands on the instance
       // that owns the run.
       registerActiveNestCancel(() => {
-        run.cancel();
+        // Keeps the best layout found so far — stopping a long search early
+        // shouldn't throw away what it already found.
+        const kept = run.cancel();
+        if (kept && !isStale()) {
+          setResult(kept);
+          setHasRunLayout(true);
+        }
         // `generate()`'s own `await run.promise` below never resumes once
         // the worker is terminated (same contract `usePreviewNest` relies
         // on), so its `finally` never runs — both flags have to be cleared
@@ -122,27 +162,7 @@ export function useNest() {
       const result = await run.promise;
       registerActiveNestCancel(null);
 
-      // Either the sheet or the part set this run was computed against may
-      // no longer be what the store holds by the time it resolves — a
-      // sheet-setup edit, a quantity change, or another `generate()` call's
-      // `sheetCountOverride` can all land while this run is still in flight
-      // (the busy-guard above only blocks a *concurrent* run, not a store
-      // mutation from elsewhere). Committing a layout computed for a stale
-      // config would silently desync the displayed sheet/parts from the
-      // placements actually shown, so discard rather than commit in that
-      // case. `parts` reference inequality is a reliable staleness signal —
-      // immer's `set()` always produces a new array for every ancestor path
-      // up to a mutated leaf, so any real part/quantity edit changes it.
-      const sheetNow = useSheetStore.getState();
-      const staleSheet =
-        sheetNow.width !== sheetConfig.width ||
-        sheetNow.height !== sheetConfig.height ||
-        sheetNow.spacing !== sheetConfig.spacing ||
-        sheetNow.borderGap !== sheetConfig.borderGap ||
-        sheetNow.sheetCount !== sheetConfig.sheetCount ||
-        sheetNow.bendClearance !== sheetConfig.bendClearance;
-      const staleParts = useNestStore.getState().parts !== partsAtStart;
-      if (staleSheet || staleParts) {
+      if (isStale()) {
         // Distinct from a real Cancel (which also uses 'cancelled' but with
         // no error text) — this run DID complete, it's just being discarded
         // because the sheet or parts moved on while it was in flight, so
@@ -184,5 +204,5 @@ export function useNest() {
     cancelActiveNestRun();
   }, []);
 
-  return { status, error, generate, cancel };
+  return { status, error, generate, cancel, hasRunLayout };
 }

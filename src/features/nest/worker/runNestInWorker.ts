@@ -18,7 +18,9 @@
  * Returns a `cancel()` alongside the promise — a bare Promise can't be
  * aborted from outside, and running in real workers (rather than
  * synchronously inline) is what makes cancelling a stuck/huge job possible
- * at all: `cancel()` terminates every worker outright.
+ * at all: `cancel()` terminates every worker outright and hands back the best
+ * layout any of them had reported so far, so stopping a long search early
+ * still keeps its progress.
  */
 import { compareNestResultCosts, type NestResult, type NestResultCost, type SheetConfig } from '@rapidtool/nest-core';
 import { collapseRigidGroups, type NestablePart } from '@/utils/rigidGroups';
@@ -26,7 +28,8 @@ import type { NestRequest, NestWorkerResponse } from './protocol';
 
 export interface NestRun {
   promise: Promise<NestResult>;
-  cancel: () => void;
+  /** Stops every worker; returns the best layout reported so far, or `null` if none yet. */
+  cancel: () => NestResult | null;
 }
 
 /** Upper bound on parallel `nestNFP` searches. */
@@ -42,7 +45,13 @@ function nfpWorkerCount(): number {
   return Math.max(1, Math.min(MAX_NFP_WORKERS, Math.floor(logical / 2)));
 }
 
-export function runNestInWorker(parts: NestablePart[], sheet: SheetConfig, algorithm?: 'blf' | 'nfp'): NestRun {
+export function runNestInWorker(
+  parts: NestablePart[],
+  sheet: SheetConfig,
+  algorithm?: 'blf' | 'nfp',
+  /** Called with each better layout found across all workers while the run continues (`nestNFP` only). */
+  onProgress?: (result: NestResult) => void,
+): NestRun {
   // A nest-sheet export nests as one rigid block (src/utils/rigidGroups.ts) —
   // the engine only ever sees its proxy, and every caller only its members.
   const { nestParts, expand } = collapseRigidGroups(parts);
@@ -57,6 +66,15 @@ export function runNestInWorker(parts: NestablePart[], sheet: SheetConfig, algor
   const count = algorithm === 'nfp' ? nfpWorkerCount() : 1;
   const workers: Worker[] = [];
   let settled = false;
+  // Best layout seen from any worker, progress or final. Equal costs go to
+  // the lower worker index, so the pick doesn't depend on arrival order.
+  let best: { result: NestResult; cost: NestResultCost; index: number } | null = null;
+  const offer = (result: NestResult, cost: NestResultCost, index: number): boolean => {
+    const order = best ? compareNestResultCosts(cost, best.cost) || index - best.index : -1;
+    if (order >= 0) return false;
+    best = { result, cost, index };
+    return true;
+  };
   const terminateAll = () => {
     for (const w of workers) w.terminate();
   };
@@ -69,11 +87,11 @@ export function runNestInWorker(parts: NestablePart[], sheet: SheetConfig, algor
 
   const promise = new Promise<NestResult>((resolve, reject) => {
     let pending = count;
-    let best: { result: NestResult; cost: NestResultCost; index: number } | null = null;
     let firstError: string | null = null;
 
-    // Resolves once every worker has answered: the best success wins, and an
-    // error only rejects the run when no worker succeeded.
+    // Resolves once every worker has answered with the best layout seen. An
+    // error only rejects the run when no worker reported any layout at all —
+    // every progress report already passed the engine's true-outline check.
     const finishOne = () => {
       pending--;
       if (pending > 0 || settled) return;
@@ -87,13 +105,15 @@ export function runNestInWorker(parts: NestablePart[], sheet: SheetConfig, algor
       let answered = false;
       worker.onmessage = (event: MessageEvent<NestWorkerResponse>) => {
         if (answered || settled) return;
+        const data = event.data;
+        if (data.type === 'progress') {
+          if (offer(data.result, data.cost, i)) onProgress?.(expand(data.result));
+          return;
+        }
         answered = true;
         worker.terminate();
-        const data = event.data;
         if (data.type === 'success') {
-          // Equal costs go to the lower worker index, so the pick doesn't depend on arrival order.
-          const order = best ? compareNestResultCosts(data.cost, best.cost) || i - best.index : -1;
-          if (order < 0) best = { result: data.result, cost: data.cost, index: i };
+          offer(data.result, data.cost, i);
         } else {
           firstError ??= data.message;
         }
@@ -111,10 +131,13 @@ export function runNestInWorker(parts: NestablePart[], sheet: SheetConfig, algor
     });
   });
 
-  const cancel = () => {
-    if (settled) return;
-    settled = true;
-    terminateAll();
+  const cancel = (): NestResult | null => {
+    if (!settled) {
+      settled = true;
+      terminateAll();
+    }
+    const kept: { result: NestResult } | null = best;
+    return kept ? expand(kept.result) : null;
   };
 
   return { promise, cancel };
