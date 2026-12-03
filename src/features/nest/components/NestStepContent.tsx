@@ -22,7 +22,7 @@ import { useNest } from '../hooks/useNest';
 const NFP_AUTO_ROUTE_MAX_INSTANCES = 40;
 
 export function NestStepContent() {
-  const { status, error, generate, cancel } = useNest();
+  const { status, error, generate, cancel, hasRunLayout } = useNest();
   const result = useNestStore((s) => s.result);
   const parts = useNestStore((s) => s.parts);
   // Store-global (src/stores/nestStore.ts) — a run started from Viewport2D's
@@ -113,11 +113,15 @@ export function NestStepContent() {
 
       {isNestingGlobally && (
         <p className="text-xs text-muted-foreground animate-pulse">
-          Nesting… running in the background worker, safe to cancel.
+          {hasRunLayout
+            ? 'Improving… the best layout so far is shown, and kept if you stop.'
+            : 'Nesting… running in the background worker, safe to cancel.'}
         </p>
       )}
       {status === 'cancelled' && (
-        <p className="text-xs text-muted-foreground">Nest cancelled.</p>
+        <p className="text-xs text-muted-foreground">
+          {hasRunLayout ? 'Stopped — kept the best layout found so far.' : 'Nest cancelled.'}
+        </p>
       )}
       {error && <p className="text-xs text-destructive">{error}</p>}
 

@@ -62,6 +62,8 @@ export interface CompactionContext {
   /** Time source compared against `deadline`; defaults to `Date.now`. See `NestNFPOptions.clock`. */
   now?: () => number;  /** Stop after this many shrink attempts, whatever the clock says — reproducible benchmarking. See `NestNFPOptions.workLimits`. */
   maxAttempts?: number;
+  /** Called with each new shortest feasible layout (simplified-outline feasible; the caller re-checks true outlines). */
+  onImprovement?: (items: CompactionItem[]) => void;
 }
 
 interface NfpEntry {
@@ -462,6 +464,7 @@ export function compactStrip(initial: CompactionItem[], ctx: CompactionContext):
     if (separated.feasible) {
       best = cloneItems(separated.items);
       bestExtent = usedExtent(best, axisIsWidth);
+      ctx.onImprovement?.(best);
       failures = 0;
       pool = [];
     } else {

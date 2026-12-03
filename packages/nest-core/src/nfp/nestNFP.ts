@@ -1594,6 +1594,8 @@ const COMPACTION_NUDGE_DIRECTIONS: Array<[number, number]> = [[1, 0], [-1, 0], [
 
 /** Marks a compaction item that stands in as its convex hull — see `compactLastSheet`. */
 const HULL_KEY_SUFFIX = '#hull';
+/** Minimum real time between progress reports from compaction — each report re-runs the true-outline check. */
+const PROGRESS_REPORT_INTERVAL_MS = 1500;
 const ORIGIN: Point = { x: 0, y: 0 };
 
 /**
@@ -1619,6 +1621,7 @@ function compactLastSheet(
   rngSeed: number,
   now: () => number,
   maxAttempts?: number,
+  onProgress?: (pass: NfpPassResult) => void,
 ): NfpPassResult {
   const lastIdx = pass.sheetsState.length - 1;
   if (lastIdx < 0 || now() >= deadline) return pass;
@@ -1703,6 +1706,89 @@ function compactLastSheet(
     return hull;
   };
 
+  /**
+   * Turns compacted item positions into a pass with the last sheet rebuilt,
+   * or `null` when any part fails the true-outline check. Used for the final
+   * result and for each progress report, so a reported layout is always one
+   * that passed the same check.
+   */
+  const materialize = (compactedItems: CompactionItem[]): NfpPassResult | null => {
+    // Rebuild every placement on the sheet in its original array order.
+    const newPlacements: Placement[] = sheetState.placements.map((p) => ({ ...p }));
+    const delta = new Map<number, { dx: number; dy: number }>();
+    compactedItems.forEach((item, k) => {
+      const i = itemPlacementIdx[k];
+      const old = sheetState.placements[i];
+      delta.set(i, { dx: item.x - old.x, dy: item.y - old.y });
+      newPlacements[i] = { ...old, x: item.x, y: item.y, rotationDeg: item.shapes[item.shapeIdx].rotationDeg };
+    });
+    for (const [child, host] of hostOf) {
+      const d = delta.get(host)!;
+      newPlacements[child] = { ...sheetState.placements[child], x: sheetState.placements[child].x + d.dx, y: sheetState.placements[child].y + d.dy };
+    }
+    const newPlaced = newPlacements.map((p, i) => {
+      const part = partsById.get(p.partId)!;
+      const old = sheetState.placed[i];
+      return buildNfpPlacedInstance(p.partId, p.rotationDeg, p.x, p.y, part.outline, getBaseSimplifiedOutline(part, epsilon, baseSimplifiedCache), old.hasBendLines, old.collisionIsConcave);
+    });
+
+    // The overlap search works on simplified outlines; the exact true-outline
+    // check (`verifyNoRealCollision`) is still the final word, part by part.
+    // Hole-nested children aren't checked separately: each sits inside its
+    // host's outer outline, which both the NFPs and `polygonsOverlap`'s
+    // containment test treat as solid, so clearing the host clears its children.
+    const free: NfpSheetState = { placed: [], placements: [] };
+    const fits = (p: NfpPlacedInstance, dx: number, dy: number, localTrue: Polygon, localHull: Polygon): boolean => {
+      const range = sheetBoundaryRange(p.localSimplifiedOutline, usableSheet.width, usableSheet.height);
+      if (!range || dx < range.minX - FLOAT_EPSILON_MM || dx > range.maxX + FLOAT_EPSILON_MM || dy < range.minY - FLOAT_EPSILON_MM || dy > range.maxY + FLOAT_EPSILON_MM) return false;
+      return verifyNoRealCollision(localTrue, localHull, p.collisionIsConcave, p.hasBendLines, dx, dy, free, usableSheet);
+    };
+    for (const i of itemPlacementIdx) {
+      let p = newPlaced[i];
+      const localTrue = translate(p.trueOutline, -p.dx, -p.dy);
+      const localHull = convexHull(localTrue);
+      if (!fits(p, p.dx, p.dy, localTrue, localHull)) {
+        // Compaction leaves parts at exact contact, and Clipper's 1 µm grid can
+        // put the true gap a fraction of a µm under the spacing (#1435) — one
+        // such pair used to discard the whole compacted layout. A tiny nudge
+        // clears that; a part that needs more fails as before. Hosts carry
+        // nested children, so they aren't nudged.
+        if (hasChildren.has(i)) return null;
+        const base = p;
+        const nudge = COMPACTION_NUDGE_DIRECTIONS.find(([ux, uy]) => fits(base, base.dx + ux * COMPACTION_NUDGE_MM, base.dy + uy * COMPACTION_NUDGE_MM, localTrue, localHull));
+        if (!nudge) return null;
+        const x = p.dx + nudge[0] * COMPACTION_NUDGE_MM;
+        const y = p.dy + nudge[1] * COMPACTION_NUDGE_MM;
+        const part = partsById.get(p.partId)!;
+        p = buildNfpPlacedInstance(p.partId, p.rotationDeg, x, y, part.outline, getBaseSimplifiedOutline(part, epsilon, baseSimplifiedCache), p.hasBendLines, p.collisionIsConcave);
+        newPlaced[i] = p;
+        newPlacements[i] = { ...newPlacements[i], x, y };
+      }
+      free.placed.push(p);
+      free.placements.push(newPlacements[i]);
+    }
+
+    const state: NfpSheetState = { placed: newPlaced, placements: newPlacements };
+    const sheetsState = pass.sheetsState.slice();
+    sheetsState[lastIdx] = state;
+    // `hostsAlreadyTouched` is keyed by state and placement identity — carry it over to the rebuilt objects.
+    const hostsAlreadyTouched = new Map(pass.hostsAlreadyTouched);
+    const touched = hostsAlreadyTouched.get(sheetState);
+    hostsAlreadyTouched.delete(sheetState);
+    if (touched) {
+      const remapped = new Set<Placement>();
+      sheetState.placements.forEach((p, i) => {
+        if (touched.has(p)) remapped.add(newPlacements[i]);
+      });
+      hostsAlreadyTouched.set(state, remapped);
+    }
+    return { sheetsState, placedCount: pass.placedCount, hostsAlreadyTouched, unplacedInstances: pass.unplacedInstances };
+  };
+
+  let lastReportAt = -Infinity;
+  // Last compacted layout that passed the check — the fallback if the final
+  // one doesn't, so the result is never worse than a layout already reported.
+  let lastGood: NfpPassResult | null = null;
   const relativeNfps = new Map<string, Polygon[]>();
   const compacted = compactStrip(items, {
     sheetWidth: usableSheet.width,
@@ -1746,79 +1832,21 @@ function compactLastSheet(
     deadline,
     now,
     maxAttempts,
+    // Throttled by real time — it paces the UI, not the search budget.
+    onImprovement: onProgress
+      ? (improved) => {
+          if (Date.now() - lastReportAt < PROGRESS_REPORT_INTERVAL_MS) return;
+          lastReportAt = Date.now();
+          const reported = materialize(improved);
+          if (reported) {
+            lastGood = reported;
+            onProgress(reported);
+          }
+        }
+      : undefined,
   });
-  if (!compacted) return pass;
-
-  // Rebuild every placement on the sheet in its original array order.
-  const newPlacements: Placement[] = sheetState.placements.map((p) => ({ ...p }));
-  const delta = new Map<number, { dx: number; dy: number }>();
-  compacted.items.forEach((item, k) => {
-    const i = itemPlacementIdx[k];
-    const old = sheetState.placements[i];
-    delta.set(i, { dx: item.x - old.x, dy: item.y - old.y });
-    newPlacements[i] = { ...old, x: item.x, y: item.y, rotationDeg: item.shapes[item.shapeIdx].rotationDeg };
-  });
-  for (const [child, host] of hostOf) {
-    const d = delta.get(host)!;
-    newPlacements[child] = { ...sheetState.placements[child], x: sheetState.placements[child].x + d.dx, y: sheetState.placements[child].y + d.dy };
-  }
-  const newPlaced = newPlacements.map((p, i) => {
-    const part = partsById.get(p.partId)!;
-    const old = sheetState.placed[i];
-    return buildNfpPlacedInstance(p.partId, p.rotationDeg, p.x, p.y, part.outline, getBaseSimplifiedOutline(part, epsilon, baseSimplifiedCache), old.hasBendLines, old.collisionIsConcave);
-  });
-
-  // The overlap search works on simplified outlines; the exact true-outline
-  // check (`verifyNoRealCollision`) is still the final word, part by part.
-  // Hole-nested children aren't checked separately: each sits inside its
-  // host's outer outline, which both the NFPs and `polygonsOverlap`'s
-  // containment test treat as solid, so clearing the host clears its children.
-  const free: NfpSheetState = { placed: [], placements: [] };
-  const fits = (p: NfpPlacedInstance, dx: number, dy: number, localTrue: Polygon, localHull: Polygon): boolean => {
-    const range = sheetBoundaryRange(p.localSimplifiedOutline, usableSheet.width, usableSheet.height);
-    if (!range || dx < range.minX - FLOAT_EPSILON_MM || dx > range.maxX + FLOAT_EPSILON_MM || dy < range.minY - FLOAT_EPSILON_MM || dy > range.maxY + FLOAT_EPSILON_MM) return false;
-    return verifyNoRealCollision(localTrue, localHull, p.collisionIsConcave, p.hasBendLines, dx, dy, free, usableSheet);
-  };
-  for (const i of itemPlacementIdx) {
-    let p = newPlaced[i];
-    const localTrue = translate(p.trueOutline, -p.dx, -p.dy);
-    const localHull = convexHull(localTrue);
-    if (!fits(p, p.dx, p.dy, localTrue, localHull)) {
-      // Compaction leaves parts at exact contact, and Clipper's 1 µm grid can
-      // put the true gap a fraction of a µm under the spacing (#1435) — one
-      // such pair used to discard the whole compacted layout. A tiny nudge
-      // clears that; a part that needs more fails as before. Hosts carry
-      // nested children, so they aren't nudged.
-      if (hasChildren.has(i)) return pass;
-      const base = p;
-      const nudge = COMPACTION_NUDGE_DIRECTIONS.find(([ux, uy]) => fits(base, base.dx + ux * COMPACTION_NUDGE_MM, base.dy + uy * COMPACTION_NUDGE_MM, localTrue, localHull));
-      if (!nudge) return pass;
-      const x = p.dx + nudge[0] * COMPACTION_NUDGE_MM;
-      const y = p.dy + nudge[1] * COMPACTION_NUDGE_MM;
-      const part = partsById.get(p.partId)!;
-      p = buildNfpPlacedInstance(p.partId, p.rotationDeg, x, y, part.outline, getBaseSimplifiedOutline(part, epsilon, baseSimplifiedCache), p.hasBendLines, p.collisionIsConcave);
-      newPlaced[i] = p;
-      newPlacements[i] = { ...newPlacements[i], x, y };
-    }
-    free.placed.push(p);
-    free.placements.push(newPlacements[i]);
-  }
-
-  const state: NfpSheetState = { placed: newPlaced, placements: newPlacements };
-  const sheetsState = pass.sheetsState.slice();
-  sheetsState[lastIdx] = state;
-  // `hostsAlreadyTouched` is keyed by state and placement identity — carry it over to the rebuilt objects.
-  const hostsAlreadyTouched = new Map(pass.hostsAlreadyTouched);
-  const touched = hostsAlreadyTouched.get(sheetState);
-  hostsAlreadyTouched.delete(sheetState);
-  if (touched) {
-    const remapped = new Set<Placement>();
-    sheetState.placements.forEach((p, i) => {
-      if (touched.has(p)) remapped.add(newPlacements[i]);
-    });
-    hostsAlreadyTouched.set(state, remapped);
-  }
-  return { sheetsState, placedCount: pass.placedCount, hostsAlreadyTouched, unplacedInstances: pass.unplacedInstances };
+  if (!compacted) return lastGood ?? pass;
+  return materialize(compacted.items) ?? lastGood ?? pass;
 }
 
 /**
@@ -2115,11 +2143,16 @@ const LAHC_HISTORY_LENGTH = 5;
  * that to happen — each layout is a full re-placement (seconds cold, under a
  * second warm), and a budget that only fits a handful of them returns
  * whatever luck gave. Measurements: PROGRESS.md, session 42.
+ *
+ * 80 s, not the earlier 45 s: on a real 34-part job the 4-worker result
+ * averaged ~1892 mm at 45 s and ~1866 mm at ~80 s, with little gain beyond
+ * (PROGRESS.md, 2026-12-03). Callers stream progress (`onImprovement`), so
+ * the wait shows improving layouts and can be stopped with the best kept.
  */
 function defaultTimeBudgetMs(requested: number): number {
   if (requested <= 6) return 1500;
   if (requested <= 15) return 5000;
-  return 45000;
+  return 80000;
 }
 
 /**
@@ -2172,6 +2205,7 @@ function optimizeSequence(
   rngSeed = 42,
   now: () => number = Date.now,
   maxLayouts = Infinity,
+  onBest?: (pass: NfpPassResult) => void,
 ): NfpPassResult {
   const rand = mulberry32(rngSeed);
   let best = initialPass;
@@ -2202,6 +2236,7 @@ function optimizeSequence(
     if (compareCost(candidateCost, bestCost) < 0) {
       best = candidatePass;
       bestCost = candidateCost;
+      onBest?.(best);
       sinceImprovement = 0;
     } else if (improvesSearch) {
       sinceImprovement = 0;
@@ -2252,6 +2287,15 @@ export interface NestNFPOptions {
    * one more or one fewer iteration sends it down a different path.
    */
   workLimits?: { layouts?: number; compactionAttempts?: number };
+  /**
+   * Called with each better layout found while the search runs (the first
+   * pass, a better order, a verified compaction), so a UI can show progress
+   * and keep the best so far if the run is stopped. Every reported layout has
+   * passed the true-outline check; the returned result is still final. It
+   * skips the hole backfill and peak relocation that only the final result
+   * gets, so the returned result can be slightly better than the last report.
+   */
+  onImprovement?: (result: NestResult) => void;
   /** Seeds the sequence search and compaction. Omitted gives the fixed default streams, so the same job and budget reproduce the same layout; different seeds give independent searches whose best result can be kept. */
   seed?: number;
 }
@@ -2326,6 +2370,18 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
   // output can never be worse than what this single pass alone would have
   // produced.
   const anchorPass = runPass('area-desc/pure-blf', areaDescOrdering, false);
+  const report = (pass: NfpPassResult) => {
+    if (!options?.onImprovement || pass.placedCount === 0) return;
+    options.onImprovement({
+      sheets: pass.sheetsState
+        .filter((state) => state.placements.length > 0)
+        .map((state) => ({ placements: state.placements.map((p) => ({ ...p, x: p.x + borderGap, y: p.y + borderGap })) })),
+      requested,
+      placed: pass.placedCount,
+      failureReason: null,
+    });
+  };
+  report(anchorPass);
 
   // Everything after the anchor pass is pocket-scored — LAHC mutates the
   // SEQUENCE, Phase 3's scoring still decides placement quality within each
@@ -2335,8 +2391,8 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
     const concaveHostSeeds = buildConcaveHostSeeds(areaDescOrdering);
     const searchStart = now();
     const sequenceDeadline = searchStart + (deadline - searchStart) * SEQUENCE_SEARCH_BUDGET_SHARE;
-    best = optimizeSequence(areaDescOrdering, anchorPass, requested, sequenceDeadline, (label, instances) => runPass(label, instances, true), axisIsWidth, concaveHostSeeds, options?.seed === undefined ? 42 : options.seed, now, options?.workLimits?.layouts);
-    best = compactLastSheet(best, partsById, usableSheet, epsilon, baseSimplifiedCache, nfpCache, axisIsWidth, deadline, options?.seed === undefined ? 1439 : options.seed ^ 0x5bd1e995, now, options?.workLimits?.compactionAttempts);
+    best = optimizeSequence(areaDescOrdering, anchorPass, requested, sequenceDeadline, (label, instances) => runPass(label, instances, true), axisIsWidth, concaveHostSeeds, options?.seed === undefined ? 42 : options.seed, now, options?.workLimits?.layouts, report);
+    best = compactLastSheet(best, partsById, usableSheet, epsilon, baseSimplifiedCache, nfpCache, axisIsWidth, deadline, options?.seed === undefined ? 1439 : options.seed ^ 0x5bd1e995, now, options?.workLimits?.compactionAttempts, options?.onImprovement ? report : undefined);
   }
 
   // Applied once, to the final winning pass only — see
