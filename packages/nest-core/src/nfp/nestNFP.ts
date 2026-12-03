@@ -1588,6 +1588,10 @@ function compactSkylinePeaks(
   }
 }
 
+/** How far `compactLastSheet` may nudge a part that misses the spacing by grid rounding, in mm — five times Clipper's 1 µm grid. */
+const COMPACTION_NUDGE_MM = 0.005;
+const COMPACTION_NUDGE_DIRECTIONS: Array<[number, number]> = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+
 /** Marks a compaction item that stands in as its convex hull — see `compactLastSheet`. */
 const HULL_KEY_SUFFIX = '#hull';
 const ORIGIN: Point = { x: 0, y: 0 };
@@ -1766,12 +1770,32 @@ function compactLastSheet(
   // host's outer outline, which both the NFPs and `polygonsOverlap`'s
   // containment test treat as solid, so clearing the host clears its children.
   const free: NfpSheetState = { placed: [], placements: [] };
-  for (const i of itemPlacementIdx) {
-    const p = newPlaced[i];
+  const fits = (p: NfpPlacedInstance, dx: number, dy: number, localTrue: Polygon, localHull: Polygon): boolean => {
     const range = sheetBoundaryRange(p.localSimplifiedOutline, usableSheet.width, usableSheet.height);
-    if (!range || p.dx < range.minX - FLOAT_EPSILON_MM || p.dx > range.maxX + FLOAT_EPSILON_MM || p.dy < range.minY - FLOAT_EPSILON_MM || p.dy > range.maxY + FLOAT_EPSILON_MM) return pass;
+    if (!range || dx < range.minX - FLOAT_EPSILON_MM || dx > range.maxX + FLOAT_EPSILON_MM || dy < range.minY - FLOAT_EPSILON_MM || dy > range.maxY + FLOAT_EPSILON_MM) return false;
+    return verifyNoRealCollision(localTrue, localHull, p.collisionIsConcave, p.hasBendLines, dx, dy, free, usableSheet);
+  };
+  for (const i of itemPlacementIdx) {
+    let p = newPlaced[i];
     const localTrue = translate(p.trueOutline, -p.dx, -p.dy);
-    if (!verifyNoRealCollision(localTrue, convexHull(localTrue), p.collisionIsConcave, p.hasBendLines, p.dx, p.dy, free, usableSheet)) return pass;
+    const localHull = convexHull(localTrue);
+    if (!fits(p, p.dx, p.dy, localTrue, localHull)) {
+      // Compaction leaves parts at exact contact, and Clipper's 1 µm grid can
+      // put the true gap a fraction of a µm under the spacing (#1435) — one
+      // such pair used to discard the whole compacted layout. A tiny nudge
+      // clears that; a part that needs more fails as before. Hosts carry
+      // nested children, so they aren't nudged.
+      if (hasChildren.has(i)) return pass;
+      const base = p;
+      const nudge = COMPACTION_NUDGE_DIRECTIONS.find(([ux, uy]) => fits(base, base.dx + ux * COMPACTION_NUDGE_MM, base.dy + uy * COMPACTION_NUDGE_MM, localTrue, localHull));
+      if (!nudge) return pass;
+      const x = p.dx + nudge[0] * COMPACTION_NUDGE_MM;
+      const y = p.dy + nudge[1] * COMPACTION_NUDGE_MM;
+      const part = partsById.get(p.partId)!;
+      p = buildNfpPlacedInstance(p.partId, p.rotationDeg, x, y, part.outline, getBaseSimplifiedOutline(part, epsilon, baseSimplifiedCache), p.hasBendLines, p.collisionIsConcave);
+      newPlaced[i] = p;
+      newPlacements[i] = { ...newPlacements[i], x, y };
+    }
     free.placed.push(p);
     free.placements.push(newPlacements[i]);
   }
