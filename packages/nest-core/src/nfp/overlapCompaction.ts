@@ -225,6 +225,17 @@ export function compactStrip(initial: CompactionItem[], ctx: CompactionContext):
     return entry;
   };
 
+  // Size weight per pair, (areaᵢ·areaⱼ)^¼ normalised to mean 1 — after sparrow
+  // (Gardeyn et al.), which scales overlap by item size so a small part buried
+  // in a big one counts for less than two big parts overlapping, and the
+  // search prefers moving the small part.
+  const sizeOf = initial.map((it) => Math.sqrt(Math.abs(area(it.shapes[0].local))));
+  const pairScale = new Float64Array(n * n);
+  let scaleSum = 0;
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) scaleSum += (pairScale[i * n + j] = Math.sqrt(sizeOf[i] * sizeOf[j]));
+  const scaleMean = scaleSum / (n * n) || 1;
+  for (let k = 0; k < n * n; k++) pairScale[k] /= scaleMean;
+
   /** Overlap of item `i` (in `shapeIdx` at `x,y`) with item `j` where it stands now. */
   const pairOverlap = (items: CompactionItem[], i: number, shapeIdx: number, x: number, y: number, j: number): number => {
     const other = items[j];
@@ -234,7 +245,7 @@ export function compactStrip(initial: CompactionItem[], ctx: CompactionContext):
     const gap = spacingOf[j * n + i];
     if (x + a.minX >= other.x + b.maxX + gap || other.x + b.minX >= x + a.maxX + gap) return 0;
     if (y + a.minY >= other.y + b.maxY + gap || other.y + b.minY >= y + a.maxY + gap) return 0;
-    return penetrationDepth(nfpEntry(j, other.shapeIdx, i, shapeIdx), x - other.x, y - other.y);
+    return pairScale[j * n + i] * penetrationDepth(nfpEntry(j, other.shapeIdx, i, shapeIdx), x - other.x, y - other.y);
   };
 
   const rangeOf = (shape: CompactionShape, limit: number) => {
