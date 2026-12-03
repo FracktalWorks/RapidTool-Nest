@@ -1617,9 +1617,11 @@ function compactLastSheet(
   axisIsWidth: boolean,
   deadline: number,
   rngSeed: number,
+  now: () => number,
+  maxAttempts?: number,
 ): NfpPassResult {
   const lastIdx = pass.sheetsState.length - 1;
-  if (lastIdx < 0 || Date.now() >= deadline) return pass;
+  if (lastIdx < 0 || now() >= deadline) return pass;
   const sheetState = pass.sheetsState[lastIdx];
 
   // Index of the host each hole-nested child belongs to (the next non-child).
@@ -1742,6 +1744,8 @@ function compactLastSheet(
     spacing: (a, b) => effectiveSpacing(a, b, usableSheet.spacing, usableSheet.bendClearance),
     rand: mulberry32(rngSeed),
     deadline,
+    now,
+    maxAttempts,
   });
   if (!compacted) return pass;
 
@@ -2166,6 +2170,8 @@ function optimizeSequence(
   axisIsWidth: boolean,
   seeds: Instance[][] = [],
   rngSeed = 42,
+  now: () => number = Date.now,
+  maxLayouts = Infinity,
 ): NfpPassResult {
   const rand = mulberry32(rngSeed);
   let best = initialPass;
@@ -2179,7 +2185,7 @@ function optimizeSequence(
   let sinceImprovement = 0;
   const stagnationLimit = lahcStagnationLimit(requested);
 
-  while (Date.now() < deadline && sinceImprovement < stagnationLimit) {
+  while (now() < deadline && sinceImprovement < stagnationLimit && iter < maxLayouts) {
     // The first few iterations try `seeds` (deterministic concave-host
     // orderings — see `buildConcaveHostSeeds`) before falling through to
     // random mutation; they go through the exact same acceptance/best-
@@ -2237,6 +2243,15 @@ export interface NestNFPOptions {
   timeBudgetMs?: number;
   /** Fires once per ordering/perturbation pass actually run — purely an observability hook (benchmarking, debugging cache amortization), never consulted by `nestNFP` itself. Omit it in production call sites; every existing caller already does. */
   onPassComplete?: (telemetry: NestNFPPassTelemetry) => void;
+  /** Time source for the budget, in ms; defaults to `Date.now`. Benchmarks freeze it (`() => 0`) and bound the search with `workLimits` instead. */
+  clock?: () => number;
+  /**
+   * Caps on search work, for reproducible benchmarks: with a frozen `clock`
+   * (e.g. `() => 0`) and a fixed `seed`, the same job gives the same layout
+   * on any machine. A wall-clock budget can't: the search is chaotic, and
+   * one more or one fewer iteration sends it down a different path.
+   */
+  workLimits?: { layouts?: number; compactionAttempts?: number };
   /** Seeds the sequence search and compaction. Omitted gives the fixed default streams, so the same job and budget reproduce the same layout; different seeds give independent searches whose best result can be kept. */
   seed?: number;
 }
@@ -2260,7 +2275,8 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
   const usableSheet = usableSheetConfig(sheet);
   const maxSheets = Math.max(1, sheet.sheetCount);
   const epsilon = nfpEpsilonForSpacing(sheet.spacing);
-  const deadline = Date.now() + (options?.timeBudgetMs ?? defaultTimeBudgetMs(requested));
+  const now = options?.clock ?? Date.now;
+  const deadline = now() + (options?.timeBudgetMs ?? defaultTimeBudgetMs(requested));
   // Native axis-aware packing, computed once from the job's own sheet
   // dimensions — a landscape sheet (`width > height`, e.g. a 2500x1250
   // strip-feed job) packs along its own long (X) axis instead of its short
@@ -2315,12 +2331,12 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
   // SEQUENCE, Phase 3's scoring still decides placement quality within each
   // sequence it tries.
   let best = anchorPass;
-  if (Date.now() < deadline) {
+  if (now() < deadline) {
     const concaveHostSeeds = buildConcaveHostSeeds(areaDescOrdering);
-    const searchStart = Date.now();
+    const searchStart = now();
     const sequenceDeadline = searchStart + (deadline - searchStart) * SEQUENCE_SEARCH_BUDGET_SHARE;
-    best = optimizeSequence(areaDescOrdering, anchorPass, requested, sequenceDeadline, (label, instances) => runPass(label, instances, true), axisIsWidth, concaveHostSeeds, options?.seed === undefined ? 42 : options.seed);
-    best = compactLastSheet(best, partsById, usableSheet, epsilon, baseSimplifiedCache, nfpCache, axisIsWidth, deadline, options?.seed === undefined ? 1439 : options.seed ^ 0x5bd1e995);
+    best = optimizeSequence(areaDescOrdering, anchorPass, requested, sequenceDeadline, (label, instances) => runPass(label, instances, true), axisIsWidth, concaveHostSeeds, options?.seed === undefined ? 42 : options.seed, now, options?.workLimits?.layouts);
+    best = compactLastSheet(best, partsById, usableSheet, epsilon, baseSimplifiedCache, nfpCache, axisIsWidth, deadline, options?.seed === undefined ? 1439 : options.seed ^ 0x5bd1e995, now, options?.workLimits?.compactionAttempts);
   }
 
   // Applied once, to the final winning pass only — see
