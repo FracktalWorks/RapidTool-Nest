@@ -32,7 +32,7 @@ If a WASM engine is adopted later (`docs/PRD.md` §9.2 flags this as the v1.1 qu
 | `remnant/remnant` | Guillotine offcut/remnant rectangle calculation per sheet, plus a standalone remnant DXF export. |
 | `common-cut/commonCut` + `common-cut/commonCutWriter` | Shared-edge (common-line-cut) detection between adjacent placements, and decomposing a part's outline into the open polylines that still need their own cut once shared seams are removed. |
 | `nestNFP` (v1.1) | No-fit-polygon based placement for true irregular-shape nesting — the quality upgrade once v1 ships. |
-| `nfp/overlapCompaction` | `compactStrip`: overlap-minimisation strip shrinking (Guided Local Search on NFP penetration depth) that `nestNFP` runs on its last sheet after the sequence search. Works on simplified outlines; the caller re-checks true outlines before accepting. |
+| `nfp/overlapCompaction` | `compactStrip`: overlap-minimisation strip shrinking (Guided Local Search on NFP penetration depth) that `nestNFP` runs per sheet (`compactSheet`) after the sequence search: on the last sheet, and — when a job uses several — first on each earlier sheet, each followed by a pull-forward of later-sheet parts into the space it freed. Works on simplified outlines; the caller re-checks true outlines before accepting. |
 | Complexity estimator | Given parts + quantities + sheet config, estimate whether this job should run client-side or route to the backend job queue (root `CLAUDE.md`'s compute-path threshold). |
 
 ## Result contract — the shared schema (Invariant 1, root `CLAUDE.md`)
