@@ -1,23 +1,12 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { Button, Card, Badge } from '@rapidtool/cad-ui';
 import { AlertTriangle, CheckCircle2, Sparkles, Plus, Layers } from 'lucide-react';
 import { useNestStore } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
 import { estimateRequiredSheets } from '@/utils/sheetCalculation';
-import { nestUnits } from '@/utils/nestUnits';
+import { NFP_AUTO_ROUTE_MAX_INSTANCES, requestedInstances } from '@/utils/nestRouting';
 import { useNest } from '../hooks/useNest';
-
-/**
- * Above this many requested instances, `nestNFP` is no longer auto-routed to
- * by default. Its search is time-budgeted, so only its first pass has to
- * finish regardless of size. Measured on a real 31-file job at quantity ×1–×4
- * (PROGRESS.md, 2026-12-03): 34 instances → 5.9 s, 68 → 8.2 s, 102 → 9.8 s,
- * 136 → 10.9 s — each sheet holds a bounded number of parts, so the cost
- * grows slowly. The old limit of 40 sent a real 47-part job to `nestBLF`,
- * which used 4 sheets (one holding a single part) where `nestNFP` used 3.
- */
-const NFP_AUTO_ROUTE_MAX_INSTANCES = 150;
 
 export function NestStepContent() {
   const { status, error, generate, cancel, hasRunLayout } = useNest();
@@ -41,32 +30,13 @@ export function NestStepContent() {
     })),
   );
 
-  // Counted in nesting units — a nest-sheet export is one rigid block to the
-  // engine (src/utils/rigidGroups.ts), not its dozens of member parts.
-  const totalRequested = useMemo(
-    () => nestUnits(parts).reduce((sum, p) => sum + Math.max(0, p.quantity), 0),
-    [parts],
-  );
+  const totalRequested = useMemo(() => requestedInstances(parts), [parts]);
 
-  // Fast Nest is a manual OVERRIDE, not the primary choice anymore —
-  // `nestNFP` auto-routes in by default for jobs at or under
-  // `NFP_AUTO_ROUTE_MAX_INSTANCES` (real jobs this size are already fast
-  // enough post Phase 1-3, and `nestNFP` finds placements `nestBLF`'s
-  // shelf/hull model structurally cannot — see this step's own CLAUDE.md
-  // Compute Architecture section and `packages/nest-core/CLAUDE.md`).
-  // Checking it forces the faster `nestBLF` path regardless of job size,
-  // for a user who wants speed over placement quality on a given run.
-  // Local, not store-global: a per-click choice for this step's own
-  // button(s) only — `Viewport2D`'s live preview and Review's own re-nest
-  // must stay on their own independent defaults regardless, since the
-  // preview in particular reruns on every input change and can't afford
-  // `nestNFP`'s cost there even on a small job.
-  const [fastNest, setFastNest] = useState(false);
-  const algorithm: 'blf' | 'nfp' | undefined = fastNest
-    ? 'blf'
-    : totalRequested > 0 && totalRequested <= NFP_AUTO_ROUTE_MAX_INSTANCES
-      ? 'nfp'
-      : undefined;
+  // A manual override: forces `nestBLF` regardless of job size. Store-global
+  // so Viewport2D's and Review's re-nest buttons honour it too — `useNest`
+  // resolves the engine itself (src/utils/nestRouting.ts).
+  const fastNest = useNestStore((s) => s.fastNest);
+  const setFastNest = useNestStore((s) => s.setFastNest);
 
   const estimatedSheets = useMemo(
     () => estimateRequiredSheets(parts, sheet, result),
@@ -87,7 +57,7 @@ export function NestStepContent() {
           Cancel Nesting
         </Button>
       ) : (
-        <Button className="w-full" onClick={() => generate(undefined, algorithm)}>
+        <Button className="w-full" onClick={() => generate()}>
           {result ? 'Re-Nest' : 'Nest'}
         </Button>
       )}
@@ -150,7 +120,7 @@ export function NestStepContent() {
           <div className="pt-1 space-y-2">
             <Button
               className="w-full text-xs gap-1.5 h-8 bg-primary text-primary-foreground hover:bg-primary/90 font-medium cursor-pointer"
-              onClick={() => generate(estimatedSheets, algorithm)}
+              onClick={() => generate(estimatedSheets)}
               title={`Provision ${estimatedSheets} sheets and re-run nest`}
             >
               <Sparkles className="h-3.5 w-3.5" />
@@ -160,7 +130,7 @@ export function NestStepContent() {
             <Button
               variant="outline"
               className="w-full text-xs gap-1.5 h-8 border-border hover:bg-secondary cursor-pointer"
-              onClick={() => generate(sheet.sheetCount + 1, algorithm)}
+              onClick={() => generate(sheet.sheetCount + 1)}
               title="Add 1 additional sheet and re-nest"
             >
               <Plus className="h-3.5 w-3.5" />

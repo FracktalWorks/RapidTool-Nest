@@ -1,6 +1,7 @@
 /**
  * useNest — the compute-hook for Step 4 (src/features/CLAUDE.md's
- * "Compute-hook pattern"). Runs `nestBLF` inside a Web Worker
+ * "Compute-hook pattern"). Runs `nestNFP` or `nestBLF` (chosen by
+ * src/utils/nestRouting.ts) inside a Web Worker
  * (`../worker/runNestInWorker`) rather than synchronously on the main
  * thread — root CLAUDE.md's "Compute architecture" default path, and the
  * fix for a large job otherwise freezing the whole UI with no way out.
@@ -14,6 +15,7 @@ import { useSheetStore } from '@/stores/sheetStore';
 import { buildFullParts } from '@/stores/buildFullParts';
 import { fitsSheetInSomeRotation, largestByMaxDimension } from '@/utils/sheetFit';
 import { nestUnits } from '@/utils/nestUnits';
+import { resolveNestAlgorithm } from '@/utils/nestRouting';
 import { runNestInWorker } from '../worker/runNestInWorker';
 
 type Status = 'idle' | 'running' | 'success' | 'error' | 'cancelled';
@@ -40,7 +42,7 @@ export function useNest() {
   // valid for the sheet config it was computed against — a caller that wants
   // to chain a follow-up action onto a genuine success must check this rather
   // than assume every call that didn't throw produced a fresh, complete result.
-  const generate = useCallback(async (sheetCountOverride?: number, algorithm?: 'blf' | 'nfp'): Promise<boolean> => {
+  const generate = useCallback(async (sheetCountOverride?: number): Promise<boolean> => {
     if (isRunningRef.current || useNestStore.getState().isNesting) return false;
 
     const currentSheet = useSheetStore.getState();
@@ -96,6 +98,10 @@ export function useNest() {
     // needs a shared flag to pause against, not this instance's own status.
     useNestStore.getState().setIsNesting(true);
     try {
+      // Resolved here, not by each caller — every button that starts a full
+      // run (Nest step, Viewport2D's banners, Review's re-nest) goes through
+      // this one call, so none can fall back to `nestBLF` by omission.
+      const algorithm = resolveNestAlgorithm(partsAtStart, useNestStore.getState().fastNest);
       const fullParts = buildFullParts(partsAtStart);
       const sheetConfig = {
         width: currentSheet.width,

@@ -135,7 +135,7 @@ interface NfpPlacedInstance {
   trueLongSegments: AlignmentSegment[];
 }
 
-interface NfpSheetState {
+export interface NfpSheetState {
   placed: NfpPlacedInstance[];
   placements: Placement[];
 }
@@ -168,7 +168,7 @@ const NFP_MAX_ADAPTIVE_EPSILON_MM = 1.0;
  * the actual outlier pays the extra cost), not as a single global epsilon
  * bump that would needlessly coarsen every already-small part in the job.
  */
-function getBaseSimplifiedOutline(part: Part, epsilon: number, cache: Map<string, Polygon>): Polygon {
+export function getBaseSimplifiedOutline(part: Part, epsilon: number, cache: Map<string, Polygon>): Polygon {
   const cached = cache.get(part.id);
   if (cached) return cached;
   let simplified = simplifyOutlineSafe(part.outline, epsilon);
@@ -946,7 +946,7 @@ function findBestFit(
 }
 
 /** Shared construction logic for an `NfpPlacedInstance` — used both by the main search's own commit path and by the hole-rescue conversion below, so the two can never drift on what "placed" bookkeeping means. Rotates the simplified AND true outlines about the SAME pivot (the true outline's own centroid) — see `findBestFit`'s matching comment on why a shared pivot matters here. */
-function buildNfpPlacedInstance(partId: string, rotationDeg: number, x: number, y: number, unrotatedTrueOutline: Polygon, baseSimplified: Polygon, hasBendLines: boolean, collisionIsConcave: boolean): NfpPlacedInstance {
+export function buildNfpPlacedInstance(partId: string, rotationDeg: number, x: number, y: number, unrotatedTrueOutline: Polygon, baseSimplified: Polygon, hasBendLines: boolean, collisionIsConcave: boolean): NfpPlacedInstance {
   const pivot = centroid(unrotatedTrueOutline);
   const rotatedSimplified = rotateAbout(baseSimplified, rotationDeg, pivot);
   const rotatedTrueOutline = rotateAbout(unrotatedTrueOutline, rotationDeg, pivot);
@@ -1318,8 +1318,9 @@ function runOneNfpPass(
 /**
  * Hole backfill: unlike `rescueIntoHoles` above (which only ever sees
  * instances nothing could place anywhere), this proactively relocates
- * already-placed *regular* instances into Sheet 1's own interior-hole
- * capacity even when every instance placed fine on its own — the common
+ * already-placed *regular* instances into empty interior-hole capacity on
+ * every sheet (a cut-out on sheet i takes parts from sheet i or later)
+ * even when every instance placed fine on its own — the common
  * case rescue structurally can't help with (a roomy job where everything
  * succeeds outside a hole never reaches rescue's own empty-pool
  * early-return, even with a large hole sitting completely empty; see a real
@@ -1359,8 +1360,25 @@ function runOneNfpPass(
  * `hostsUsedByRescue` safeguard (there, only one earlier pass needs
  * excluding; here, two do).
  */
-function backfillTopIntoHoles(
+export function backfillTopIntoHoles(
   sheetsState: NfpSheetState[],
+  hostsAlreadyTouched: Map<NfpSheetState, Set<Placement>>,
+  parts: Part[],
+  sheet: SheetConfig,
+  epsilon: number,
+  baseSimplifiedCache: Map<string, Polygon>,
+  axisIsWidth: boolean,
+): void {
+  // Sheet by sheet, so a cut-out on sheet i only ever takes parts from sheet
+  // i or later — moving a part backwards is what can empty a tail sheet.
+  for (let hostSheetIdx = 0; hostSheetIdx < sheetsState.length; hostSheetIdx++) {
+    backfillSheetHoles(sheetsState, hostSheetIdx, hostsAlreadyTouched.get(sheetsState[hostSheetIdx]), parts, sheet, epsilon, baseSimplifiedCache, axisIsWidth);
+  }
+}
+
+function backfillSheetHoles(
+  sheetsState: NfpSheetState[],
+  hostSheetIdx: number,
   hostsAlreadyTouched: Set<Placement> | undefined,
   parts: Part[],
   sheet: SheetConfig,
@@ -1368,12 +1386,11 @@ function backfillTopIntoHoles(
   baseSimplifiedCache: Map<string, Polygon>,
   axisIsWidth: boolean,
 ): void {
-  if (sheetsState.length === 0) return;
-  const sheet1 = sheetsState[0];
+  const hostSheet = sheetsState[hostSheetIdx];
   const partsById = new Map(parts.map((part) => [part.id, part]));
   const isHost = (placement: Placement) => (partsById.get(placement.partId)?.holes?.length ?? 0) > 0;
 
-  const backfillHosts = sheet1.placements.filter(
+  const backfillHosts = hostSheet.placements.filter(
     (p) => isHost(p) && !p.nestedInHoleOfPartId && !hostsAlreadyTouched?.has(p),
   );
   if (backfillHosts.length === 0) return;
@@ -1384,11 +1401,19 @@ function backfillTopIntoHoles(
   }
   const orderedCandidates: Placement[] = [];
   const origins: Origin[] = [];
-  for (let si = sheetsState.length - 1; si >= 0; si--) {
+  for (let si = sheetsState.length - 1; si >= hostSheetIdx; si--) {
     const state = sheetsState[si];
+    // A host carrying hole-nested children stays put: moving it alone would
+    // leave its children behind on this sheet with no host after them.
+    const carriesChildren = new Set<number>();
+    for (let i = 0; i < state.placements.length; i++) {
+      if (!state.placements[i].nestedInHoleOfPartId) continue;
+      const host = state.placements.findIndex((p, j) => j > i && !p.nestedInHoleOfPartId);
+      if (host !== -1) carriesChildren.add(host);
+    }
     const regular = state.placements
       .map((p, pi) => ({ p, pi }))
-      .filter(({ p }) => !p.nestedInHoleOfPartId);
+      .filter(({ p, pi }) => !p.nestedInHoleOfPartId && !carriesChildren.has(pi));
     regular.sort((a, b) =>
       (axisIsWidth ? state.placed[b.pi].bbox.maxX : state.placed[b.pi].bbox.maxY) -
       (axisIsWidth ? state.placed[a.pi].bbox.maxX : state.placed[a.pi].bbox.maxY));
@@ -1461,7 +1486,7 @@ function backfillTopIntoHoles(
     state.placed = newPlaced;
   }
 
-  spliceSubNestResultsBeforeHosts(sheet1, acceptedResults);
+  spliceSubNestResultsBeforeHosts(hostSheet, acceptedResults);
 }
 
 /** How many of `sheetsState`'s own top-of-skyline (along whichever axis is primary) placements `compactSkylinePeaks` tries relocating — a real user-reported gap: a single small/narrow part sitting alone at the skyline's peak can hold the WHOLE sheet's used extent up by itself, even though every bigger part below it is already packed tightly. Checking a few, not just the single tallest, since relocating the tallest one can reveal the SECOND-tallest as the new bottleneck in the very same pass. */
@@ -1588,11 +1613,11 @@ function compactSkylinePeaks(
   }
 }
 
-/** How far `compactLastSheet` may nudge a part that misses the spacing by grid rounding, in mm — five times Clipper's 1 µm grid. */
+/** How far `compactSheet` may nudge a part that misses the spacing by grid rounding, in mm — five times Clipper's 1 µm grid. */
 const COMPACTION_NUDGE_MM = 0.005;
 const COMPACTION_NUDGE_DIRECTIONS: Array<[number, number]> = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
 
-/** Marks a compaction item that stands in as its convex hull — see `compactLastSheet`. */
+/** Marks a compaction item that stands in as its convex hull — see `compactSheet`. */
 const HULL_KEY_SUFFIX = '#hull';
 /** Minimum real time between progress reports from compaction — each report re-runs the true-outline check. */
 const PROGRESS_REPORT_INTERVAL_MS = 1500;
@@ -1600,7 +1625,7 @@ const ORIGIN: Point = { x: 0, y: 0 };
 
 /**
  * Runs `compactStrip` (overlap-minimisation strip shrinking, see
- * `overlapCompaction.ts`) on the last sheet of `pass` until `deadline`, and
+ * `overlapCompaction.ts`) on sheet `sheetIdx` of `pass` until `deadline`, and
  * returns a new pass with that sheet rebuilt — or `pass` itself when nothing
  * shorter was found or the result fails the true-outline check.
  *
@@ -1609,8 +1634,9 @@ const ORIGIN: Point = { x: 0, y: 0 };
  * untouched. Its outline already covers its holes in every NFP, so the
  * children never need their own overlap terms.
  */
-function compactLastSheet(
+function compactSheet(
   pass: NfpPassResult,
+  sheetIdx: number,
   partsById: Map<string, Part>,
   usableSheet: SheetConfig,
   epsilon: number,
@@ -1623,9 +1649,8 @@ function compactLastSheet(
   maxAttempts?: number,
   onProgress?: (pass: NfpPassResult) => void,
 ): NfpPassResult {
-  const lastIdx = pass.sheetsState.length - 1;
-  if (lastIdx < 0 || now() >= deadline) return pass;
-  const sheetState = pass.sheetsState[lastIdx];
+  if (sheetIdx < 0 || sheetIdx >= pass.sheetsState.length || now() >= deadline) return pass;
+  const sheetState = pass.sheetsState[sheetIdx];
 
   // Index of the host each hole-nested child belongs to (the next non-child).
   const hostOf = new Map<number, number>();
@@ -1707,7 +1732,7 @@ function compactLastSheet(
   };
 
   /**
-   * Turns compacted item positions into a pass with the last sheet rebuilt,
+   * Turns compacted item positions into a pass with this sheet rebuilt,
    * or `null` when any part fails the true-outline check. Used for the final
    * result and for each progress report, so a reported layout is always one
    * that passed the same check.
@@ -1770,7 +1795,7 @@ function compactLastSheet(
 
     const state: NfpSheetState = { placed: newPlaced, placements: newPlacements };
     const sheetsState = pass.sheetsState.slice();
-    sheetsState[lastIdx] = state;
+    sheetsState[sheetIdx] = state;
     // `hostsAlreadyTouched` is keyed by state and placement identity — carry it over to the rebuilt objects.
     const hostsAlreadyTouched = new Map(pass.hostsAlreadyTouched);
     const touched = hostsAlreadyTouched.get(sheetState);
@@ -1847,6 +1872,119 @@ function compactLastSheet(
   });
   if (!compacted) return lastGood ?? pass;
   return materialize(compacted.items) ?? lastGood ?? pass;
+}
+
+/**
+ * Moves parts from sheets after `targetIdx` onto sheet `targetIdx` wherever
+ * the ordinary placement search (`findBestFit`) now finds room, trailing
+ * sheet first, then tries anything still unplaced. Run right after that
+ * sheet was compacted: the greedy pass already tried each of these parts
+ * there and failed, so only the space compaction freed can take them.
+ * Hole-nested children and hosts carrying them stay put — they move as a
+ * group, which `findBestFit` doesn't model. Mutates `pass` in place; a sheet
+ * it empties stays as an empty entry, dropped at final assembly.
+ */
+function pullForwardOntoSheet(
+  pass: NfpPassResult,
+  targetIdx: number,
+  partsById: Map<string, Part>,
+  parts: Part[],
+  usableSheet: SheetConfig,
+  epsilon: number,
+  baseSimplifiedCache: Map<string, Polygon>,
+  nfpCache: NfpCache,
+  axisIsWidth: boolean,
+  deadline: number,
+  now: () => number,
+): void {
+  const target = pass.sheetsState[targetIdx];
+  const place = (instance: Instance, part: Part): boolean => {
+    const fit = findBestFit(target, instance, part, usableSheet, epsilon, baseSimplifiedCache, nfpCache, true, axisIsWidth);
+    if (!fit) return false;
+    commitPlacement(target, instance, fit, getBaseSimplifiedOutline(part, epsilon, baseSimplifiedCache));
+    return true;
+  };
+
+  for (let si = pass.sheetsState.length - 1; si > targetIdx; si--) {
+    const state = pass.sheetsState[si];
+    const rigid = new Set<number>();
+    for (let i = 0; i < state.placements.length; i++) {
+      if (!state.placements[i].nestedInHoleOfPartId) continue;
+      rigid.add(i);
+      for (let j = i + 1; j < state.placements.length; j++) {
+        if (!state.placements[j].nestedInHoleOfPartId) {
+          rigid.add(j);
+          break;
+        }
+      }
+    }
+    const movable = state.placements
+      .map((placement, i) => ({ placement, extent: axisIsWidth ? state.placed[i].bbox.maxX : state.placed[i].bbox.maxY }))
+      .filter((_, i) => !rigid.has(i))
+      .sort((a, b) => b.extent - a.extent);
+    for (const { placement } of movable) {
+      if (now() >= deadline) return;
+      const part = partsById.get(placement.partId);
+      if (!part) continue;
+      const [instance] = instancesFromPlacements([placement], parts);
+      if (!instance || !place(instance, part)) continue;
+      const idx = state.placements.indexOf(placement);
+      if (idx === -1) throw new Error('pullForwardOntoSheet: a placement it just moved is missing from its own sheet — this should be unreachable.');
+      state.placements.splice(idx, 1);
+      state.placed.splice(idx, 1);
+    }
+  }
+
+  for (const instance of pass.unplacedInstances.slice()) {
+    if (now() >= deadline) return;
+    const part = partsById.get(instance.partId);
+    if (!part || !place(instance, part)) continue;
+    pass.unplacedInstances.splice(pass.unplacedInstances.indexOf(instance), 1);
+    pass.placedCount++;
+  }
+}
+
+/** Share of the compaction budget spent on the sheets before the last, when a job uses several. */
+const EARLIER_SHEETS_COMPACTION_SHARE = 0.5;
+
+/**
+ * Compacts every sheet but the last, each followed by `pullForwardOntoSheet`,
+ * splitting the time by each sheet's wasted area (used strip minus part
+ * area) — the sheets with the most slack get the most search. A shorter
+ * earlier sheet saves nothing by itself; parts pulled onto it from later
+ * sheets are what shorten or empty the tail.
+ */
+function compactEarlierSheets(
+  pass: NfpPassResult,
+  partsById: Map<string, Part>,
+  parts: Part[],
+  usableSheet: SheetConfig,
+  epsilon: number,
+  baseSimplifiedCache: Map<string, Polygon>,
+  nfpCache: NfpCache,
+  axisIsWidth: boolean,
+  deadline: number,
+  rngSeed: number,
+  now: () => number,
+  maxAttempts?: number,
+  onProgress?: (pass: NfpPassResult) => void,
+): NfpPassResult {
+  const earlierCount = pass.sheetsState.length - 1;
+  const crossWidth = axisIsWidth ? usableSheet.height : usableSheet.width;
+  const waste = pass.sheetsState.slice(0, earlierCount).map((state) => {
+    const partArea = state.placed.reduce((sum, p) => sum + Math.abs(area(p.trueOutline)), 0);
+    return Math.max(1, totalUsedExtent([state], axisIsWidth) * crossWidth - partArea);
+  });
+
+  let current = pass;
+  for (let k = 0; k < earlierCount; k++) {
+    const start = now();
+    if (start >= deadline) break;
+    const sheetDeadline = k === earlierCount - 1 ? deadline : start + (deadline - start) * (waste[k] / waste.slice(k).reduce((sum, w) => sum + w, 0));
+    current = compactSheet(current, k, partsById, usableSheet, epsilon, baseSimplifiedCache, nfpCache, axisIsWidth, sheetDeadline, rngSeed + k, now, maxAttempts, onProgress);
+    pullForwardOntoSheet(current, k, partsById, parts, usableSheet, epsilon, baseSimplifiedCache, nfpCache, axisIsWidth, deadline, now);
+  }
+  return current;
 }
 
 /**
@@ -2260,7 +2398,7 @@ function optimizeSequence(
   return compareCost(bestCost, passCost(initialPass, requested, axisIsWidth)) > 0 ? initialPass : best;
 }
 
-/** Share of the post-anchor budget the sequence search gets; `compactLastSheet` gets whatever it leaves (it stops early on a stall). */
+/** Share of the post-anchor budget the sequence search gets; `compactSheet` gets whatever it leaves (it stops early on a stall). */
 const SEQUENCE_SEARCH_BUDGET_SHARE = 0.3;
 
 export interface NestNFPPassTelemetry {
@@ -2392,13 +2530,21 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
     const searchStart = now();
     const sequenceDeadline = searchStart + (deadline - searchStart) * SEQUENCE_SEARCH_BUDGET_SHARE;
     best = optimizeSequence(areaDescOrdering, anchorPass, requested, sequenceDeadline, (label, instances) => runPass(label, instances, true), axisIsWidth, concaveHostSeeds, options?.seed === undefined ? 42 : options.seed, now, options?.workLimits?.layouts, report);
-    best = compactLastSheet(best, partsById, usableSheet, epsilon, baseSimplifiedCache, nfpCache, axisIsWidth, deadline, options?.seed === undefined ? 1439 : options.seed ^ 0x5bd1e995, now, options?.workLimits?.compactionAttempts, options?.onImprovement ? report : undefined);
+    const compactionSeed = options?.seed === undefined ? 1439 : options.seed ^ 0x5bd1e995;
+    const onCompacted = options?.onImprovement ? report : undefined;
+    if (best.sheetsState.length > 1) {
+      const compactionStart = now();
+      const earlierDeadline = compactionStart + (deadline - compactionStart) * EARLIER_SHEETS_COMPACTION_SHARE;
+      best = compactEarlierSheets(best, partsById, parts, usableSheet, epsilon, baseSimplifiedCache, nfpCache, axisIsWidth, earlierDeadline, compactionSeed, now, options?.workLimits?.compactionAttempts, onCompacted);
+      best = { ...best, sheetsState: best.sheetsState.filter((state) => state.placements.length > 0) };
+    }
+    best = compactSheet(best, best.sheetsState.length - 1, partsById, usableSheet, epsilon, baseSimplifiedCache, nfpCache, axisIsWidth, deadline, compactionSeed, now, options?.workLimits?.compactionAttempts, onCompacted);
   }
 
   // Applied once, to the final winning pass only — see
   // `backfillTopIntoHoles`'s own comment for why this is deliberately NOT
   // run inside every ordering attempt the way `nestBLF.ts`'s equivalent is.
-  backfillTopIntoHoles(best.sheetsState, best.hostsAlreadyTouched.get(best.sheetsState[0]), parts, usableSheet, epsilon, baseSimplifiedCache, axisIsWidth);
+  backfillTopIntoHoles(best.sheetsState, best.hostsAlreadyTouched, parts, usableSheet, epsilon, baseSimplifiedCache, axisIsWidth);
   const nonEmptySheets = best.sheetsState.filter((state) => state.placements.length > 0);
   // Runs on the FINAL, post-backfill skyline — a backfilled hole can shift
   // which placement is actually the tallest, so this must see the up-to-date

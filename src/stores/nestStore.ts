@@ -31,6 +31,8 @@ interface NestState {
    * ALL of them, not just a run it happened to start itself.
    */
   isNesting: boolean;
+  /** The "Fast Nest" checkbox: forces `nestBLF` for every full nest run, from any button (src/utils/nestRouting.ts). */
+  fastNest: boolean;
 }
 
 interface NestActions {
@@ -44,6 +46,7 @@ interface NestActions {
   setAllRotationAllowed: (rotationAllowed: number[] | 'free') => void;
   setResult: (result: NestResult | null) => void;
   setIsNesting: (isNesting: boolean) => void;
+  setFastNest: (fastNest: boolean) => void;
   /**
    * Bulk-replace all part metadata — for undo/redo and project-file load
    * (src/hooks/useProjectSession.ts). Metadata only, same as every other
@@ -60,6 +63,7 @@ const initialState: NestState = {
   parts: [],
   result: null,
   isNesting: false,
+  fastNest: false,
 };
 
 // Non-reactive, module-level — mirrors the geometryCache pattern (Invariant
@@ -153,6 +157,11 @@ export const useNestStore = create<NestState & NestActions>()(
         setIsNesting: (isNesting) =>
           set((state) => {
             state.isNesting = isNesting;
+          }),
+
+        setFastNest: (fastNest) =>
+          set((state) => {
+            state.fastNest = fastNest;
           }),
 
         restoreParts: (parts) =>
