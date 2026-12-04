@@ -26,3 +26,5 @@ test-results/
 blob-report/
 nest-simulations/
 .claude/*.lock
+
+scripts/nest-benchmark/.cache/

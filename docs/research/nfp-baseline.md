@@ -1,0 +1,94 @@
+# nestNFP baseline
+
+Measured 2026-12-04 on main at `e46c7e9`, with `scripts/nest-benchmark/runBenchmark.ts`. Every number below comes from that script; none is estimated. Compare engine changes against this table, using the same commands.
+
+Reproduce from a clean checkout. The ESICUP files download once, from a pinned jagua-rs commit, into a gitignored cache:
+
+```bash
+H=scripts/nest-benchmark/runBenchmark.ts
+for j in albano jakobs1 jakobs2 shapes0 shapes1; do
+  npx tsx $H --jobs $j --strip-mm native --work 0/0,5/20,20/150 --seeds 3
+  npx tsx $H --jobs $j --strip-mm 2000   --work 0/0,5/20,20/150 --seeds 3
+done
+npx tsx $H --jobs fixtures --work 0/0,5/20,20/150 --seeds 3
+npx tsx $H --jobs shapes0,fixtures --work 5/20 --seeds 2 --repeat 2   # determinism check
+```
+
+## Method
+
+- **Stop mode: fixed work.**
+  - `L layouts / A attempts` caps the sequence search at L layouts beyond the first pass and the compaction at A shrink attempts, with the clock frozen (`NestNFPOptions.workLimits` + `clock: () => 0`).
+  - The same seed gives the same layout on any machine. The determinism check above came back byte-identical on repeat.
+  - `0/0` is the first constructive pass alone.
+  - `20/150` is the work the app's large-job budget buys on the real 34-part job.
+- **Seeds.** Each row runs seeds 1–3 and shows the mean, with the range in brackets. Seed-to-seed spread is wide on the small ESICUP instances, so 3 seeds give a direction, not a precise mean. Use more for an A/B (the #1475 comparisons used 16).
+- **ESICUP mapping.**
+  - The sheet's height is the strip height. Its length is generous, so the engine packs along X.
+  - Spacing and border are both 0, which is the academic density definition.
+  - `native` keeps the file's units: JAKOBS and SHAPES strips are 40 units tall, ALBANO 4900. `2000 mm` scales each instance to a 2000 mm strip, which is shop size. Density does not change with scale, but the engine's fixed millimetre tolerances do (see finding 3).
+- **Density** is the net area of placed parts ÷ (used length × strip height). Used length is `nestResultCost(...).usedLength`, which the app also uses. When not every part was placed, density covers only the placed parts, so read it next to the Placed column.
+- **`fixtures`** is every sheet-metal DXF in `tests/fixtures`: 17 instances, with `QTY2` files counted twice. It runs on the app's default 1219×2438 sheet with 3 mm spacing and a 5 mm border.
+- **CPU** is this process's CPU time. The runs went four at a time on one 8-core machine, so CPU times are somewhat inflated by contention.
+- **Published best** is sparrow's expected density after 20 minutes ([arXiv:2509.13329](https://arxiv.org/html/2509.13329v3)), as quoted in [nesting-algorithm-landscape-notes/academic_literature.md](nesting-algorithm-landscape-notes/academic_literature.md).
+
+## Results
+
+### ESICUP, native units
+
+| Job | Parts | Work | Placed | Used length | Density | CPU (s) | Published best |
+|---|---|---|---|---|---|---|---|
+| albano | 24 | first pass | 24/24 | 12413.0 | 70.13% | 0.2 | 89.47% |
+| albano | 24 | 5 / 20 | 24/24 | 10214.3 (10164.8–10254.2) | 85.23% (84.90–85.64) | 1.4 | |
+| albano | 24 | 20 / 150 | 24/24 | 10030.6 (10006.1–10056.6) | **86.79%** (86.56–87.00) | 31.1 | |
+| jakobs1 | 25 | first pass | 25/25 | 14.0 | 69.99% | 0.3 | 89.09% |
+| jakobs1 | 25 | 5 / 20 | 25/25 | 13.4 (12.3–15.0) | 73.56% (65.33–79.87) | 1.6 | |
+| jakobs1 | 25 | 20 / 150 | 25/25 | 12.8 (11.6–15.0) | **77.62%** (65.33–84.15) | 22.2 | |
+| jakobs2 | 25 | first pass | 25/25 | 33.8 | 57.04% | 0.3 | 84.77% |
+| jakobs2 | 25 | 5 / 20 | 25/25 | 26.5 (26.2–26.9) | **72.82%** (71.74–73.73) | 1.7 | |
+| jakobs2 | 25 | 20 / 150 | 25/25 | 32.1 (32.0–32.3) | 60.10% (59.68–60.31) | 13.4 | |
+| shapes0 | 43 | first pass | 43/43 | 90.0 | 44.33% | 0.2 | 68.60% |
+| shapes0 | 43 | 5 / 20 | 43/43 | 70.7 (68.8–72.8) | **56.50%** (54.81–57.96) | 0.8 | |
+| shapes0 | 43 | 20 / 150 | 43/43 | 78.7 (62.1–87.0) | 51.99% (45.86–64.26) | 21.9 | |
+| shapes1 | 43 | first pass | 43/43 | 90.0 | 44.33% | 0.2 | 75.69% |
+| shapes1 | 43 | 5 / 20 | 43/43 | 71.0 (69.5–72.0) | 56.19% (55.43–57.40) | 0.6 | |
+| shapes1 | 43 | 20 / 150 | 43/43 | 66.5 (56.2–86.0) | **62.30%** (46.39–71.01) | 19.8 | |
+
+### ESICUP scaled to a 2000 mm strip
+
+| Job | Parts | Work | Placed | Used length (mm) | Density | CPU (s) |
+|---|---|---|---|---|---|---|
+| albano | 24 | first pass | 24/24 | 4987.2 | 71.25% | 0.2 |
+| albano | 24 | 5 / 20 | 24/24 | 4243.3 (4239.3–4250.9) | 83.74% (83.59–83.82) | 1.6 |
+| albano | 24 | 20 / 150 | 24/24 | 4095.9 (4041.3–4145.4) | **86.76%** (85.72–87.92) | 29.3 |
+| jakobs1 | 25 | first pass | 23/25 | 849.9 | 51.76% | 0.4 |
+| jakobs1 | 25 | 5 / 20 | 24/25 | 706.6 (702.1–708.8) | 67.92% (67.71–68.35) | 1.0 |
+| jakobs1 | 25 | 20 / 150 | 25/25 | 744.5 (567.1–866.6) | 68.05% (56.53–86.38) | 17.4 |
+| jakobs2 | 25 | first pass | 25/25 | 945.3 | 58.32% | 0.4 |
+| jakobs2 | 25 | 5 / 20 | 25/25 | 753.4 (743.5–773.3) | 73.20% (71.29–74.15) | 2.2 |
+| jakobs2 | 25 | 20 / 150 | 25/25 | 755.6 (686.2–885.6) | 73.98% (62.25–80.35) | 15.8 |
+| shapes0 | 43 | first pass | **6/43** | 899.9 | 34.44% | 0.1 |
+| shapes0 | 43 | 5 / 20 | **7/43** | 956.5 (784.7–1299.9) | 43.12% (30.00–49.69) | 0.4 |
+| shapes0 | 43 | 20 / 150 | **7–9/43** | 1067.7 (703.4–1299.9) | 40.00% (30.00–55.43) | 0.8 |
+| shapes1 | 43 | first pass | **5/43** | 699.9 | 41.42% | 0.2 |
+| shapes1 | 43 | 5 / 20 | **10/43** | 1508.4 (1489.2–1542.8) | 35.80% (34.99–36.25) | 0.5 |
+| shapes1 | 43 | 20 / 150 | **10–11/43** | 841.7 (800.2–874.9) | 63.73% (63.10–64.57) | 8.2 |
+
+### Sheet-metal fixtures (1219×2438, spacing 3, border 5)
+
+| Job | Parts | Work | Placed | Used length (mm) | Density | CPU (s) |
+|---|---|---|---|---|---|---|
+| fixtures | 17 | first pass | 17/17 | 1338.0 | 49.16% | 1.6 |
+| fixtures | 17 | 5 / 20 | 17/17 | 889.1 (872.0–909.4) | 74.01% (72.34–75.44) | 2.6 |
+| fixtures | 17 | 20 / 150 | 17/17 | 873.4 (825.7–950.9) | **75.61%** (69.18–79.67) | 14.5 |
+
+## Findings
+
+1. **ALBANO, the one shop-like instance (large parts, every part placed), is within 3 points of the published best.** It reaches 86.8% density at the 20/150 work level, about 30 s of CPU at either scale, against sparrow's 89.47% after 20 minutes. The search and compaction added since the first Phase 0 measurement (2026-11-28, 79.9% at 400 layouts with no compaction) closed most of that gap.
+2. **More work is not always better.**
+   - JAKOBS2 at native units does worse at 20/150 than at 5/20 on every seed, dropping from 72.8% to 60.1%.
+   - SHAPES0 at native units does worse on average (52.0% vs 56.5%), though its best seed is better.
+   - At 2000 mm, JAKOBS2's two levels come out about equal.
+
+   Compaction only ever keeps a shorter strip, so the loss must come from the larger sequence search handing compaction a different, worse starting layout. It shows only at native units, where the millimetre tolerances are large relative to the 40-unit strip. Tracked as #1479.
+3. **Spacing 0 at shop scale fails to place most SHAPES parts (#1435).** On a 2000 mm strip, SHAPES0 places 6–9 of 43 parts and SHAPES1 places 5–11 of 43. JAKOBS1 drops 1–2 parts at low work levels. At native units, the same instances place everything. A flush contact is the best position at spacing 0, and the NFPs are built on Clipper's 1 µm grid. The exact overlap check gives no slack at spacing 0, so whether a part may touch its neighbour depends on rounding.
+4. **Seed-to-seed spread is wide on the small instances.** For example, JAKOBS1 at 20/150 ranges from 65% to 84%. Running several seeds in parallel and keeping the best, as the app already does with 4 workers, is worth more here than a longer single search. Use 16 seeds for any A/B.
