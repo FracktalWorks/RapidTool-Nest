@@ -377,12 +377,17 @@ async function runEndToEndTests() {
     sheetCount: 1,
   };
 
-  const t1 = performance.now();
+  // This process's own CPU time, not wall time: other work on a shared runner
+  // stretched wall time past the budget (1.0-3.1 s observed) with no change
+  // in the code being timed. CPU time still includes this process's GC and
+  // can rise a little under cache contention, but not by waiting its turn.
+  const cpu1 = process.cpuUsage();
   const mosaicResult = nestBLF(mosaicLoopParts, mosaicSheetConfig);
-  const mosaicDurationMs = performance.now() - t1;
+  const cpuUsed = process.cpuUsage(cpu1);
+  const mosaicDurationMs = (cpuUsed.user + cpuUsed.system) / 1000;
 
-  console.log(`  [Performance] Nesting 85 irregular mosaic loops completed in ${mosaicDurationMs.toFixed(1)} ms`);
-  assert(mosaicDurationMs < 1000, `Performance budget: 85 irregular shapes with curves/splines nested in < 1s (got ${mosaicDurationMs.toFixed(1)} ms)`);
+  console.log(`  [Performance] Nesting 85 irregular mosaic loops completed in ${mosaicDurationMs.toFixed(1)} ms CPU`);
+  assert(mosaicDurationMs < 1000, `Performance budget: 85 irregular shapes with curves/splines nested in < 1s of CPU (got ${mosaicDurationMs.toFixed(1)} ms)`);
   assert(mosaicResult.placed === 85, `100% placement rate: all 85 irregular shapes placed on sheet (placed: ${mosaicResult.placed}/85)`);
   assert(mosaicResult.sheets.length === 1, 'All 85 shapes packed efficiently onto a single sheet');
 
