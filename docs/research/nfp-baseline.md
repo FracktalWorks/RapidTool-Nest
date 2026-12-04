@@ -84,7 +84,7 @@ npx tsx $H --jobs shapes0,fixtures --work 5/20 --seeds 2 --repeat 2   # determin
 ## Findings
 
 1. **ALBANO, the one shop-like instance (large parts, every part placed), is within 3 points of the published best.** It reaches 86.8% density at the 20/150 work level, about 30 s of CPU at either scale, against sparrow's 89.47% after 20 minutes. The search and compaction added since the first Phase 0 measurement (2026-11-28, 79.9% at 400 layouts with no compaction) closed most of that gap.
-2. **More work is not always better.**
+2. **More work was not always better — resolved by #1435 (#1479), see the section below.**
    - JAKOBS2 at native units does worse at 20/150 than at 5/20 on every seed, dropping from 72.8% to 60.1%.
    - SHAPES0 at native units does worse on average (52.0% vs 56.5%), though its best seed is better.
    - At 2000 mm, JAKOBS2's two levels come out about equal.
@@ -127,3 +127,14 @@ It now allows a shortfall of `CONTACT_TOLERANCE_MM` (2 µm). At spacing 0 it all
 | fixtures | 20 / 150 | 17/17 → 17/17 | 75.61% → **78.35%** |
 
 Every instance now places 100% at both scales. Most of finding 2 (#1479) went with it: SHAPES0 at native units is now better with more work (63.7% at 20/150 against 60.8% at 5/20), and JAKOBS2's drop shrank from 12.7 to 3.1 points.
+
+### Finding 2 re-measured after #1435 (#1479)
+
+Same commands on main at `22acb94`, 8 seeds, native units:
+
+| Job | 5 / 20 | 20 / 150 |
+|---|---|---|
+| jakobs2 | 73.52% (71.92–74.43), used length 26.3 | **74.27%** (63.62–80.38), used length 26.3 |
+| shapes0 | 61.23% (59.82–62.19) | **64.41%** (63.27–65.43) |
+
+More work is no longer worse on either. The cause was #1435. At spacing 0, the strict final check refused touching on slanted contacts, so which positions survived came down to micron rounding. A longer search mostly visited more positions that were then thrown out, and kept whatever happened to pass. JAKOBS2's 3-seed drop above (3.1 points) was seed noise: over 8 seeds its 20/150 mean is higher. Its seed spread is still wide (64–80%), which is why the A/B guidance says 16 seeds.
