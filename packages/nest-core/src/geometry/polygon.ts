@@ -247,11 +247,84 @@ export function polygonMinDistance(a: Polygon, b: Polygon): number {
   return min;
 }
 
-/** True if `a` and `b` overlap, or are closer than `spacing` apart. */
+/**
+ * Slack added before skipping an edge pair on bounding boxes alone — far
+ * above floating-point noise at mm scale, so a skipped pair could never have
+ * changed the answer.
+ */
+const PRUNE_SLACK_MM = 1e-9;
+
+/** Each edge's bounding box as `[minX, minY, maxX, maxY]` runs. */
+function edgeBoxes(polygon: Polygon): Float64Array {
+  const boxes = new Float64Array(polygon.length * 4);
+  for (let i = 0; i < polygon.length; i++) {
+    const p = polygon[i];
+    const q = polygon[(i + 1) % polygon.length];
+    boxes[i * 4] = Math.min(p.x, q.x);
+    boxes[i * 4 + 1] = Math.min(p.y, q.y);
+    boxes[i * 4 + 2] = Math.max(p.x, q.x);
+    boxes[i * 4 + 3] = Math.max(p.y, q.y);
+  }
+  return boxes;
+}
+
+/**
+ * True if `a` and `b` overlap, or are closer than `spacing` apart.
+ *
+ * Same answer as `polygonsOverlap(a, b) || polygonMinDistance(a, b) <
+ * spacing - FLOAT_EPSILON_MM`, without testing every edge pair: two edges
+ * can only cross, or come within `spacing`, if their bounding boxes do, and
+ * the distance scan stops at the first pair that is too close. On curved
+ * outlines (hundreds of tessellated edges) almost every pair is skipped.
+ */
 export function polygonsCollide(a: Polygon, b: Polygon, spacing: number): boolean {
-  if (polygonsOverlap(a, b)) return true;
+  if (a.length === 0 || b.length === 0) return false;
+  const limit = spacing - FLOAT_EPSILON_MM;
+  const reach = Math.max(0, limit) + PRUNE_SLACK_MM;
+  const boxesA = edgeBoxes(a);
+  const boxesB = edgeBoxes(b);
+  let aMinX = Infinity, aMinY = Infinity, aMaxX = -Infinity, aMaxY = -Infinity;
+  let bMinX = Infinity, bMinY = Infinity, bMaxX = -Infinity, bMaxY = -Infinity;
+  for (let i = 0; i < boxesA.length; i += 4) {
+    aMinX = Math.min(aMinX, boxesA[i]); aMinY = Math.min(aMinY, boxesA[i + 1]);
+    aMaxX = Math.max(aMaxX, boxesA[i + 2]); aMaxY = Math.max(aMaxY, boxesA[i + 3]);
+  }
+  for (let j = 0; j < boxesB.length; j += 4) {
+    bMinX = Math.min(bMinX, boxesB[j]); bMinY = Math.min(bMinY, boxesB[j + 1]);
+    bMaxX = Math.max(bMaxX, boxesB[j + 2]); bMaxY = Math.max(bMaxY, boxesB[j + 3]);
+  }
+  // Whole outlines too far apart to touch, contain one another, or come within spacing.
+  if (aMinX - bMaxX > reach || bMinX - aMaxX > reach || aMinY - bMaxY > reach || bMinY - aMaxY > reach) return false;
+
+  for (let i = 0; i < a.length; i++) {
+    const ia = i * 4;
+    if (boxesA[ia] - bMaxX > PRUNE_SLACK_MM || bMinX - boxesA[ia + 2] > PRUNE_SLACK_MM || boxesA[ia + 1] - bMaxY > PRUNE_SLACK_MM || bMinY - boxesA[ia + 3] > PRUNE_SLACK_MM) continue;
+    const a1 = a[i];
+    const a2 = a[(i + 1) % a.length];
+    for (let j = 0; j < b.length; j++) {
+      const jb = j * 4;
+      if (boxesA[ia] - boxesB[jb + 2] > PRUNE_SLACK_MM || boxesB[jb] - boxesA[ia + 2] > PRUNE_SLACK_MM) continue;
+      if (boxesA[ia + 1] - boxesB[jb + 3] > PRUNE_SLACK_MM || boxesB[jb + 1] - boxesA[ia + 3] > PRUNE_SLACK_MM) continue;
+      if (segmentsIntersect(a1, a2, b[j], b[(j + 1) % b.length])) return true;
+    }
+  }
+  if (pointInPolygon(a[0], b) || pointInPolygon(b[0], a)) return true;
   if (spacing <= 0) return false;
-  return polygonMinDistance(a, b) < spacing - FLOAT_EPSILON_MM;
+
+  for (let i = 0; i < a.length; i++) {
+    const ia = i * 4;
+    if (boxesA[ia] - bMaxX > reach || bMinX - boxesA[ia + 2] > reach || boxesA[ia + 1] - bMaxY > reach || bMinY - boxesA[ia + 3] > reach) continue;
+    const a1 = a[i];
+    const a2 = a[(i + 1) % a.length];
+    for (let j = 0; j < b.length; j++) {
+      const jb = j * 4;
+      const gx = Math.max(0, boxesA[ia] - boxesB[jb + 2], boxesB[jb] - boxesA[ia + 2]);
+      const gy = Math.max(0, boxesA[ia + 1] - boxesB[jb + 3], boxesB[jb + 1] - boxesA[ia + 3]);
+      if (gx * gx + gy * gy > reach * reach) continue;
+      if (segmentDistance(a1, a2, b[j], b[(j + 1) % b.length]) < limit) return true;
+    }
+  }
+  return false;
 }
 
 /**
