@@ -860,158 +860,165 @@ function runWithInstances(instances: Instance[], parts: Part[], usableSheet: She
   // single bounded pass per sheet, not an iterative optimizer — same
   // "Scope (v1)" philosophy as holeSubNest.ts's own rescue pass, one level
   // up.
+  for (const state of sheetsState) backfillHolesOnSheet(state, hostsUsedByRescue.get(state), parts, usableSheet);
+
+  return sheetsState;
+}
+
+/**
+ * One sheet's hole backfill (see the call site in `runWithInstances`):
+ * relocates already-placed regular instances into empty hole capacity that
+ * `usedByRescue` (hosts the rescue pass already gave children to) didn't
+ * touch, then re-compacts. Exported for tests.
+ */
+export function backfillHolesOnSheet(state: SheetState, usedByRescue: Set<Placement> | undefined, parts: Part[], usableSheet: SheetConfig): void {
   const partsById = new Map(parts.map((part) => [part.id, part]));
   const isHost = (placement: Placement) => (partsById.get(placement.partId)?.holes?.length ?? 0) > 0;
 
-  for (const state of sheetsState) {
-    const usedByRescue = hostsUsedByRescue.get(state);
-    const backfillHosts = state.placements.filter(
-      (p) => isHost(p) && !p.nestedInHoleOfPartId && !usedByRescue?.has(p),
-    );
-    // Candidates are NOT excluded for having holes of their own (a
-    // perforated decorative panel is still valid content for a bigger
-    // part's hole) — only already-nested placements are excluded here. That
-    // means a part can be simultaneously host-eligible (above) and a
-    // candidate, so the pool actually SAFE to remove from is narrower than
-    // this — see the removal step below.
-    const regularPlacements = state.placements.filter((p) => !p.nestedInHoleOfPartId);
-    if (backfillHosts.length === 0 || regularPlacements.length === 0) continue;
+  const backfillHosts = state.placements.filter(
+    (p) => isHost(p) && !p.nestedInHoleOfPartId && !usedByRescue?.has(p),
+  );
+  // Candidates are NOT excluded for having holes of their own (a
+  // perforated decorative panel is still valid content for a bigger
+  // part's hole) — only already-nested placements are excluded here. That
+  // means a part can be simultaneously host-eligible (above) and a
+  // candidate, so the pool actually SAFE to remove from is narrower than
+  // this — see the removal step below.
+  const regularPlacements = state.placements.filter((p) => !p.nestedInHoleOfPartId);
+  if (backfillHosts.length === 0 || regularPlacements.length === 0) return;
 
-    const backfillCandidates = instancesFromPlacements(regularPlacements, parts);
-    const backfillResults = subNestIntoHoles(backfillHosts, parts, backfillCandidates, usableSheet);
-    if (backfillResults.length === 0) continue;
+  const backfillCandidates = instancesFromPlacements(regularPlacements, parts);
+  const backfillResults = subNestIntoHoles(backfillHosts, parts, backfillCandidates, usableSheet);
+  if (backfillResults.length === 0) return;
 
-    // A placement is only safe to remove (as "the original copy" of a
-    // relocated instance) if doing so can't orphan something depending on
-    // it staying exactly where it is: every placement `backfillResults`
-    // proposes as an `insertBeforeHost` target (whether or not that
-    // specific proposal ends up accepted below — a host offered capacity
-    // this pass stays protected even for a relocation that's later
-    // dropped), and every placement an EARLIER pass (rescue) already gave
-    // children to via the same array-order-adjacency mechanism. A
-    // perforated candidate can end up with every one of its on-sheet
-    // instances protected this way, in which case `subNestIntoHoles` may
-    // have proposed relocating "a copy of that part" with no safe original
-    // left to remove it from — fabricating one would silently duplicate a
-    // physical part, so that result is dropped instead (below), same
-    // "drop what can't be proven safe" shape the sliver-rescue pass above
-    // already uses for its own `reallyClear` check.
-    const hostsProposed = new Set(backfillResults.map((r) => r.insertBeforeHost));
-    const protectedPlacements = new Set<Placement>(hostsProposed);
-    // No dedicated e2e scenario exercises this specific union member (a
-    // rescue-hosting placement that's also proposed as backfill content) —
-    // not an oversight: any host whose hole is roomy enough to contain some
-    // OTHER placement's full outline necessarily admits, by the exact same
-    // containment check, anything small enough to be a genuine rescue
-    // candidate for that smaller placement's own hole. So a "clean" (never
-    // rescue-touched) host big enough to later receive this placement as a
-    // backfill candidate would itself have already consumed any rescue
-    // candidate first (being tried before the smaller hole, largest-first) —
-    // making it rescue-touched too, and thus excluded from `backfillHosts`
-    // above regardless of this protection. The branch is still correct and
-    // worth keeping (defense in depth against a future change to that
-    // ordering assumption), just not naturally triggerable through today's
-    // largest-first hole search.
-    if (usedByRescue) for (const p of usedByRescue) protectedPlacements.add(p);
+  // A placement is only safe to remove (as "the original copy" of a
+  // relocated instance) if doing so can't orphan something depending on
+  // it staying exactly where it is: every placement `backfillResults`
+  // proposes as an `insertBeforeHost` target (whether or not that
+  // specific proposal ends up accepted below — a host offered capacity
+  // this pass stays protected even for a relocation that's later
+  // dropped), and every placement an EARLIER pass (rescue) already gave
+  // children to via the same array-order-adjacency mechanism. A
+  // perforated candidate can end up with every one of its on-sheet
+  // instances protected this way, in which case `subNestIntoHoles` may
+  // have proposed relocating "a copy of that part" with no safe original
+  // left to remove it from — fabricating one would silently duplicate a
+  // physical part, so that result is dropped instead (below), same
+  // "drop what can't be proven safe" shape the sliver-rescue pass above
+  // already uses for its own `reallyClear` check.
+  const hostsProposed = new Set(backfillResults.map((r) => r.insertBeforeHost));
+  const protectedPlacements = new Set<Placement>(hostsProposed);
+  // No dedicated e2e scenario exercises this specific union member (a
+  // rescue-hosting placement that's also proposed as backfill content) —
+  // not an oversight: any host whose hole is roomy enough to contain some
+  // OTHER placement's full outline necessarily admits, by the exact same
+  // containment check, anything small enough to be a genuine rescue
+  // candidate for that smaller placement's own hole. So a "clean" (never
+  // rescue-touched) host big enough to later receive this placement as a
+  // backfill candidate would itself have already consumed any rescue
+  // candidate first (being tried before the smaller hole, largest-first) —
+  // making it rescue-touched too, and thus excluded from `backfillHosts`
+  // above regardless of this protection. The branch is still correct and
+  // worth keeping (defense in depth against a future change to that
+  // ordering assumption), just not naturally triggerable through today's
+  // largest-first hole search.
+  if (usedByRescue) for (const p of usedByRescue) protectedPlacements.add(p);
 
-    // Indexed pool lookup plus a single rebuild pass (both O(N) once), not a
-    // per-result rescan of `state.placements` followed by a per-result
-    // `.splice()` (each `.splice()` alone is O(N)) — this file's own
-    // windowing philosophy already exists because of a real 1600-instance
-    // job, and `backfillResults` can be a large fraction of that.
-    const indicesByPartId = new Map<string, number[]>();
+  // Indexed pool lookup plus a single rebuild pass (both O(N) once), not a
+  // per-result rescan of `state.placements` followed by a per-result
+  // `.splice()` (each `.splice()` alone is O(N)) — this file's own
+  // windowing philosophy already exists because of a real 1600-instance
+  // job, and `backfillResults` can be a large fraction of that.
+  const indicesByPartId = new Map<string, number[]>();
+  for (let i = 0; i < state.placements.length; i++) {
+    const placement = state.placements[i];
+    if (placement.nestedInHoleOfPartId || protectedPlacements.has(placement)) continue;
+    const pool = indicesByPartId.get(placement.partId);
+    if (pool) pool.push(i);
+    else indicesByPartId.set(placement.partId, [i]);
+  }
+  const indicesToRemove = new Set<number>();
+  const acceptedResults: SubNestResult[] = [];
+  for (const result of backfillResults) {
+    const idx = indicesByPartId.get(result.placement.partId)?.pop();
+    if (idx === undefined) continue; // no provably-safe original left — drop this relocation, keep the instance where it already is
+    indicesToRemove.add(idx);
+    acceptedResults.push(result);
+  }
+  if (acceptedResults.length === 0) return;
+  if (indicesToRemove.size > 0) {
+    const newPlacements: Placement[] = [];
+    const newPlaced: PlacedInstance[] = [];
     for (let i = 0; i < state.placements.length; i++) {
-      const placement = state.placements[i];
-      if (placement.nestedInHoleOfPartId || protectedPlacements.has(placement)) continue;
-      const pool = indicesByPartId.get(placement.partId);
-      if (pool) pool.push(i);
-      else indicesByPartId.set(placement.partId, [i]);
+      if (indicesToRemove.has(i)) continue;
+      newPlacements.push(state.placements[i]);
+      newPlaced.push(state.placed[i]);
     }
-    const indicesToRemove = new Set<number>();
-    const acceptedResults: SubNestResult[] = [];
-    for (const result of backfillResults) {
-      const idx = indicesByPartId.get(result.placement.partId)?.pop();
-      if (idx === undefined) continue; // no provably-safe original left — drop this relocation, keep the instance where it already is
-      indicesToRemove.add(idx);
-      acceptedResults.push(result);
-    }
-    if (acceptedResults.length === 0) continue;
-    if (indicesToRemove.size > 0) {
-      const newPlacements: Placement[] = [];
-      const newPlaced: PlacedInstance[] = [];
-      for (let i = 0; i < state.placements.length; i++) {
-        if (indicesToRemove.has(i)) continue;
-        newPlacements.push(state.placements[i]);
-        newPlaced.push(state.placed[i]);
-      }
-      state.placements = newPlacements;
-      state.placed = newPlaced;
-    }
+    state.placements = newPlacements;
+    state.placed = newPlaced;
+  }
 
-    spliceSubNestResultsBeforeHosts(state, acceptedResults);
+  spliceSubNestResultsBeforeHosts(state, acceptedResults);
 
-    // Hole-nested children are excluded from the compactable view (compaction
-    // has no concept of their hole-boundary constraint). Hosts-with-children
-    // stay IN the view, though — a host's full outline (holes included;
-    // Part.outline never subtracts them) is what keeps every *other* regular
-    // item from sliding into the space it occupies, same as the main pass.
-    // So a host is left free to move if genuinely unblocked, and if it does,
-    // its children are translated by the identical delta afterward (below) —
-    // otherwise their position would silently stop matching the hole they
-    // were validated against. "Which children belong to which host" is
-    // array-order adjacency (the contiguous hole-nested run immediately
-    // preceding a host — see `spliceSubNestResultsBeforeHosts`), not
-    // `Placement.nestedInHoleOfPartId` partId-matching, which that field's
-    // own doc comment says is unreliable when a sheet has more than one
-    // instance of the same host part.
-    const hostsWithChildren = new Set<Placement>();
-    for (let i = 0; i < state.placements.length; i++) {
-      if (!state.placements[i].nestedInHoleOfPartId) continue;
-      for (let j = i + 1; j < state.placements.length; j++) {
-        if (!state.placements[j].nestedInHoleOfPartId) {
-          hostsWithChildren.add(state.placements[j]);
-          break;
-        }
-      }
-    }
-    const yBeforeByHost = new Map<Placement, number>([...hostsWithChildren].map((h) => [h, h.y]));
-
-    // `compactSheetPlacementsDownward` mutates placement/placed objects in
-    // place rather than replacing or reordering them, and this temporary
-    // view shares those exact object references with `state`, so the
-    // mutation is already reflected in `state.placed`/`state.placements`
-    // once this call returns; no re-merge step is needed.
-    const regularEntries = state.placements
-      .map((placement, i) => ({ placement, placed: state.placed[i] }))
-      .filter((e) => !e.placement.nestedInHoleOfPartId);
-    compactSheetPlacementsDownward(
-      {
-        placed: regularEntries.map((e) => e.placed),
-        placements: regularEntries.map((e) => e.placement),
-        columns: state.columns,
-      },
-      usableSheet,
-    );
-
-    // Propagate each moved host's vertical delta to its children (compaction
-    // only ever translates vertically, never horizontally — see that
-    // function's own body). Index map built once rather than an `.indexOf()`
-    // per host — same reasoning as the removal step above.
-    const placementIndex = new Map<Placement, number>(state.placements.map((p, i) => [p, i]));
-    for (const host of hostsWithChildren) {
-      const dy = host.y - (yBeforeByHost.get(host) ?? host.y);
-      if (dy === 0) continue;
-      const hostIdx = placementIndex.get(host)!;
-      for (let i = hostIdx - 1; i >= 0 && state.placements[i].nestedInHoleOfPartId; i--) {
-        state.placements[i].y += dy;
-        state.placed[i].rect.y += dy;
-        state.placed[i].outline = translate(state.placed[i].outline, 0, dy);
-        state.placed[i].hull = translate(state.placed[i].hull, 0, dy);
+  // Hole-nested children are excluded from the compactable view (compaction
+  // has no concept of their hole-boundary constraint). Hosts-with-children
+  // stay IN the view, though — a host's full outline (holes included;
+  // Part.outline never subtracts them) is what keeps every *other* regular
+  // item from sliding into the space it occupies, same as the main pass.
+  // So a host is left free to move if genuinely unblocked, and if it does,
+  // its children are translated by the identical delta afterward (below) —
+  // otherwise their position would silently stop matching the hole they
+  // were validated against. "Which children belong to which host" is
+  // array-order adjacency (the contiguous hole-nested run immediately
+  // preceding a host — see `spliceSubNestResultsBeforeHosts`), not
+  // `Placement.nestedInHoleOfPartId` partId-matching, which that field's
+  // own doc comment says is unreliable when a sheet has more than one
+  // instance of the same host part.
+  const hostsWithChildren = new Set<Placement>();
+  for (let i = 0; i < state.placements.length; i++) {
+    if (!state.placements[i].nestedInHoleOfPartId) continue;
+    for (let j = i + 1; j < state.placements.length; j++) {
+      if (!state.placements[j].nestedInHoleOfPartId) {
+        hostsWithChildren.add(state.placements[j]);
+        break;
       }
     }
   }
+  const yBeforeByHost = new Map<Placement, number>([...hostsWithChildren].map((h) => [h, h.y]));
 
-  return sheetsState;
+  // `compactSheetPlacementsDownward` mutates placement/placed objects in
+  // place rather than replacing or reordering them, and this temporary
+  // view shares those exact object references with `state`, so the
+  // mutation is already reflected in `state.placed`/`state.placements`
+  // once this call returns; no re-merge step is needed.
+  const regularEntries = state.placements
+    .map((placement, i) => ({ placement, placed: state.placed[i] }))
+    .filter((e) => !e.placement.nestedInHoleOfPartId);
+  compactSheetPlacementsDownward(
+    {
+      placed: regularEntries.map((e) => e.placed),
+      placements: regularEntries.map((e) => e.placement),
+      columns: state.columns,
+    },
+    usableSheet,
+  );
+
+  // Propagate each moved host's vertical delta to its children (compaction
+  // only ever translates vertically, never horizontally — see that
+  // function's own body). Index map built once rather than an `.indexOf()`
+  // per host — same reasoning as the removal step above.
+  const placementIndex = new Map<Placement, number>(state.placements.map((p, i) => [p, i]));
+  for (const host of hostsWithChildren) {
+    const dy = host.y - (yBeforeByHost.get(host) ?? host.y);
+    if (dy === 0) continue;
+    const hostIdx = placementIndex.get(host)!;
+    for (let i = hostIdx - 1; i >= 0 && state.placements[i].nestedInHoleOfPartId; i--) {
+      state.placements[i].y += dy;
+      state.placed[i].rect.y += dy;
+      state.placed[i].outline = translate(state.placed[i].outline, 0, dy);
+      state.placed[i].hull = translate(state.placed[i].hull, 0, dy);
+    }
+  }
 }
 
 /** Sum, across every sheet, of the tallest occupied y-extent — a cheap compactness proxy used only to break ties between orderings that place the same count on the same number of sheets (see `nestBLF` below). Not area-based (summing real part areas would need a part lookup per placement) and not meant to be a general yield metric — `src/utils/nestMetrics.ts` owns that. */
