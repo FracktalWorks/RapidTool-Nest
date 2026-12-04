@@ -83,7 +83,7 @@
  * quality improvement, even in that edge case.
  */
 import type { NestResult, NestSheet, Part, Placement, Point, Polygon, SheetConfig } from '../types';
-import { boundingBox, boundingBoxMin, area, rotateAbout, centroid, translate, pointInPolygon, polygonsCollide, convexHull, FLOAT_EPSILON_MM } from '../geometry/polygon';
+import { boundingBox, boundingBoxMin, area, rotateAbout, centroid, translate, pointInPolygon, polygonsCollide, convexHull, FLOAT_EPSILON_MM, CONTACT_TOLERANCE_MM } from '../geometry/polygon';
 import {
   effectiveSpacing,
   buildInstanceOrderings,
@@ -98,7 +98,7 @@ import {
 import { subNestIntoHoles, packInstancesIntoHost, type HostCandidate } from '../algorithms/holeSubNest';
 import { simplifyOutlineSafe, nfpEpsilonForSpacing } from './safeSimplify';
 import { NfpCache, type SimplifiedShape } from './nfpConstruct';
-import { ensureClipper2ModuleLoaded, differencePolygons2, unionPolygons2, offsetPolygonOutwardMiter2 } from './clipper2Interop';
+import { ensureClipper2ModuleLoaded, differencePolygons2, unionPolygons2, offsetPolygonOutwardMiter2, overlapWiderThan2 } from './clipper2Interop';
 import { getCollinearOverlap } from '../common-cut/commonCut';
 import { compactStrip, type CompactionItem, type CompactionShape } from './overlapCompaction';
 
@@ -598,11 +598,19 @@ function verifyNoRealCollision(
     if (!bboxesOverlap(candidateBbox, placed.bbox, spacing)) continue;
     // Hull-vs-hull pre-filter, skipped only when BOTH sides are already
     // hull-substituted (then it would just repeat the final check below).
+    // Clearance may fall short by `CONTACT_TOLERANCE_MM`: the candidate came
+    // from an NFP on a 1 µm grid, so a flush contact can land a hair close.
+    const required = Math.max(0, spacing - CONTACT_TOLERANCE_MM);
     if (!(!candidateIsConcave && !placed.collisionIsConcave)) {
-      if (!polygonsCollide(translatedHull, placed.trueHull, spacing)) continue;
+      if (!polygonsCollide(translatedHull, placed.trueHull, required)) continue;
     }
     const otherShape = placed.collisionIsConcave ? placed.trueOutline : placed.trueHull;
-    if (polygonsCollide(translatedShape, otherShape, spacing)) return false;
+    if (!polygonsCollide(translatedShape, otherShape, required)) continue;
+    // With a real clearance, touching or overlapping is a collision. At zero
+    // spacing parts may touch (a shared, common-cut edge); only an overlap
+    // wider than the grid tolerance somewhere is real.
+    if (required > 0) return false;
+    if (overlapWiderThan2(translatedShape, otherShape, CONTACT_TOLERANCE_MM)) return false;
   }
   return true;
 }
@@ -1613,7 +1621,7 @@ function compactSkylinePeaks(
   }
 }
 
-/** How far `compactSheet` may nudge a part that misses the spacing by grid rounding, in mm — five times Clipper's 1 µm grid. */
+/** How far `compactSheet` may nudge a part that misses the spacing by more than `CONTACT_TOLERANCE_MM`, in mm — five times Clipper's 1 µm grid. */
 const COMPACTION_NUDGE_MM = 0.005;
 const COMPACTION_NUDGE_DIRECTIONS: Array<[number, number]> = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
 
@@ -1773,10 +1781,11 @@ function compactSheet(
       const localTrue = translate(p.trueOutline, -p.dx, -p.dy);
       const localHull = convexHull(localTrue);
       if (!fits(p, p.dx, p.dy, localTrue, localHull)) {
-        // Compaction leaves parts at exact contact, and Clipper's 1 µm grid can
-        // put the true gap a fraction of a µm under the spacing (#1435) — one
-        // such pair used to discard the whole compacted layout. A tiny nudge
-        // clears that; a part that needs more fails as before. Hosts carry
+        // Compaction leaves parts at exact contact on simplified outlines, so
+        // a true gap can still miss the spacing by more than
+        // CONTACT_TOLERANCE_MM (which `fits` already allows). One such pair
+        // used to discard the whole compacted layout; a nudge of a few µm
+        // clears it, and a part that needs more fails as before. Hosts carry
         // nested children, so they aren't nudged.
         if (hasChildren.has(i)) return null;
         const base = p;

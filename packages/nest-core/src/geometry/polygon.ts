@@ -22,6 +22,17 @@ import type { Point, Polygon } from '../types';
  */
 export const FLOAT_EPSILON_MM = 1e-6;
 
+/**
+ * How far a placement may fall short of the required clearance — or, at zero
+ * spacing, how thick an overlap may be — and still count as clear. NFPs are
+ * built on Clipper's 1 µm integer grid, so a flush-contact candidate can land
+ * up to about a micron off; with only `FLOAT_EPSILON_MM` of slack, whether a
+ * part may sit flush against its neighbour (usually the best spot) depended
+ * on rounding direction, and at zero spacing every touching position read as
+ * an overlap. Two grid steps — far below any real kerf.
+ */
+export const CONTACT_TOLERANCE_MM = 0.002;
+
 /** Signed area (shoelace formula) — positive for CCW winding, negative for CW. */
 export function area(polygon: Polygon): number {
   let sum = 0;

@@ -90,5 +90,40 @@ npx tsx $H --jobs shapes0,fixtures --work 5/20 --seeds 2 --repeat 2   # determin
    - At 2000 mm, JAKOBS2's two levels come out about equal.
 
    Compaction only ever keeps a shorter strip, so the loss must come from the larger sequence search handing compaction a different, worse starting layout. It shows only at native units, where the millimetre tolerances are large relative to the 40-unit strip. Tracked as #1479.
-3. **Spacing 0 at shop scale fails to place most SHAPES parts (#1435).** On a 2000 mm strip, SHAPES0 places 6–9 of 43 parts and SHAPES1 places 5–11 of 43. JAKOBS1 drops 1–2 parts at low work levels. At native units, the same instances place everything. A flush contact is the best position at spacing 0, and the NFPs are built on Clipper's 1 µm grid. The exact overlap check gives no slack at spacing 0, so whether a part may touch its neighbour depends on rounding.
+3. **Spacing 0 at shop scale failed to place most SHAPES parts — fixed by #1435, see the section below.** On a 2000 mm strip, SHAPES0 places 6–9 of 43 parts and SHAPES1 places 5–11 of 43. JAKOBS1 drops 1–2 parts at low work levels. At native units, the same instances place everything. A flush contact is the best position at spacing 0, and the NFPs are built on Clipper's 1 µm grid. The exact overlap check gives no slack at spacing 0, so whether a part may touch its neighbour depends on rounding.
 4. **Seed-to-seed spread is wide on the small instances.** For example, JAKOBS1 at 20/150 ranges from 65% to 84%. Running several seeds in parallel and keeping the best, as the app already does with 4 workers, is worth more here than a longer single search. Use 16 seeds for any A/B.
+
+## After #1435: contact tolerance (2026-12-04)
+
+`verifyNoRealCollision`, the final true-outline check every `nestNFP` placement passes, used to refuse flush contacts in two ways:
+- At spacing 0, two outlines that only touch counted as an overlap. Every NFP candidate touches a neighbour, so on slanted contacts nearly every placement was refused.
+- With a real spacing, it allowed only 1e-6 mm of slack against NFPs built on a 1 µm grid.
+
+It now allows a shortfall of `CONTACT_TOLERANCE_MM` (2 µm). At spacing 0 it allows touching, and refuses an overlap only when the overlap, shrunk inward by 1 µm, still has area. Same commands as above, same seeds; mean density, with the range in the full tables:
+
+| Job | Work | Placed before → after | Density before → after |
+|---|---|---|---|
+| albano (native) | 5 / 20 | 24/24 → 24/24 | 85.23% → **85.06%** |
+| albano (native) | 20 / 150 | 24/24 → 24/24 | 86.79% → **87.25%** |
+| albano (2000 mm) | 5 / 20 | 24/24 → 24/24 | 83.74% → **85.07%** |
+| albano (2000 mm) | 20 / 150 | 24/24 → 24/24 | 86.76% → **87.84%** |
+| jakobs1 (native) | 5 / 20 | 25/25 → 25/25 | 73.56% → **81.34%** |
+| jakobs1 (native) | 20 / 150 | 25/25 → 25/25 | 77.62% → **78.52%** |
+| jakobs1 (2000 mm) | 5 / 20 | 24/25, 24/25, 24/25 → 25/25 | 67.92% → **81.65%** |
+| jakobs1 (2000 mm) | 20 / 150 | 25/25 → 25/25 | 68.05% → **80.16%** |
+| jakobs2 (native) | 5 / 20 | 25/25 → 25/25 | 72.82% → **73.30%** |
+| jakobs2 (native) | 20 / 150 | 25/25 → 25/25 | 60.10% → **70.19%** |
+| jakobs2 (2000 mm) | 5 / 20 | 25/25 → 25/25 | 73.20% → **72.32%** |
+| jakobs2 (2000 mm) | 20 / 150 | 25/25 → 25/25 | 73.98% → **79.82%** |
+| shapes0 (native) | 5 / 20 | 43/43 → 43/43 | 56.50% → **60.75%** |
+| shapes0 (native) | 20 / 150 | 43/43 → 43/43 | 51.99% → **63.70%** |
+| shapes0 (2000 mm) | 5 / 20 | 7/43, 7/43, 7/43 → 43/43 | 43.12% → **59.78%** |
+| shapes0 (2000 mm) | 20 / 150 | 7/43, 9/43, 7/43 → 43/43 | 40.00% → **64.16%** |
+| shapes1 (native) | 5 / 20 | 43/43 → 43/43 | 56.19% → **65.04%** |
+| shapes1 (native) | 20 / 150 | 43/43 → 43/43 | 62.30% → **71.20%** |
+| shapes1 (2000 mm) | 5 / 20 | 10/43, 10/43, 10/43 → 43/43 | 35.80% → **66.91%** |
+| shapes1 (2000 mm) | 20 / 150 | 10/43, 11/43, 11/43 → 43/43 | 63.73% → **70.76%** |
+| fixtures | 5 / 20 | 17/17 → 17/17 | 74.01% → **77.32%** |
+| fixtures | 20 / 150 | 17/17 → 17/17 | 75.61% → **78.35%** |
+
+Every instance now places 100% at both scales. Most of finding 2 (#1479) went with it: SHAPES0 at native units is now better with more work (63.7% at 20/150 against 60.8% at 5/20), and JAKOBS2's drop shrank from 12.7 to 3.1 points.
