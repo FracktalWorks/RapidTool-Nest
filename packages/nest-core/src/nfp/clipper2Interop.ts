@@ -292,3 +292,26 @@ export function differencePolygons2(subject: Polygon[], clip: Polygon[]): Polygo
     return readAllPaths64(solution, scope, CLIPPER2_SCALE);
   });
 }
+
+/** 1 unit = 10 nm, for `overlapWiderThan2` only — still far inside 64-bit range for sheet-sized coordinates. */
+const OVERLAP_SCALE = 100000;
+
+/**
+ * True when `a` and `b` overlap by more than `widthMm` anywhere: their
+ * intersection, shrunk inward by half of `widthMm`, still has area. That is
+ * the width of the widest disc that fits inside the overlap, so a corner or
+ * needle-shaped overlap is measured by how deep it reaches, not averaged
+ * over its outline. Outlines that only touch have no intersection at all.
+ */
+export function overlapWiderThan2(a: Polygon, b: Polygon, widthMm: number): boolean {
+  if (a.length < 3 || b.length < 3) return false;
+  return withScope((Module, scope) => {
+    // A finer grid than CLIPPER2_SCALE: the overlaps judged here are a few µm
+    // across, and shrinking by 1 µm on a 1 µm grid rounds them away.
+    const one = (polygon: Polygon) => onePath64ToPaths64(Module, scope, scope.track(toPath64(Module, ensurePositiveWinding(polygon), OVERLAP_SCALE)));
+    const overlap = scope.track(Module.Intersect64(one(a), one(b), Module.FillRule.NonZero));
+    if (overlap.size() === 0) return false;
+    const core = scope.track(Module.InflatePaths64(overlap, -(widthMm / 2) * OVERLAP_SCALE, Module.JoinType.Miter, Module.EndType.Polygon, MITER_LIMIT, 0));
+    return core.size() > 0 && readAllPaths64(core, scope, OVERLAP_SCALE).some((piece) => Math.abs(area(piece)) > 0);
+  });
+}

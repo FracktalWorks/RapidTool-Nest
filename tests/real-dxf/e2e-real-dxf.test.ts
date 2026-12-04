@@ -30,6 +30,7 @@ import {
   translate,
   polygonsCollide,
   polygonMinDistance,
+  CONTACT_TOLERANCE_MM,
   polygonContainsPolygon,
   boundingBox,
   boundingBoxMin,
@@ -1019,7 +1020,8 @@ async function runEndToEndTests() {
     let nfpCollisions = 0;
     for (let i = 0; i < nfpOutlines.length; i++) {
       for (let j = i + 1; j < nfpOutlines.length; j++) {
-        if (polygonsCollide(nfpOutlines[i], nfpOutlines[j], nfpSheet.spacing)) nfpCollisions++;
+        // nestNFP's own clearance contract: up to CONTACT_TOLERANCE_MM short (its NFPs sit on a 1 µm grid).
+        if (polygonsCollide(nfpOutlines[i], nfpOutlines[j], nfpSheet.spacing - CONTACT_TOLERANCE_MM)) nfpCollisions++;
       }
     }
     assert(nfpCollisions === 0, `Zero real collisions between TRUE (unsimplified) outlines across all ${(nfpOutlines.length * (nfpOutlines.length - 1)) / 2} pairwise checks`);
@@ -1097,7 +1099,7 @@ async function runEndToEndTests() {
         const b = nfpRescueOutlines[j];
         const isHostChildPair = (a.nested === b.partId && b.partId === nfpHostPart.id) || (b.nested === a.partId && a.partId === nfpHostPart.id);
         if (isHostChildPair) continue;
-        if (polygonsCollide(a.outline, b.outline, nfpRescueSheet.spacing)) nfpRescueCollisions++;
+        if (polygonsCollide(a.outline, b.outline, nfpRescueSheet.spacing - CONTACT_TOLERANCE_MM)) nfpRescueCollisions++;
       }
     }
     assert(nfpRescueCollisions === 0, 'Zero real collisions on the sheet, excluding the expected host<->rescued-child containment pair');
@@ -1220,7 +1222,7 @@ async function runEndToEndTests() {
     let notchCollisions = 0;
     for (let i = 0; i < notchOutlines.length; i++) {
       for (let j = i + 1; j < notchOutlines.length; j++) {
-        if (polygonsCollide(notchOutlines[i], notchOutlines[j], notchSheet.spacing)) notchCollisions++;
+        if (polygonsCollide(notchOutlines[i], notchOutlines[j], notchSheet.spacing - CONTACT_TOLERANCE_MM)) notchCollisions++;
       }
     }
     assert(notchCollisions === 0, 'Zero real collisions between the T-part and the U-frame host');
@@ -1255,7 +1257,7 @@ async function runEndToEndTests() {
     let interlockCollisions = 0;
     for (let i = 0; i < interlockOutlines.length; i++) {
       for (let j = i + 1; j < interlockOutlines.length; j++) {
-        if (polygonsCollide(interlockOutlines[i], interlockOutlines[j], interlockSheet.spacing)) interlockCollisions++;
+        if (polygonsCollide(interlockOutlines[i], interlockOutlines[j], interlockSheet.spacing - CONTACT_TOLERANCE_MM)) interlockCollisions++;
       }
     }
     assert(interlockCollisions === 0, 'Zero real collisions between the two interlocked L-parts');
@@ -1320,7 +1322,7 @@ async function runEndToEndTests() {
         motorCenterY > stageMin.y && motorCenterY < stageMin.y + stageBbox.height;
       assert(motorCenterInsideStageBbox, 'The motor-separation part\'s placed center falls within the stage part\'s own bbox — it genuinely threads into the U-cavity, not just sitting elsewhere on the sheet');
 
-      const cavityCollides = polygonsCollide(placedStage, placedMotor, cavitySheet.spacing);
+      const cavityCollides = polygonsCollide(placedStage, placedMotor, cavitySheet.spacing - CONTACT_TOLERANCE_MM);
       assert(!cavityCollides, 'Zero real collision between the stage part\'s true outline and the motor-separation part nested in its cavity');
     }
   }
@@ -1425,7 +1427,7 @@ async function runEndToEndTests() {
         const b = backfillTopOutlines[j];
         const isHostChildPair = (a.nested === b.partId && b.partId === frameHostPart.id) || (b.nested === a.partId && a.partId === frameHostPart.id);
         if (isHostChildPair) continue;
-        if (polygonsCollide(a.outline, b.outline, backfillTopSheet.spacing)) backfillTopCollisionCount++;
+        if (polygonsCollide(a.outline, b.outline, backfillTopSheet.spacing - CONTACT_TOLERANCE_MM)) backfillTopCollisionCount++;
       }
     }
     assert(backfillTopCollisionCount === 0, 'Zero real collisions on the sheet, excluding the expected host<->relocated-filler containment pair');
@@ -1528,7 +1530,7 @@ async function runEndToEndTests() {
         const b = inlineOutlines[j];
         const isHostChildPair = (a.nested === b.partId && b.partId === inlineHostPart.id) || (b.nested === a.partId && a.partId === inlineHostPart.id);
         if (isHostChildPair) continue;
-        if (polygonsCollide(a.outline, b.outline, inlineSheet.spacing)) inlineCollisionCount++;
+        if (polygonsCollide(a.outline, b.outline, inlineSheet.spacing - CONTACT_TOLERANCE_MM)) inlineCollisionCount++;
       }
     }
     assert(inlineCollisionCount === 0, 'Zero real collisions on the sheet, excluding expected host<->hole-content containment pairs');
@@ -1596,7 +1598,7 @@ async function runEndToEndTests() {
       const outlines = sheetResult.placements.map((pl) => reconstructPlacedOutline(lahcPartsById.get(pl.partId)!, pl));
       for (let i = 0; i < outlines.length; i++) {
         for (let j = i + 1; j < outlines.length; j++) {
-          if (polygonsCollide(outlines[i], outlines[j], lahcSheet.spacing)) lahcCollisionCount++;
+          if (polygonsCollide(outlines[i], outlines[j], lahcSheet.spacing - CONTACT_TOLERANCE_MM)) lahcCollisionCount++;
         }
       }
     }
@@ -1654,7 +1656,7 @@ async function runEndToEndTests() {
 
     const placedObstruction = reconstructPlacedOutline(stripObstructionPart, stripResult.sheets[0].placements.find((p) => p.partId === stripObstructionPart.id)!);
     const placedStrip = reconstructPlacedOutline(stripPart, stripPlacement!);
-    assert(!polygonsCollide(placedObstruction, placedStrip, stripSheet.spacing), 'Zero real collision between the obstruction and the strip');
+    assert(!polygonsCollide(placedObstruction, placedStrip, stripSheet.spacing - CONTACT_TOLERANCE_MM), 'Zero real collision between the obstruction and the strip');
 
     const usedHeight = Math.max(boundingBoxMin(placedObstruction).y + boundingBox(placedObstruction).height, boundingBoxMin(placedStrip).y + boundingBox(placedStrip).height);
     assert(usedHeight < 350, `Sheet's used height reflects the horizontal (compact) choice, not the vertical (tall) one (got ${usedHeight.toFixed(1)}mm, vertical would need ~603mm)`);
@@ -1736,7 +1738,7 @@ async function runEndToEndTests() {
     let seedCollisionCount = 0;
     for (let i = 0; i < seedOutlines.length; i++) {
       for (let j = i + 1; j < seedOutlines.length; j++) {
-        if (polygonsCollide(seedOutlines[i], seedOutlines[j], seedSheet.spacing)) seedCollisionCount++;
+        if (polygonsCollide(seedOutlines[i], seedOutlines[j], seedSheet.spacing - CONTACT_TOLERANCE_MM)) seedCollisionCount++;
       }
     }
     assert(seedCollisionCount === 0, 'Zero real collisions between the host, the big beneficiary, and the small filler');
@@ -1814,7 +1816,7 @@ async function runEndToEndTests() {
     let compactCollisionCount = 0;
     for (let i = 0; i < compactOutlines.length; i++) {
       for (let j = i + 1; j < compactOutlines.length; j++) {
-        if (polygonsCollide(compactOutlines[i], compactOutlines[j], compactSheet.spacing)) compactCollisionCount++;
+        if (polygonsCollide(compactOutlines[i], compactOutlines[j], compactSheet.spacing - CONTACT_TOLERANCE_MM)) compactCollisionCount++;
       }
     }
     assert(compactCollisionCount === 0, 'Zero real collisions between the host, the big part, and the relocated small filler');
@@ -1911,7 +1913,7 @@ async function runEndToEndTests() {
     const landscapeOutlines = landscapeResult.sheets[0].placements.map((pl) => reconstructPlacedOutline(landscapePartsById.get(pl.partId)!, pl));
     for (let i = 0; i < landscapeOutlines.length; i++) {
       for (let j = i + 1; j < landscapeOutlines.length; j++) {
-        if (polygonsCollide(landscapeOutlines[i], landscapeOutlines[j], landscapeSheet.spacing)) axisCollisionCount++;
+        if (polygonsCollide(landscapeOutlines[i], landscapeOutlines[j], landscapeSheet.spacing - CONTACT_TOLERANCE_MM)) axisCollisionCount++;
       }
     }
     assert(axisCollisionCount === 0, 'Zero real collisions on the landscape sheet');
@@ -1994,9 +1996,9 @@ async function runEndToEndTests() {
         plateCenterY > uMin.y && plateCenterY < uMin.y + uBbox.height;
       assert(plateCenterInsideUBbox, 'The plate\'s placed center falls within the U-frame\'s own bbox — it genuinely dropped into the enclosed, lid-capped pocket, not just sitting elsewhere on the sheet');
 
-      assert(!polygonsCollide(placedU, placedPlate, cappedUSheet.spacing), 'Zero real collision between the U-frame\'s true outline and the plate nested in its capped pocket');
-      assert(!polygonsCollide(placedLid, placedPlate, cappedUSheet.spacing), 'Zero real collision between the lid\'s true outline and the plate nested in its capped pocket');
-      assert(!polygonsCollide(placedU, placedLid, cappedUSheet.spacing), 'Zero real collision between the U-frame and the lid capping it');
+      assert(!polygonsCollide(placedU, placedPlate, cappedUSheet.spacing - CONTACT_TOLERANCE_MM), 'Zero real collision between the U-frame\'s true outline and the plate nested in its capped pocket');
+      assert(!polygonsCollide(placedLid, placedPlate, cappedUSheet.spacing - CONTACT_TOLERANCE_MM), 'Zero real collision between the lid\'s true outline and the plate nested in its capped pocket');
+      assert(!polygonsCollide(placedU, placedLid, cappedUSheet.spacing - CONTACT_TOLERANCE_MM), 'Zero real collision between the U-frame and the lid capping it');
     }
   }
 
@@ -2045,7 +2047,7 @@ async function runEndToEndTests() {
       assert(Math.abs(candMin.y - (20 + stepSheet.spacing)) < 0.5, `The candidate's bottom edge sits flush against the step's floor (got y=${candMin.y.toFixed(1)}, expected ~${20 + stepSheet.spacing})`);
       assert(candMin.y + candBbox.height < 300, 'The candidate stays within the sheet, nowhere near the top border');
 
-      assert(!polygonsCollide(placedSkyline, placedStepCandidate, stepSheet.spacing), 'Zero real collision between the skyline and the candidate');
+      assert(!polygonsCollide(placedSkyline, placedStepCandidate, stepSheet.spacing - CONTACT_TOLERANCE_MM), 'Zero real collision between the skyline and the candidate');
     }
   }
 
@@ -2140,7 +2142,7 @@ async function runEndToEndTests() {
         const b = dbOutlines[j];
         const isHostChildPair = (a.nested === b.partId && b.partId === dbHostPart.id) || (b.nested === a.partId && a.partId === dbHostPart.id);
         if (isHostChildPair) continue;
-        if (polygonsCollide(a.outline, b.outline, dbSheet.spacing)) dbCollisionCount++;
+        if (polygonsCollide(a.outline, b.outline, dbSheet.spacing - CONTACT_TOLERANCE_MM)) dbCollisionCount++;
       }
     }
     assert(dbCollisionCount === 0, 'Zero real collisions among any placements, including the two guests sharing the same host hole');
