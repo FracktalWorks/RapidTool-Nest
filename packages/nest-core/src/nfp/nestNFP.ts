@@ -2282,15 +2282,16 @@ const LAHC_HISTORY_LENGTH = 5;
  * second warm), and a budget that only fits a handful of them returns
  * whatever luck gave. Measurements: PROGRESS.md, session 42.
  *
- * 80 s, not the earlier 45 s: on a real 34-part job the 4-worker result
- * averaged ~1892 mm at 45 s and ~1866 mm at ~80 s, with little gain beyond
- * (PROGRESS.md, 2026-12-03). Callers stream progress (`onImprovement`), so
- * the wait shows improving layouts and can be stopped with the best kept.
+ * 72 s: enough for a real 34-part job's search to level off, now that
+ * quarter-turn NFP reuse (`NfpCache`) makes each layout cheaper; measured
+ * against the earlier budgets in PROGRESS.md (2026-12-03, 2026-12-04).
+ * Callers stream progress (`onImprovement`), so the wait shows improving
+ * layouts and can be stopped with the best kept.
  */
 function defaultTimeBudgetMs(requested: number): number {
   if (requested <= 6) return 1500;
   if (requested <= 15) return 5000;
-  return 80000;
+  return 72000;
 }
 
 /**

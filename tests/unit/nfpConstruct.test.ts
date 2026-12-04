@@ -3,10 +3,10 @@ import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { NfpCache, type SimplifiedShape } from '../../packages/nest-core/src/nfp/nfpConstruct';
 import { minkowskiSumRaw } from '../../packages/nest-core/src/nfp/clipperInterop';
-import { ensureClipper2ModuleLoaded } from '../../packages/nest-core/src/nfp/clipper2Interop';
+import { ensureClipper2ModuleLoaded, minkowskiSumRaw2, offsetPolygonOutwardMiter2 } from '../../packages/nest-core/src/nfp/clipper2Interop';
 import { simplifyOutlineSafe, nfpEpsilonForSpacing } from '../../packages/nest-core/src/nfp/safeSimplify';
 import { parseDXF } from '../../packages/nest-core/src/dxf/parser';
-import { area, polygonMinDistance, polygonsOverlap, pointInPolygon } from '../../packages/nest-core/src/geometry/polygon';
+import { area, centroid, polygonMinDistance, polygonsOverlap, pointInPolygon, rotateAbout } from '../../packages/nest-core/src/geometry/polygon';
 import type { Polygon } from '../../packages/nest-core/src/types';
 
 const FIXTURES_DIR = join(__dirname, '..', 'fixtures');
@@ -143,6 +143,66 @@ describe('NfpCache — caching amortizes repeated-quantity instances', () => {
     cache.getOrCompute(unitSquare('same-id'), other, 3);
     const differentOutline: SimplifiedShape = { partId: 'same-id', rotationDeg: 0, outline: [{ x: 0, y: 0 }, { x: 2, y: 0 }, { x: 2, y: 2 }, { x: 0, y: 2 }] };
     expect(() => cache.getOrCompute(differentOutline, other, 3)).toThrow();
+  });
+});
+
+describe('NfpCache — quarter-turn reuse', () => {
+  // Concave and with no symmetry, so a wrong turn or shift would show.
+  const ell: Polygon = [{ x: 0, y: 0 }, { x: 60, y: 0 }, { x: 60, y: 14 }, { x: 18, y: 14 }, { x: 18, y: 40 }, { x: 0, y: 40 }];
+  const notch: Polygon = [{ x: 0, y: 0 }, { x: 30, y: 0 }, { x: 30, y: 25 }, { x: 20, y: 25 }, { x: 20, y: 9 }, { x: 8, y: 9 }, { x: 8, y: 25 }, { x: 0, y: 25 }];
+  const spacing = 3;
+
+  /** What `getOrCompute` built before quarter-turn reuse: one Minkowski sum straight from the given outlines. */
+  function direct(stationary: Polygon, moving: Polygon): Polygon[] {
+    const raw = minkowskiSumRaw2(offsetPolygonOutwardMiter2(stationary, spacing / 2), offsetPolygonOutwardMiter2(moving, spacing / 2));
+    return raw.map((path) => (area(path) < 0 ? [...path].reverse() : path));
+  }
+
+  function forbidden(paths: Polygon[], x: number, y: number): boolean {
+    return paths.some((path) => pointInPolygon({ x, y }, path));
+  }
+
+  /** Same forbidden region, sampled on a grid: only points within a hair of the boundary may disagree (Clipper's 1 µm grid). */
+  function expectSameRegion(actual: Polygon[], expected: Polygon[]): void {
+    const box = extents(expected);
+    expect(extents(actual).minX).toBeCloseTo(box.minX, 2);
+    expect(extents(actual).maxY).toBeCloseTo(box.maxY, 2);
+    let mismatches = 0;
+    for (let x = box.minX - 1.13; x <= box.maxX + 1; x += 1.37) {
+      for (let y = box.minY - 1.07; y <= box.maxY + 1; y += 1.29) {
+        if (forbidden(actual, x, y) !== forbidden(expected, x, y)) mismatches++;
+      }
+    }
+    expect(mismatches).toBe(0);
+  }
+
+  it('matches a direct build for every pair of quarter turns about each part’s own centroid', () => {
+    const cache = new NfpCache();
+    const turns = [0, 90, 180, 270];
+    const shape = (partId: string, outline: Polygon, rotationDeg: number): SimplifiedShape =>
+      ({ partId, rotationDeg, outline: rotateAbout(outline, rotationDeg, centroid(outline)) });
+    for (const ra of turns) {
+      for (const rb of turns) {
+        const a = shape('ell', ell, ra);
+        const b = shape('notch', notch, rb);
+        expectSameRegion(cache.getOrCompute(a, b, spacing), direct(a.outline, b.outline));
+        expectSameRegion(cache.getOrCompute(b, a, spacing), direct(b.outline, a.outline));
+        const a2 = shape('ell', ell, rb);
+        expectSameRegion(cache.getOrCompute(a, a2, spacing), direct(a.outline, a2.outline));
+      }
+    }
+  });
+
+  it('builds directly when a part’s turned outlines are not copies of each other', () => {
+    const cache = new NfpCache();
+    const other0: SimplifiedShape = { partId: 'other', rotationDeg: 0, outline: notch };
+    const other90: SimplifiedShape = { partId: 'other', rotationDeg: 90, outline: rotateAbout(notch, 90, centroid(notch)) };
+    const upright: SimplifiedShape = { partId: 'odd', rotationDeg: 0, outline: ell };
+    // Same partId at 90°, but a different shape rather than `ell` turned — so
+    // its turned-back outline must not reuse the NFP built for `upright`.
+    const turned: SimplifiedShape = { partId: 'odd', rotationDeg: 90, outline: notch.map((p) => ({ x: p.x * 2, y: p.y })) };
+    expectSameRegion(cache.getOrCompute(upright, other0, spacing), direct(ell, notch));
+    expectSameRegion(cache.getOrCompute(turned, other90, spacing), direct(turned.outline, other90.outline));
   });
 });
 
