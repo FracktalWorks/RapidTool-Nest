@@ -10,7 +10,7 @@ That's it for now. 2D bbox math lives in `packages/nest-core/src/geometry/polygo
 
 ## What does NOT belong here
 
-- DXF parsing/writing — this is Nest-domain I/O, not a generic mesh algorithm, and it needs to run inside `RapidTool-Backend`'s Node job runner too (see `packages/nest-core/CLAUDE.md`'s isomorphism rule). It lives in `nest-core`, never here.
+- DXF parsing/writing — this is Nest-domain I/O, not a generic mesh algorithm, and it runs in plain Node too, for tests and benchmarks (see `packages/nest-core/CLAUDE.md`'s isomorphism rule). It lives in `nest-core`, never here.
 - The nesting algorithm itself (bottom-left-fill, no-fit-polygon) — domain-specific 2D packing logic, not a mesh operation. Lives in `nest-core`.
 - Anything that assumes a `THREE.BufferGeometry` / 3D scene graph as the working representation — Nest's working representation is 2D polygons, not meshes.
 

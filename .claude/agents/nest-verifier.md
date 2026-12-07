@@ -1,6 +1,6 @@
 ---
 name: nest-verifier
-description: Verifies code edits to RapidTool-Nest don't violate project invariants. Invoke after non-trivial changes, especially anything touching the compute path (client worker vs. backend job) or nest-core. Fast — runs tsc (once scaffolded) and greps the diff for the specific risks this architecture is prone to. Returns PASS or a punch list. Never fixes anything.
+description: Verifies code edits to RapidTool-Nest don't violate project invariants. Invoke after non-trivial changes, especially anything touching the compute path (the nesting engines and their Web Worker adapter) or nest-core. Fast — runs tsc (once scaffolded) and greps the diff for the specific risks this architecture is prone to. Returns PASS or a punch list. Never fixes anything.
 tools: Read, Grep, Glob, Bash
 model: haiku
 ---
@@ -42,9 +42,9 @@ Identify the changed files (from `git diff --name-only` or context). Then grep t
 
 Any match inside `packages/nest-core/` (outside a clearly-named `worker/` or `adapter/` subfolder, if one exists) → **CRITICAL**. This package must run identically in a browser Worker and a plain Node process — see `packages/nest-core/CLAUDE.md`.
 
-### Anti-pattern B — `NestResult` shape drift (THE bug, once two compute paths exist)
+### Anti-pattern B — `NestResult` shape drift between engines
 
-If both a client-worker adapter and a backend-job adapter exist: confirm they both produce the exact `NestResult` shape documented in the root `CLAUDE.md` and `packages/nest-core/CLAUDE.md` — same field names, same rotation sign convention, same origin. Any divergence → **CRITICAL**. The viewport and exporter must not need to know which engine ran.
+For any change to an engine (`nestBLF`, `nestNFP`, `holeSubNest`) or to the worker adapter that merges their results: confirm each still produces the exact `NestResult` shape documented in the root `CLAUDE.md` and `packages/nest-core/CLAUDE.md` — same field names, same rotation sign convention, same origin. Any divergence → **CRITICAL**. The viewport and exporter must not need to know which engine ran.
 
 ### Anti-pattern C — orphaned geometry cache
 

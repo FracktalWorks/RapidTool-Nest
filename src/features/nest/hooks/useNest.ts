@@ -3,10 +3,8 @@
  * "Compute-hook pattern"). Runs `nestNFP` or `nestBLF` (chosen by
  * src/utils/nestRouting.ts) inside a Web Worker
  * (`../worker/runNestInWorker`) rather than synchronously on the main
- * thread — root CLAUDE.md's "Compute architecture" default path, and the
+ * thread — root CLAUDE.md's "Compute architecture", and the
  * fix for a large job otherwise freezing the whole UI with no way out.
- * `RapidTool-Backend`'s job-queue overflow path (same section) still
- * doesn't exist — this is the client-worker half only.
  */
 import { useCallback, useRef, useState } from 'react';
 import type { PartMeta } from '@/stores/nestStore';

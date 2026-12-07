@@ -8,7 +8,7 @@ Before adding any new file, answer this in order:
 
 ```
 Pure logic, no React, no DOM?
-   ├─ Nesting/DXF domain (would this run in the Node backend job too?) → packages/nest-core/
+   ├─ Nesting/DXF domain (would a Node test or benchmark run it?)  → packages/nest-core/
    ├─ Generic mesh/file/bbox utility (would PCB/Fixture/SoftJaws also use it?) → packages/cad-core/
    └─ Nest UI-adjacent, not portable                                → src/features/<step>/utils/
 
@@ -35,7 +35,7 @@ src/  →  @rapidtool/cad-core (narrow: downloadFile only — see that package's
 src/  →  @rapidtool/nest-core (DXF I/O, polygon math, nesting algorithms)
 ```
 
-`nest-core` has **zero** dependency on `cad-ui` or `cad-core` — it must stay isomorphic enough to also run inside `RapidTool-Backend`'s Node job runner (see `packages/nest-core/CLAUDE.md`).
+`nest-core` has **zero** dependency on `cad-ui` or `cad-core` — it must also run in plain Node, where the tests and benchmarks call it (see `packages/nest-core/CLAUDE.md`).
 
 **Forbidden imports** (once a verifier exists, it scans for these):
 - `@rapidtool/nest-core` importing anything React, DOM-only, or from `cad-ui`/`cad-core`.
@@ -68,8 +68,8 @@ DXF upload
   → User sets quantities + rotation allowance
   → User configures sheet (width/height/spacing/sheet count) → sheetStore
   → User clicks "Nest"
-    → useNest() picks client-worker or backend-job path (complexity threshold)
-    → Both paths converge on writing a NestResult (Invariant 1) to nestStore
+    → useNest() picks nestNFP or nestBLF (src/utils/nestRouting.ts) and runs it in Web Workers
+    → Either engine writes a NestResult (Invariant 1) to nestStore
   → Viewport2D renders the NestResult, per-sheet paging, placed/unplaced readout
   → User clicks "Export"
     → useExport reads the NestResult, writes DXF per sheet (+ ZIP if multi-sheet)

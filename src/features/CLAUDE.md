@@ -9,7 +9,7 @@ Each subdirectory here is one of the six workflow steps (`docs/PRD.md` §7). The
 | 1 | `import/` | DXF upload, multi-file, part extraction via `nest-core`, per-part thumbnail + dimensions. | ≥1 part imported |
 | 2 | `quantities/` | Per-part quantity; per-part or global rotation-allowance setting. | ≥1 part with quantity > 0 |
 | 3 | `sheet-setup/` | Sheet width/height, spacing/kerf, sheet count, material preset. | Sheet ≥ largest part's bounding box (nest2d's exact pre-flight check — replicate the error message verbatim: "plate too small, need at least W×H, current is w×h") |
-| 4 | `nest/` | Runs the algorithm — client worker or backend job (root `CLAUDE.md` compute architecture). Only step with a `worker/` adapter. | Nest completes with ≥1 part placed |
+| 4 | `nest/` | Runs the algorithm in Web Workers (root `CLAUDE.md` compute architecture). Only step with a `worker/` adapter. | Nest completes with ≥1 part placed |
 | 5 | `review/` | `Viewport2D` renders the `NestResult`; per-sheet pagination; placed/unplaced readout; re-nest affordance if inputs changed since last run. | — |
 | 6 | `export/` | DXF (single) / ZIP (multi-sheet) download; SVG as a stretch goal. | — |
 
@@ -50,10 +50,9 @@ export function <Step>StepContent() {
 `useNest()` returns `{ status, error, generate }` where:
 - `status: 'idle' | 'running' | 'success' | 'error'`
 - `generate()` is a `useCallback` that:
-  1. Estimates job complexity from the current parts + quantities.
-  2. Below the threshold → posts to the client worker adapter.
-  3. At/above the threshold → submits to `RapidTool-Backend` as a `JobType.NEST_LAYOUT` job, subscribes to its SSE progress stream.
-  4. Either path resolves to the same `NestResult` shape (Invariant 1, root `CLAUDE.md`) — `generate()` itself should not care which path ran once the result lands.
+  1. Picks the engine (`resolveNestAlgorithm`, `src/utils/nestRouting.ts`): `nestNFP` up to `NFP_AUTO_ROUTE_MAX_INSTANCES`, `nestBLF` above it or when Fast Nest is on.
+  2. Runs it through the worker adapter (`runNestInWorker`), which streams improving layouts and supports cancel.
+  3. Either engine resolves to the same `NestResult` shape (Invariant 1, root `CLAUDE.md`) — `generate()` itself should not care which engine ran once the result lands.
 - Validate inputs at the top of `generate()` with specific error messages, matching nest2d's own clarity:
   1. No parts imported.
   2. All quantities are zero.
