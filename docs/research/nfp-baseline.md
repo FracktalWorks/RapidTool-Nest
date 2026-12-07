@@ -138,3 +138,33 @@ Same commands on main at `22acb94`, 8 seeds, native units:
 | shapes0 | 61.23% (59.82–62.19) | **64.41%** (63.27–65.43) |
 
 More work is no longer worse on either. The cause was #1435. At spacing 0, the strict final check refused touching on slanted contacts, so which positions survived came down to micron rounding. A longer search mostly visited more positions that were then thrown out, and kept whatever happened to pass. JAKOBS2's 3-seed drop above (3.1 points) was seed noise: over 8 seeds its 20/150 mean is higher. Its seed spread is still wide (64–80%), which is why the A/B guidance says 16 seeds.
+
+## Compaction separation patience 40 → 80 (#1439, 2026-12-07)
+
+These comparisons use equal **CPU** rather than equal work (`--cpu 20000`, 20 s of this process's CPU per run): a setting that changes the cost of each compaction attempt can't be judged fairly at a fixed attempt count. Mean density, change against main at `d548d78`:
+
+| Job | Main | Patience 80, run 1 (4 seeds) | Patience 80, run 2 (8 fresh seeds) |
+|---|---|---|---|
+| albano (2000 mm) | 86.92 | +0.17 | +0.36 |
+| albano (native) | 86.83 | +0.24 | +0.21 |
+| fixtures | 78.38 | +0.08 | +0.16 |
+| jakobs1 (2000 mm) | 82.28 | +3.94 | +4.15 |
+| jakobs1 (native) | 82.07 | −2.72 | −1.96 |
+| jakobs2 (2000 mm) | 74.22 | +5.82 | +4.78 |
+| jakobs2 (native) | 70.96 | −0.14 | +0.03 |
+| shapes0 (2000 mm) | 64.24 | +0.38 | +0.20 |
+| shapes0 (native) | 63.83 | +0.63 | +0.04 |
+| shapes1 (2000 mm) | 69.38 | +0.06 | +0.17 |
+| shapes1 (native) | 70.38 | +0.02 | +0.01 |
+| **Mean** | | **+0.77** | **+0.74** |
+
+The "Main" column is from the second run.
+
+- **JAKOBS1's native dip is noise.** Its seeds range from 75% to 89%. At other strip heights, at the same 8 seeds, patience 80 scored +0.9 (200-unit strip), −0.4 (400) and +4.2 (2000 mm).
+- **Real 31-file job** (72 s wall, 8 seeds, the app's 4-worker best-of): mean 1880.7 mm against 1878.3 on main, within the ±20 mm seed spread. Best of 4 was 1868.3 and 1862.1 against 1862.7 and 1860.5.
+- **Tried and dropped:**
+  - patience 160: +0.81 mean, but −5.0 on JAKOBS1 native;
+  - a finer minimum shrink step (0.1% → 0.02%): −0.84;
+  - a smaller sequence-search share (30% → 15%): −0.15. The stall rule ends the sequence search before either share binds.
+  - a coordinate-descent floor relative to part size instead of 0.05 units: +0.02 alone, +0.34 with patience 80.
+

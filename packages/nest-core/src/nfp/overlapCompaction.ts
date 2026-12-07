@@ -88,8 +88,13 @@ const POOL_SIZE = 5;
 const POOL_RESTART_PROBABILITY = 0.5;
 /** Consecutive failed shrinks before each new attempt also swaps two large items. */
 const DISRUPT_AFTER_FAILURES = 2;
-/** Separation rounds without a new lowest total overlap before a strike. */
-const SEPARATION_PATIENCE = 40;
+/**
+ * Separation rounds without a new lowest total overlap before a strike. 80,
+ * not 40: at equal CPU, giving each shorter strip more rounds to resolve
+ * beats trying more strips (benchmark suite, docs/research/nfp-baseline.md);
+ * 160 overshoots.
+ */
+const SEPARATION_PATIENCE = 80;
 /** Strikes (restarts from the best overlap state seen) before giving up on one strip length. */
 const SEPARATION_STRIKES = 3;
 const SAMPLES_GLOBAL = 50;

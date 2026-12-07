@@ -25,6 +25,9 @@
  *   --time MS[,MS…]    wall-clock budget in ms, as the app runs it (not
  *                      reproducible: one more or one fewer iteration sends
  *                      the search down a different path).
+ *   --cpu MS[,MS…]     the same budget measured in this process's CPU time,
+ *                      so runs sharing a machine get equal work. The mode to
+ *                      compare changes that alter how costly each step is.
  * --seeds N runs seeds 1..N per job and mode and reports the mean and range;
  * --repeat 2 re-runs each work-mode seed and reports whether the results
  * were byte-identical.
@@ -63,7 +66,7 @@ interface EsicupItem {
   shape: { type: string; data: [number, number][] };
 }
 
-type Mode = { kind: 'work'; layouts: number; attempts: number } | { kind: 'time'; ms: number };
+type Mode = { kind: 'work'; layouts: number; attempts: number } | { kind: 'time'; ms: number } | { kind: 'cpu'; ms: number };
 
 function parseArgs(argv: string[]) {
   const get = (flag: string): string | undefined => {
@@ -78,6 +81,7 @@ function parseArgs(argv: string[]) {
       return { kind: 'work', layouts, attempts };
     }),
     ...list(get('--time')).map((ms): Mode => ({ kind: 'time', ms: Number(ms) })),
+    ...list(get('--cpu')).map((ms): Mode => ({ kind: 'cpu', ms: Number(ms) })),
   ];
   return {
     jobs: list(get('--jobs') ?? [...ESICUP_JOBS, 'fixtures'].join(',')),
@@ -162,7 +166,9 @@ async function runOnce(job: Job, mode: Mode, seed: number): Promise<Run> {
     onPassComplete: () => passes++,
     ...(mode.kind === 'work'
       ? { clock: () => 0, workLimits: { layouts: mode.layouts, compactionAttempts: mode.attempts } }
-      : { timeBudgetMs: mode.ms }),
+      : mode.kind === 'cpu'
+        ? { timeBudgetMs: mode.ms, clock: cpuClock }
+        : { timeBudgetMs: mode.ms }),
   });
   const cpu = process.cpuUsage(cpu0);
   const byId = new Map(job.parts.map((p) => [p.id, p]));
@@ -180,6 +186,12 @@ async function runOnce(job: Job, mode: Mode, seed: number): Promise<Run> {
     cpuSeconds: (cpu.user + cpu.system) / 1e6,
     fingerprint: createHash('sha1').update(JSON.stringify(result)).digest('hex'),
   };
+}
+
+/** This process's CPU time in ms — a budget clock that other load on the machine doesn't eat into. */
+function cpuClock(): number {
+  const u = process.cpuUsage();
+  return (u.user + u.system) / 1000;
 }
 
 const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
@@ -215,7 +227,7 @@ async function main() {
         }
       }
       const placed = runs.every((r) => r.placed === r.requested) ? `${runs[0].requested}/${runs[0].requested}` : runs.map((r) => `${r.placed}/${r.requested}`).join(', ');
-      const modeLabel = mode.kind === 'work' ? `${mode.layouts} layouts / ${mode.attempts} attempts` : `${mode.ms} ms wall`;
+      const modeLabel = mode.kind === 'work' ? `${mode.layouts} layouts / ${mode.attempts} attempts` : `${mode.ms} ms ${mode.kind === 'cpu' ? 'CPU' : 'wall'}`;
       const line = `| ${job.name} | ${instances} | ${modeLabel} | ${args.seeds} | ${placed} | ${spread(runs.map((r) => r.usedLength), 1)} | ${spread(runs.map((r) => r.densityPct), 2, '%')} | ${spread(runs.map((r) => r.layouts), 0)} | ${spread(runs.map((r) => r.cpuSeconds), 1)} | ${repeatNote} |`;
       lines.push(line);
       console.log(line);
