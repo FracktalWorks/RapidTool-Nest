@@ -62,8 +62,13 @@ export interface CompactionContext {
   /** Time source compared against `deadline`; defaults to `Date.now`. See `NestNFPOptions.clock`. */
   now?: () => number;  /** Stop after this many shrink attempts, whatever the clock says — reproducible benchmarking. See `NestNFPOptions.workLimits`. */
   maxAttempts?: number;
-  /** Called with each new shortest feasible layout (simplified-outline feasible; the caller re-checks true outlines). */
-  onImprovement?: (items: CompactionItem[]) => void;
+  /**
+   * The caller's final check on a layout that separated cleanly on simplified
+   * outlines (true outlines, in `nestNFP`). Only a layout it accepts becomes
+   * the new best, so the result is always the best layout that passed —
+   * checking only the final one lost every earlier gain when it failed.
+   */
+  accept?: (items: CompactionItem[]) => boolean;
 }
 
 interface NfpEntry {
@@ -471,16 +476,19 @@ export function compactStrip(initial: CompactionItem[], ctx: CompactionContext):
       it.y = Math.min(r.maxY, Math.max(r.minY, it.y));
     }
     const separated = separate(trial, limit);
-    if (separated.feasible) {
+    if (separated.feasible && (ctx.accept?.(separated.items) ?? true)) {
       best = cloneItems(separated.items);
       bestExtent = usedExtent(best, axisIsWidth);
-      ctx.onImprovement?.(best);
       failures = 0;
       pool = [];
     } else {
-      pool.push({ items: cloneItems(separated.items), overlap: separated.overlap });
-      pool.sort((x, y) => x.overlap - y.overlap);
-      if (pool.length > POOL_SIZE) pool.pop();
+      // A rejected layout has zero overlap, so as a pool entry it would be
+      // drawn first and rejected again every time.
+      if (!separated.feasible) {
+        pool.push({ items: cloneItems(separated.items), overlap: separated.overlap });
+        pool.sort((x, y) => x.overlap - y.overlap);
+        if (pool.length > POOL_SIZE) pool.pop();
+      }
       failures++;
       ratio = Math.max(MIN_SHRINK_RATIO, ratio * 0.5);
     }

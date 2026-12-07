@@ -1627,7 +1627,7 @@ const COMPACTION_NUDGE_DIRECTIONS: Array<[number, number]> = [[1, 0], [-1, 0], [
 
 /** Marks a compaction item that stands in as its convex hull — see `compactSheet`. */
 const HULL_KEY_SUFFIX = '#hull';
-/** Minimum real time between progress reports from compaction — each report re-runs the true-outline check. */
+/** Minimum real time between progress reports from compaction. */
 const PROGRESS_REPORT_INTERVAL_MS = 1500;
 const ORIGIN: Point = { x: 0, y: 0 };
 
@@ -1741,9 +1741,7 @@ function compactSheet(
 
   /**
    * Turns compacted item positions into a pass with this sheet rebuilt,
-   * or `null` when any part fails the true-outline check. Used for the final
-   * result and for each progress report, so a reported layout is always one
-   * that passed the same check.
+   * or `null` when any part fails the true-outline check.
    */
   const materialize = (compactedItems: CompactionItem[]): NfpPassResult | null => {
     // Rebuild every placement on the sheet in its original array order.
@@ -1820,9 +1818,8 @@ function compactSheet(
   };
 
   let lastReportAt = -Infinity;
-  // Last compacted layout that passed the check — the fallback if the final
-  // one doesn't, so the result is never worse than a layout already reported.
-  let lastGood: NfpPassResult | null = null;
+  // Every layout compactStrip keeps passed `materialize`, so the newest one is the result.
+  let verified: NfpPassResult | null = null;
   const relativeNfps = new Map<string, Polygon[]>();
   const compacted = compactStrip(items, {
     sheetWidth: usableSheet.width,
@@ -1866,21 +1863,19 @@ function compactSheet(
     deadline,
     now,
     maxAttempts,
-    // Throttled by real time — it paces the UI, not the search budget.
-    onImprovement: onProgress
-      ? (improved) => {
-          if (Date.now() - lastReportAt < PROGRESS_REPORT_INTERVAL_MS) return;
-          lastReportAt = Date.now();
-          const reported = materialize(improved);
-          if (reported) {
-            lastGood = reported;
-            onProgress(reported);
-          }
-        }
-      : undefined,
+    accept: (candidate) => {
+      const built = materialize(candidate);
+      if (!built) return false;
+      verified = built;
+      // Throttled by real time — it paces the UI, not the search budget.
+      if (onProgress && Date.now() - lastReportAt >= PROGRESS_REPORT_INTERVAL_MS) {
+        lastReportAt = Date.now();
+        onProgress(built);
+      }
+      return true;
+    },
   });
-  if (!compacted) return lastGood ?? pass;
-  return materialize(compacted.items) ?? lastGood ?? pass;
+  return compacted ? (verified ?? pass) : pass;
 }
 
 /**
