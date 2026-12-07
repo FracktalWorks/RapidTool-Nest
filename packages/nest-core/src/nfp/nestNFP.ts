@@ -1627,6 +1627,15 @@ const COMPACTION_NUDGE_DIRECTIONS: Array<[number, number]> = [[1, 0], [-1, 0], [
 
 /** Marks a compaction item that stands in as its convex hull — see `compactSheet`. */
 const HULL_KEY_SUFFIX = '#hull';
+/**
+ * Compaction stops once this window shortened the strip by less than this
+ * share of its length (`CompactionContext.stall`), so a job doesn't hold its
+ * cores for the whole budget after it has stopped paying off. It halves the
+ * CPU of a typical run for a small density cost on a few hard instances; the
+ * sweep that chose these values is in docs/research/nfp-baseline.md.
+ */
+const COMPACTION_STALL = { windowMs: 10000, ratio: 0.005 };
+
 /** Minimum real time between progress reports from compaction. */
 const PROGRESS_REPORT_INTERVAL_MS = 1500;
 const ORIGIN: Point = { x: 0, y: 0 };
@@ -1863,6 +1872,7 @@ function compactSheet(
     deadline,
     now,
     maxAttempts,
+    stall: COMPACTION_STALL,
     accept: (candidate) => {
       const built = materialize(candidate);
       if (!built) return false;
@@ -2280,8 +2290,9 @@ const LAHC_HISTORY_LENGTH = 5;
  * `NestNFPOptions.timeBudgetMs` so a caller (or a test) can always override
  * this regardless of job size.
  *
- * Above 15 instances the budget is a ceiling, not a target: the search ends
- * itself once it stalls (`lahcStagnationLimit`). It must be long enough for
+ * Above 15 instances the budget is a ceiling, not a target: the sequence
+ * search ends itself once it stalls (`lahcStagnationLimit`), and compaction
+ * once its gains get small (`COMPACTION_STALL`). It must be long enough for
  * that to happen — each layout is a full re-placement (seconds cold, under a
  * second warm), and a budget that only fits a handful of them returns
  * whatever luck gave. Measurements: PROGRESS.md, session 42.
