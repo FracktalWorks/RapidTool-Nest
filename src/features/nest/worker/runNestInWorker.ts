@@ -1,7 +1,6 @@
 /**
  * Promise-based client wrapper around nest.worker.ts — the Nest step's
- * client-worker compute path (root CLAUDE.md's "Compute architecture":
- * default path, before any RapidTool-Backend overflow). Workers are spawned
+ * only compute path (root CLAUDE.md's "Compute architecture"). Workers are spawned
  * per nest run and terminated once they respond — nesting is a
  * user-initiated, one-shot action (click "Nest"), not a hot path, so the
  * small per-run spawn cost isn't worth a persistent worker's added

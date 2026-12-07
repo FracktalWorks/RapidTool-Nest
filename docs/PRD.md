@@ -2,8 +2,8 @@
 ### A sheet-nesting workflow app for the RapidTool suite, built to nest2d's problem, RapidTool's design system
 
 **Status:** Living document — architecture decisions get updated here as they're resolved, not left stale
-**Date:** 2026-09-03 (compute-architecture section updated same day after reviewing `RapidTool-Backend`)
-**Related:** [nest2d](https://github.com/VovaStelmashchuk/nest2d) (reference implementation), RapidTool-Fixture, RapidTool-SoftJaws, RapidTool-ShadowBox (sibling products / shared design system), [RapidTool-Backend](https://github.com/FracktalWorks/RapidTool-Backend) (shared job-queue infra, reused for the overflow compute path)
+**Date:** 2026-09-03 (compute architecture revised 2026-12-07: browser only, no backend path — §9.1)
+**Related:** [nest2d](https://github.com/VovaStelmashchuk/nest2d) (reference implementation), RapidTool-Fixture, RapidTool-SoftJaws, RapidTool-ShadowBox (sibling products / shared design system), [RapidTool-Backend](https://github.com/FracktalWorks/RapidTool-Backend) (shared auth only)
 
 ---
 
@@ -108,7 +108,7 @@ RapidTool's established pattern (SoftJaws' 7 steps, Fixture's 6, ShadowBox's `Ph
 | 1 | **Import Parts** | Upload DXF file(s); parse and extract closed-loop parts; per-part thumbnail + dimensions (mirrors SoftJaws' `import/` step and nest2d's `FileParts.vue`/`ProjectFiles.vue`). | ≥1 part imported |
 | 2 | **Part Quantities & Rotation** | Set quantity per part; per-part or global rotation-allowance setting. | ≥1 part with quantity > 0 |
 | 3 | **Sheet Setup** | Sheet width/height, **part gap** (kerf between parts) and **sheet border gap** (margin reserved on all four sheet edges — a real geometric constraint, not just spacing's alias; added session 16 after a direct competitor-screenshot comparison showed these as two independent controls, not one) as separate settings, sheet count, material preset (optional — nice-to-have catalog of common sheet sizes/materials). | Sheet dimensions, minus the border gap, valid and ≥ largest part's bounding box (nest2d's exact pre-flight check, extended to account for the usable area) |
-| 4 | **Nest** | Run the algorithm — client Web Worker by default, or `RapidTool-Backend`'s job queue past a complexity threshold (§9.1); progress indicator; `status: idle/running/success/error`. | Nest completes with ≥1 part placed |
+| 4 | **Nest** | Run the algorithm in the browser's Web Workers (§9.1); progress indicator; `status: idle/running/success/error`. | Nest completes with ≥1 part placed |
 | 5 | **Review Results** | 2D viewport (not 3D — this is a flat-nesting problem) showing the nested sheet(s); per-sheet pagination if multi-sheet; placed/unplaced count; re-nest affordance if settings changed since last run (nest2d's "Change settings or files to generate again" pattern, reused as an `isNewParams`-style gate). | — |
 | 6 | **Export** | Download DXF (single) / ZIP (multi-sheet); SVG stretch goal. | — |
 
@@ -125,7 +125,7 @@ Following the "would another RapidTool product use this unchanged?" test from `p
 
 **Reuse from `cad-core`, narrowly:** the STL parser and CSG engine aren't relevant here (DXF, not STL/mesh), but the file-download utility (`downloadFile(data, name, mime)`) and any dimension-agnostic bbox helpers are directly reusable.
 
-**New pure-algorithm package — `packages/nest-core`:** DXF parsing/writing, 2D polygon math, and the nesting algorithms (BLF, then NFP) live here, not in `cad-core` — `cad-core`'s own charter is 3D mesh algorithms, and more importantly, this code needs to be **isomorphic**: it has to run identically in a browser Web Worker (client path) and in `RapidTool-Backend`'s plain Node job runner (overflow path, §9.1). That constraint alone argues for a dedicated package with zero dependency on anything React/DOM/Three.js — see `packages/nest-core/CLAUDE.md`.
+**New pure-algorithm package — `packages/nest-core`:** DXF parsing/writing, 2D polygon math, and the nesting algorithms (BLF, then NFP) live here, not in `cad-core` — `cad-core`'s own charter is 3D mesh algorithms, and more importantly, this code needs to be **isomorphic**: it has to run identically in a browser Web Worker (the app) and in plain Node (the tests and benchmarks). That constraint alone argues for a dedicated package with zero dependency on anything React/DOM/Three.js — see `packages/nest-core/CLAUDE.md`.
 
 **New, app-local (`src/`):** part-extraction/dedup UI logic, the 2D sheet viewport component, sheet/material presets, all nest-domain Zustand stores (`nestStore`, `sheetStore`).
 
@@ -137,7 +137,16 @@ Following the "would another RapidTool product use this unchanged?" test from `p
 
 **See also `docs/COMPETITIVE-RESEARCH.md`** — the combined, hands-on findings from live-testing Nest&Cut's actual product and reading nest2d's actual current source code (both session 17-18), including direct confirmation of nest2d's jagua-rs/`lbf` engine, its job-queue and credit-system patterns, and a real gap in its own hole/part classification that this project's parser no longer shares.
 
-### 9.1 Where does the nesting computation run? — RESOLVED
+### 9.1 Where does the nesting computation run? — RESOLVED: browser only
+
+**Decision (2026-12-07): nesting runs only in the browser, in Web Workers. There is no backend compute path.** This replaces the 2026-09-03 plan below, kept for history, which added a `RapidTool-Backend` `JobType.NEST_LAYOUT` overflow path past a complexity threshold. Why it was dropped:
+- The true-shape engine is an anytime search with a time budget, not a one-shot computation whose cost grows without bound, so a browser always finishes a job in bounded time; a server would only buy more search time, at a per-job cost RapidTool otherwise never pays.
+- The shared backend pool (5 concurrent jobs across every product) would turn Nest's heavy jobs into a queue shared with Fixture exports.
+- Client compute keeps Nest on the same cost model as SoftJaws and ShadowBox, and keeps business-model choices (§12, question 3) free of a compute bill.
+
+Large jobs are therefore an engine-scaling problem (`packages/nest-core`), not a routing one. The backend tasks that followed from the old plan were closed with this decision.
+
+**Superseded plan (2026-09-03), for history:**
 
 **Decision: client-side Web Worker by default; `RapidTool-Backend`'s existing job queue as the overflow path.** This was an open decision in earlier drafts of this PRD; resolved after reading `RapidTool-Backend`'s `backend/src/services/jobQueue.service.ts` (BACK-SCALE-02) directly.
 
@@ -219,7 +228,7 @@ Options considered and why Option A (client-first) won over a from-scratch backe
 - **Nesting settings still deliberately NOT added this session, to avoid a repeat of a past false-capability claim already caught and fixed in this codebase** (`PROGRESS.md`'s "Nest step's help text claimed a backend-overflow path exists" entry): a time/quality budget slider (the competitor's screenshot shows one, "Fast/Balanced/Quality," 300s) — this only means something honest once there's a genuinely iterative/anytime algorithm to budget time against, which is exactly the still-open §9.2 algorithm-family decision, not something `nestBLF` (a one-shot heuristic) can honestly expose. Revisit together with §9.2, not before it. Also deferred, lower priority: a richer rotation-mode UI (current binary "allow 90° rotation or not" checkbox is honest for what `nestBLF` actually supports — `rotationAllowed: 'free'` is already silently approximated with the same four right angles, so a UI that *looks* like it offers true free rotation would overclaim), a "Machine" profile selector (decorative even in the competitor's own screenshot — no real per-machine export behavior differs yet on either side), and multiple independently-sized named sheets in one job (bigger data-model change — `sheetStore`/`SheetConfig`/export all currently assume one uniform sheet × count).
 
 ### Phase 3 — Suite integration & polish
-- `RapidTool-Backend` overflow path: add `JobType.NEST_LAYOUT`, wire `nest-core` into its job runner, benchmark the real complexity threshold against Phase 1 data rather than the placeholder guess in §9.1/§10.
+- ~~`RapidTool-Backend` overflow path~~ — **dropped (2026-12-07).** Nesting runs only in the browser; see §9.1.
 - Cross-product entry points (e.g. "Send to Nest" from a Fixture/SoftJaws flat-profile export, if that's a real workflow — validate with users before building).
 - Whatever RapidTool's shared account/entitlement system is (this PRD deliberately does not assume nest2d's Stripe+credits model — see open question in §12).
 - ~~Remnant / offcut tracking~~ — **implemented (session 22).** `packages/nest-core/src/remnant/remnant.ts` (`calculateSheetRemnant` — guillotine shear-cut rectangular remnant extraction — and `writeRemnantDXF`), `src/stores/remnantStore.ts` (persisted saved-remnant inventory), a viewport overlay toggle, a Step 5 dashboard card, a Step 6 direct DXF download, and saved remnants offered back as Step 3 sheet options — the full loop from "cut a sheet" to "nest into its own leftover" described below, not just an algorithm change. See `PROGRESS.md` session 22.
@@ -232,7 +241,7 @@ DXF parsing and the nesting algorithm are the two components with no RapidTool p
 
 ## 12. Open questions
 
-1. ~~Compute location~~ — **Resolved**, see §9.1: client-side default, `RapidTool-Backend` job queue overflow.
+1. ~~Compute location~~ — **Resolved**, see §9.1: browser only (revised 2026-12-07; the backend overflow path was dropped).
 2. ~~Product naming~~ — **Resolved.** Renamed from the repo's initial `RapidTool-Nest2D` to **`RapidTool-Nest`**, specifically to put clear distance between this product and the reference project's own name ("nest2d") — a deliberate call, not left to momentum from how the repo happened to be created.
 3. **Business model:** does this ship free (loss-leader / suite-value-add), bundled into an existing RapidTool plan, or does it need its own metering like nest2d's credit system? Affects whether Phase 3 needs real billing work, and interacts with §9.1's compute-cost model (client-side compute is "free" to RapidTool regardless of the business model chosen, which somewhat decouples this decision from the architecture one). **Reference data point, not a recommendation:** nest2d currently runs two overlapping models mid-migration — a legacy pay-per-nest credit system (-10 balance per completed job) and a newer subscription model (3 free nesting operations, then $7.99/month with a 7-day free trial, 30-day no-questions refund policy). Its own server-side-only compute architecture (§9.1) is *why* it needs metering at all — a cost RapidTool's client-first architecture deliberately avoids inheriting, regardless of whatever business model gets picked.
 4. **DXF-only or DXF+SVG import?** nest2d has drifted to DXF-only in practice; confirm that's the right v1 scope for this audience.

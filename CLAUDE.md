@@ -51,9 +51,9 @@ If you ever write a placement as `{x: rotationDeg, y: x}` or apply rotation afte
 
 ## Two invariants — break either and the system silently corrupts output
 
-### Invariant 1 — compute-path parity
+### Invariant 1 — one result shape for every engine
 
-Nesting can run in **two places** (see "Compute architecture" below): a client-side Web Worker, or the shared `RapidTool-Backend` job queue for jobs past the complexity threshold. Both paths **must** resolve to the exact same result shape:
+Nesting has more than one engine — `nestBLF` (fast), `nestNFP` (true shape) and the `holeSubNest` post-pass — and the true-shape engine runs as several parallel seeded searches in separate Web Workers, keeping the best (see "Compute architecture" below). Every one of them **must** resolve to the exact same result shape:
 
 ```ts
 interface NestResult {
@@ -73,7 +73,7 @@ interface NestResult {
 }
 ```
 
-The review viewport and the DXF/ZIP exporter must be able to consume a `NestResult` **without caring which engine produced it**. If the client-worker adapter and the backend-job adapter ever diverge on this shape (field names, rotation sign, origin convention), the viewport or export will silently misrender for whichever path the user happened to take. Both adapters are thin wrappers around the *same* pure functions in `packages/nest-core/` — see that package's `CLAUDE.md` for why it must stay isomorphic. One ordering contract both engines must preserve once hole sub-nesting is involved: a sub-nested instance's entry in `placements` must come *before* its host's — the DXF/SVG writers emit entities in array order with no other cut-sequencing concept, so a wrong order means a real job could cut the host's hole away before freeing the part nested inside it.
+The review viewport and the DXF/ZIP exporter must be able to consume a `NestResult` **without caring which engine produced it**. If an engine ever diverges on this shape (field names, rotation sign, origin convention), the viewport or export will silently misrender for whichever engine the user happened to get. The worker adapter is a thin wrapper around the pure functions in `packages/nest-core/` — see that package's `CLAUDE.md` for why they stay free of any host globals. One ordering contract every engine must preserve once hole sub-nesting is involved: a sub-nested instance's entry in `placements` must come *before* its host's — the DXF/SVG writers emit entities in array order with no other cut-sequencing concept, so a wrong order means a real job could cut the host's hole away before freeing the part nested inside it.
 
 ### Invariant 2 — geometry-cache lifecycle (adopt from day one)
 
@@ -88,16 +88,15 @@ Do not defer this "until it's a problem" — retrofitting it after the store alr
 
 ---
 
-## Compute architecture — where nesting actually runs
+## Compute architecture — nesting runs only in the browser
 
-Decided after reviewing `RapidTool-Backend`'s existing `jobQueue.service.ts` (BACK-SCALE-02): don't build new infrastructure, use what's already there.
+Decided 2026-12-07: Nest has **no server compute path**. Every job, small or large, runs in the user's browser in Web Workers, using `packages/nest-core` (`nestBLF` for the fast engine, `nestNFP` for true shape; `src/utils/nestRouting.ts` picks one).
 
-- **Default path — client-side.** Nesting runs in a Web Worker in the browser, using `packages/nest-core`'s algorithm (bottom-left-fill for v1, no-fit-polygon for v1.1). Zero marginal server cost, matches how SoftJaws (CSG) and ShadowBox (OpenCV.js) already do heavy compute.
-- **Overflow path — shared backend job queue.** For jobs past a complexity threshold (define an equivalent to Fixture's ADR-03 — e.g. total placed-part instances × average polygon vertex count, or a wall-clock estimate from the client worker itself), submit to `RapidTool-Backend`'s existing job queue as a new `JobType.NEST_LAYOUT`, following the exact pattern `JobType.EXPORT_WORKPIECE` already established (`backend/src/services/jobQueue.service.ts` in [RapidTool-Backend](https://github.com/FracktalWorks/RapidTool-Backend)): Postgres-backed queue, `SELECT ... FOR UPDATE SKIP LOCKED` claiming, SSE progress, S3 input/output, presigned download URL.
-- **Important nuance:** `EXPORT_WORKPIECE` today is a durable-async *wrapper*, not a compute backend — the client still does the heavy lifting and just uploads the result. A `NEST_LAYOUT` job that actually computes server-side (rather than just tracking a client-computed result) needs a real runner — reuse `packages/nest-core` there too (see that package's isomorphism rule), don't write a second algorithm in Node.
-- **Capacity note:** the backend's worker pool caps at 5 concurrent jobs, shared across *all* job types in the whole backend, not per-product. Large Nest jobs compete with large Fixture exports for the same slots — budget for that when defining the complexity threshold, don't assume dedicated headroom.
+- **Why workers:** the main thread draws the page; nesting there would freeze it. A worker keeps the page responsive, streams improving layouts and makes Stop work. For true-shape jobs `runNestInWorker` (`src/features/nest/worker/`) starts several seeded searches in parallel (half the logical cores, capped) and keeps the best.
+- **Why no backend:** client compute costs RapidTool nothing per job, and the true-shape search is time-budgeted (`defaultTimeBudgetMs`), so every job ends in bounded time on the user's machine. A `RapidTool-Backend` `JobType.NEST_LAYOUT` overflow path was planned earlier and dropped; don't reintroduce one without a new decision. Large jobs are handled by making the engine scale, not by moving them to a server.
+- `RapidTool-Backend` provides Nest with auth (below) and nothing else.
 
-Full rationale and the options considered: `docs/PRD.md` §9.1 and §12.
+History and the options considered: `docs/PRD.md` §9.1.
 
 ---
 
@@ -110,7 +109,6 @@ Nest is gated by `src/components/AuthGate.tsx`, wrapping `AppShell` in `src/App.
 - `AuthGate` no longer renders a local sign-in/register form. When there's no session it redirects (`window.location.replace`) to **Portal's** canonical `/auth/login?returnTo=<this app's URL>` — Portal is the suite's one place to sign in or create an account (see `RapidTool-Portal/src/pages/auth/{Login,Register}.tsx`); Nest never collects credentials or calls `/auth/register` itself. After Portal auth succeeds it sends the user back to `returnTo`. (Nest has no router, so this is a top-level redirect, not a route — same shape as Fixture's `AuthRedirect.tsx`.)
 - **`VITE_DISABLE_AUTH=true`** (default in `.env.development`) is a transparent pass-through with a mock user — keeps local dev working without the backend running. Never set this in a production env file.
 - Deploying Nest for real SSO to work requires it live under `*.appliedadditive.com` (e.g. `nest.appliedadditive.com`) — that shared parent domain is what makes the cookie auto-apply across products, not anything in this app's own code.
-- The backend side of this is already in place for every *existing* route (`authenticateToken` middleware + per-request `req.user.userId` scoping). The one piece **not yet done**: when the `NEST_LAYOUT` backend job type (above) is actually implemented, its route must apply the same `authenticateToken` + `userId`-scoping pattern `jobs.routes.ts`/`export.routes.ts` already use — not a new auth primitive, just following precedent.
 - Licensing is global-per-user in the current backend schema, not product-scoped — Nest inherits whatever tier a user already has; there's no separate "Nest license" concept to wire up for launch.
 
 ---
