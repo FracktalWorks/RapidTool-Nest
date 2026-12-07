@@ -69,6 +69,13 @@ export interface CompactionContext {
    * checking only the final one lost every earlier gain when it failed.
    */
   accept?: (items: CompactionItem[]) => boolean;
+  /**
+   * Ends the search once the last `windowMs` (by `now`) shortened the strip
+   * by less than `ratio` of its length then. Without it the search runs to
+   * `deadline` even after it has stopped paying off. A frozen clock never
+   * fires it, so work-limited runs are unaffected.
+   */
+  stall?: { windowMs: number; ratio: number };
 }
 
 interface NfpEntry {
@@ -187,7 +194,7 @@ export function usedExtent(items: CompactionItem[], axisIsWidth: boolean): numbe
 
 /**
  * Shortens the strip that `initial` (a feasible, zero-overlap layout) occupies
- * until `ctx.deadline`, returning the shortest feasible layout found — or
+ * until `ctx.deadline`, or sooner once `ctx.stall` fires, returning the shortest feasible layout found — or
  * `null` when nothing shorter than `initial` was found.
  */
 export function compactStrip(initial: CompactionItem[], ctx: CompactionContext): CompactionResult | null {
@@ -453,7 +460,22 @@ export function compactStrip(initial: CompactionItem[], ctx: CompactionContext):
   let pool: Array<{ items: CompactionItem[]; overlap: number }> = [];
 
   const maxAttempts = ctx.maxAttempts ?? Infinity;
-  for (let attempt = 0; attempt < maxAttempts && now() < ctx.deadline; attempt++) {
+  const startedAt = now();
+  // Strip length after each accepted shrink, oldest first, for the stall rule.
+  const history: Array<{ at: number; extent: number }> = [{ at: startedAt, extent: startExtent }];
+  const stalled = (t: number): boolean => {
+    if (!ctx.stall || t - startedAt < ctx.stall.windowMs) return false;
+    const windowStart = t - ctx.stall.windowMs;
+    let then = history[0].extent;
+    for (const h of history) {
+      if (h.at > windowStart) break;
+      then = h.extent;
+    }
+    return then - bestExtent < ctx.stall.ratio * then;
+  };
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const t = now();
+    if (t >= ctx.deadline || stalled(t)) break;
     const limit = bestExtent * (1 - ratio);
     const shift = bestExtent - limit;
     const fromPool = pool.length > 0 && rand() < POOL_RESTART_PROBABILITY;
@@ -479,6 +501,7 @@ export function compactStrip(initial: CompactionItem[], ctx: CompactionContext):
     if (separated.feasible && (ctx.accept?.(separated.items) ?? true)) {
       best = cloneItems(separated.items);
       bestExtent = usedExtent(best, axisIsWidth);
+      history.push({ at: now(), extent: bestExtent });
       failures = 0;
       pool = [];
     } else {

@@ -202,3 +202,27 @@ More time now helps instead of hurting (seed 1, native, CPU budget), against spa
 | JAKOBS2 | 78.83% | 80.35% | 80.35% | 84.77% |
 
 Consequences for earlier sections: every density above came from runs that could silently drop a compaction, so the seed spreads (JAKOBS2 64–80%) and the "more work is worse" findings were partly this bug. Tuning decisions taken on them (patience 80) should be re-checked on the fixed benchmark.
+
+## Compaction stops when its gains get small (#1484, 2026-12-07)
+
+Until now every job over 15 instances ran its full 72 s budget, on every parallel search: the sequence search had a stall rule but compaction did not. Compaction now stops once the last 10 s shortened the strip by less than 0.5% of its length (`COMPACTION_STALL`). The rule reads the clock, so `--work` runs (frozen clock) are unaffected; `--cpu`/`--time` runs now end early, as the app does.
+
+Sweep: 10 jobs × seeds 1–2 at a 72 s CPU budget. Sheet jobs are 1219/1250 × 2438/2500 with spacing 3 and border 5, measured in sheets used (last sheet by used length, lower is better). The ESICUP strips are native units, measured in density %. Best of the two seeds, as the app keeps the best of its parallel searches:
+
+| Job | No rule | 5 s / 0.5% | **10 s / 0.5%** | 10 s / 1% | 20 s / 0.5% |
+|---|---|---|---|---|---|
+| real 31-file job (34) | 0.752 | 0.765 | **0.752** | 0.760 | 0.752 |
+| real job ×3 (102) | 2.371 | 2.357 | **2.357** | 2.357 | 2.371 |
+| fixtures ×2 (34) | 0.683 | 0.683 | **0.683** | 0.683 | 0.683 |
+| fixtures ×9 (153) | 3.400 | 3.351 | **3.401** | 3.452 | 3.401 |
+| ESICUP mix (160) | 0.717 | 0.721 | **0.717** | 0.717 | 0.716 |
+| ALBANO | 88.38% | 87.57% | **87.65%** | 87.65% | 88.38% |
+| JAKOBS1 | 88.55% | 81.65% | **81.65%** | 81.65% | 81.65% |
+| JAKOBS2 | 80.38% | 80.06% | **80.38%** | 80.38% | 80.38% |
+| SHAPES0 | 65.08% | 64.18% | **64.82%** | 64.31% | 64.89% |
+| SHAPES1 | 71.21% | 71.18% | **71.18%** | 71.18% | 71.21% |
+| **Mean CPU per search** | 72.1 s | 26.4 s | **35.8 s** | 32.8 s | 49.5 s |
+
+10 s / 0.5% halves the CPU with no loss on the real and fixture jobs. The costs are ALBANO −0.7, SHAPES0 −0.3 and JAKOBS1 −6.9. JAKOBS1's seed 2 reaches 88.5% only after a long stretch without progress, which every window tried gave up (20 s included).
+
+The long-run numbers in the sections above (the 2- and 5-minute ladders against sparrow) were taken without this rule. A long `--cpu` budget now stops early, so repeating them needs the rule switched off.

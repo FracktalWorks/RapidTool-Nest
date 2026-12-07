@@ -104,6 +104,53 @@ describe('compactStrip', () => {
     expect(result!.extent).toBeCloseTo(Math.min(...accepted));
   });
 
+  it('stops once a window passes without enough shortening, long before the deadline', () => {
+    const cache = new NfpCache();
+    let clock = 0;
+    const result = compactStrip(columnOfSquares(4), {
+      sheetWidth: 50 + SPACING + 50,
+      sheetHeight: 1000,
+      axisIsWidth: false,
+      nfp: (stationary, moving, spacing) => unionPolygons2(cache.getOrCompute(
+        { partId: stationary.partId, rotationDeg: stationary.shape.rotationDeg, outline: stationary.shape.local },
+        { partId: moving.partId, rotationDeg: moving.shape.rotationDeg, outline: moving.shape.local },
+        spacing,
+      )),
+      spacing: () => SPACING,
+      rand: mulberry(1),
+      // Each reading advances 1 ms; without the stall rule the run would end at the deadline.
+      now: () => ++clock,
+      deadline: 2e6,
+      stall: { windowMs: 20000, ratio: 0.005 },
+    });
+    expect(result).not.toBeNull();
+    expect(result!.extent).toBeLessThan(104);
+    expect(clock).toBeLessThan(1e6);
+  });
+
+  it('never fires on a frozen clock, so a work-limited run is unchanged', () => {
+    const run = (stall?: { windowMs: number; ratio: number }) => {
+      const cache = new NfpCache();
+      return compactStrip(columnOfSquares(4), {
+        sheetWidth: 50 + SPACING + 50,
+        sheetHeight: 1000,
+        axisIsWidth: false,
+        nfp: (stationary, moving, spacing) => unionPolygons2(cache.getOrCompute(
+          { partId: stationary.partId, rotationDeg: stationary.shape.rotationDeg, outline: stationary.shape.local },
+          { partId: moving.partId, rotationDeg: moving.shape.rotationDeg, outline: moving.shape.local },
+          spacing,
+        )),
+        spacing: () => SPACING,
+        rand: mulberry(3),
+        now: () => 0,
+        deadline: 1,
+        maxAttempts: 40,
+        stall,
+      });
+    };
+    expect(run({ windowMs: 1, ratio: 0.5 })?.extent).toBe(run()?.extent);
+  });
+
   it('returns null when the layout cannot get shorter', () => {
     const cache = new NfpCache();
     const result = compactStrip(columnOfSquares(1).concat({ ...columnOfSquares(1)[0], x: 50 + SPACING }), {
