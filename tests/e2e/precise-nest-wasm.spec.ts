@@ -5,7 +5,7 @@ import { loadIndustrialFixture } from './fixturePaths';
 // calls) actually loads and executes inside a REAL browser Web Worker, not
 // just under Node/Vitest — the one risk a bundle-level `vite build` check
 // can't rule out on its own. `nestNFP` now auto-routes in by default for
-// any job at or under NestStepContent.tsx's own `NFP_AUTO_ROUTE_MAX_INSTANCES`
+// any job at or under `NFP_AUTO_ROUTE_MAX_INSTANCES` (src/utils/nestRouting.ts)
 // threshold (the 5-part Industrial Sheet Metal fixture is comfortably under
 // it), so a plain Nest click already exercises the real nestNFP/clipper2-wasm
 // path — no "Fast Nest" checkbox interaction needed to reach it anymore.

@@ -84,4 +84,4 @@ DXF upload
 
 ## "Would another RapidTool product need this?" test
 
-If yes and it's generic UI → `cad-ui`. If yes and it's generic mesh/file logic → `cad-core`. If it's nesting/DXF-specific but would also run server-side → `nest-core`. If none of those → `src/`.
+If yes and it's generic UI → `cad-ui`. If yes and it's generic mesh/file logic → `cad-core`. If it's nesting/DXF-specific and pure (no React, no DOM) → `nest-core`. If none of those → `src/`.

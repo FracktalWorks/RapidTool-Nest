@@ -10,7 +10,8 @@
  * seed for the same time budget, and resolves to the best layout among
  * them. The search's result varies with its random choices and settles well
  * before its deadline, so more independent searches beat more time for one,
- * at no extra waiting.
+ * at no extra waiting. A large job doesn't vary by seed and runs one search
+ * (`nfpSearchCount`, src/utils/nestRouting.ts).
  * The first worker uses the default seed, so a one-worker run is the same
  * layout a single run always gave.
  *
@@ -22,6 +23,7 @@
  * still keeps its progress.
  */
 import { compareNestResultCosts, type NestResult, type NestResultCost, type SheetConfig } from '@rapidtool/nest-core';
+import { nfpSearchCount } from '@/utils/nestRouting';
 import { collapseRigidGroups, type NestablePart } from '@/utils/rigidGroups';
 import type { NestRequest, NestWorkerResponse } from './protocol';
 
@@ -31,17 +33,8 @@ export interface NestRun {
   cancel: () => NestResult | null;
 }
 
-/** Upper bound on parallel `nestNFP` searches. */
-const MAX_NFP_WORKERS = 4;
-
-/**
- * One search per physical core. `hardwareConcurrency` counts logical cores,
- * typically two per physical core; two searches sharing a physical core
- * each end measurably worse (PROGRESS.md, 2026-12-02).
- */
-function nfpWorkerCount(): number {
-  const logical = typeof navigator !== 'undefined' && navigator.hardwareConcurrency ? navigator.hardwareConcurrency : 2;
-  return Math.max(1, Math.min(MAX_NFP_WORKERS, Math.floor(logical / 2)));
+function logicalCores(): number {
+  return typeof navigator !== 'undefined' && navigator.hardwareConcurrency ? navigator.hardwareConcurrency : 2;
 }
 
 export function runNestInWorker(
@@ -62,7 +55,8 @@ export function runNestInWorker(
     sheetCount: sheet.sheetCount,
     bendClearance: sheet.bendClearance,
   };
-  const count = algorithm === 'nfp' ? nfpWorkerCount() : 1;
+  const requested = nestParts.reduce((sum, p) => sum + Math.max(0, p.quantity), 0);
+  const count = algorithm === 'nfp' ? nfpSearchCount(requested, logicalCores()) : 1;
   const workers: Worker[] = [];
   let settled = false;
   // Best layout seen from any worker, progress or final. Equal costs go to
