@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { NFP_AUTO_ROUTE_MAX_INSTANCES, resolveNestAlgorithm } from '../../src/utils/nestRouting';
+import { NFP_AUTO_ROUTE_MAX_INSTANCES, NFP_PARALLEL_SEARCH_MAX_INSTANCES, nfpSearchCount, resolveNestAlgorithm } from '../../src/utils/nestRouting';
 import type { PartMeta } from '../../src/stores/nestStore';
 
 function part(id: string, quantity: number, groupId?: string): PartMeta {
@@ -24,5 +24,20 @@ describe('resolveNestAlgorithm', () => {
   it('counts a nest-sheet block as one unit, not its member parts', () => {
     const members = Array.from({ length: NFP_AUTO_ROUTE_MAX_INSTANCES + 10 }, (_, i) => part(`m${i}`, 1, 'block'));
     expect(resolveNestAlgorithm(members, false)).toBe('nfp');
+  });
+});
+
+describe('nfpSearchCount', () => {
+  it('runs one search per physical core, at most four', () => {
+    expect(nfpSearchCount(50, 8)).toBe(4);
+    expect(nfpSearchCount(50, 4)).toBe(2);
+    expect(nfpSearchCount(50, 32)).toBe(4);
+    expect(nfpSearchCount(50, 1)).toBe(1);
+  });
+
+  it('runs a single search for a large job, which does not vary by seed', () => {
+    expect(nfpSearchCount(NFP_PARALLEL_SEARCH_MAX_INSTANCES, 8)).toBe(4);
+    expect(nfpSearchCount(NFP_PARALLEL_SEARCH_MAX_INSTANCES + 1, 8)).toBe(1);
+    expect(nfpSearchCount(NFP_AUTO_ROUTE_MAX_INSTANCES, 8)).toBe(1);
   });
 });
