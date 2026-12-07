@@ -73,6 +73,37 @@ describe('compactStrip', () => {
     }
   });
 
+  it('keeps only layouts the caller accepts, so a rejected shorter one never replaces the best accepted one', () => {
+    const cache = new NfpCache();
+    const initial = columnOfSquares(4);
+    const accepted: number[] = [];
+    const result = compactStrip(initial, {
+      sheetWidth: 50 + SPACING + 50,
+      sheetHeight: 1000,
+      axisIsWidth: false,
+      nfp: (stationary, moving, spacing) => unionPolygons2(cache.getOrCompute(
+        { partId: stationary.partId, rotationDeg: stationary.shape.rotationDeg, outline: stationary.shape.local },
+        { partId: moving.partId, rotationDeg: moving.shape.rotationDeg, outline: moving.shape.local },
+        spacing,
+      )),
+      spacing: () => SPACING,
+      rand: mulberry(1),
+      deadline: Date.now() + 3000,
+      // Stands in for the true-outline check failing on every layout shorter than 150.
+      accept: (items) => {
+        const extent = usedExtent(items, false);
+        if (extent < 150) return false;
+        accepted.push(extent);
+        return true;
+      },
+    });
+
+    expect(result).not.toBeNull();
+    expect(accepted.length).toBeGreaterThan(0);
+    expect(result!.extent).toBeGreaterThanOrEqual(150);
+    expect(result!.extent).toBeCloseTo(Math.min(...accepted));
+  });
+
   it('returns null when the layout cannot get shorter', () => {
     const cache = new NfpCache();
     const result = compactStrip(columnOfSquares(1).concat({ ...columnOfSquares(1)[0], x: 50 + SPACING }), {

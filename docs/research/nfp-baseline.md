@@ -168,3 +168,37 @@ The "Main" column is from the second run.
   - a smaller sequence-search share (30% → 15%): −0.15. The stall rule ends the sequence search before either share binds.
   - a coordinate-descent floor relative to part size instead of 0.05 units: +0.02 alone, +0.34 with patience 80.
 
+## Compaction kept only its final layout, and lost everything when that failed the true-outline check (#1482, 2026-12-07)
+
+A 20-minute CPU run per instance (seed 1, native units) came out *worse* than 20 s on three of five: ALBANO 79.34% (86.07% at 20 s), JAKOBS1 69.99%, JAKOBS2 64.33%, the same length at 2, 5 and 20 minutes. Cause: `compactSheet` checked only `compactStrip`'s final layout against true outlines. When it failed, the fallback was the last layout already reported to a progress listener (only when one was attached, at most every 1.5 s), otherwise the uncompacted layout. The benchmark attaches no listener, so a failed final check discarded the whole compaction; longer runs shrink further and fail more often. With a listener attached, the same 5-minute runs reached ALBANO 88.70% and JAKOBS2 77.96%.
+
+Fix: `compactStrip` takes an `accept` check, and a separated layout becomes the new best only when it passes (`materialize`, the true-outline check with its µm nudge). The result is always the best verified layout, whatever the budget and whether or not anything listens.
+
+Main at `eb96b00` against the fix, `--cpu 20000 --seeds 4`, mean density:
+
+| Job | Main | Fix | Change |
+|---|---|---|---|
+| albano (2000 mm) | 87.22 | 87.22 | 0.00 |
+| albano (native) | 86.96 | 86.96 | 0.00 |
+| fixtures | 78.30 | 78.30 | 0.00 |
+| jakobs1 (2000 mm) | 87.96 | 87.55 | −0.41 |
+| jakobs1 (native) | 78.72 (69.99–81.65) | 81.62 (81.58–81.65) | +2.90 |
+| jakobs2 (2000 mm) | 76.92 (70.45–80.40) | 79.51 (77.19–80.37) | +2.59 |
+| jakobs2 (native) | 72.54 (64.33–80.38) | 79.99 (78.83–80.40) | +7.45 |
+| shapes0 (2000 mm) | 63.95 | 64.00 | +0.05 |
+| shapes0 (native) | 63.35 | 63.35 | 0.00 |
+| shapes1 (2000 mm) | 69.35 | 69.39 | +0.04 |
+| shapes1 (native) | 70.03 | 70.05 | +0.02 |
+| **Mean** | | | **+1.15** |
+
+JAKOBS1 at 2000 mm moved on one seed (its low end 86.40 → 85.74); the others are identical where no final check had failed.
+
+More time now helps instead of hurting (seed 1, native, CPU budget), against sparrow's published 20-minute results:
+
+| Instance | 20 s | 2 min | 5 min | sparrow (20 min) |
+|---|---|---|---|---|
+| ALBANO | 86.89% | 88.93% | 88.93% | 89.47% |
+| JAKOBS1 | 81.58% | 88.91% | 89.00% | 89.09% |
+| JAKOBS2 | 78.83% | 80.35% | 80.35% | 84.77% |
+
+Consequences for earlier sections: every density above came from runs that could silently drop a compaction, so the seed spreads (JAKOBS2 64–80%) and the "more work is worse" findings were partly this bug. Tuning decisions taken on them (patience 80) should be re-checked on the fixed benchmark.
