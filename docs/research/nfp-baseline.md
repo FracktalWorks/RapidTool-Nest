@@ -226,3 +226,30 @@ Sweep: 10 jobs × seeds 1–2 at a 72 s CPU budget. Sheet jobs are 1219/1250 × 
 10 s / 0.5% halves the CPU with no loss on the real and fixture jobs. The costs are ALBANO −0.7, SHAPES0 −0.3 and JAKOBS1 −6.9. JAKOBS1's seed 2 reaches 88.5% only after a long stretch without progress, which every window tried gave up (20 s included).
 
 The long-run numbers in the sections above (the 2- and 5-minute ladders against sparrow) were taken without this rule. A long `--cpu` budget now stops early, so repeating them needs the rule switched off.
+
+## Layouts ranked on the last sheet, length ties broken on the extent across (#1488, 2026-12-08)
+
+Three changes, all measured below with `--work 5/20,20/150 --seeds 3`:
+
+- `nestResultCost` and the engine's own ranking now measure the last sheet, not the furthest extent over every sheet. On one sheet nothing changes; on a multi-sheet job the full first sheet used to set the number, so every search tied.
+- Within the 1 mm tie band (`HEIGHT_TIE_EPSILON_MM`, `USED_LENGTH_TIE_MM`) the narrower layout wins — in the app's pick across searches, in what the engine reports, and in which compacted layout `compactSheet` keeps.
+- Compaction never aims below the longest part's shortest orientation, and accepts a layout only with every part inside the shortened strip.
+
+| Job | Before | After |
+|---|---|---|
+| ALBANO, SHAPES0, SHAPES1 at 2000 mm, both work levels | — | identical |
+| JAKOBS1 2000 mm, 20/150 | 553.6 (550.2–560.2) | 554.0 (550.4–560.8) |
+| JAKOBS2 2000 mm, 20/150 | 687.5 (686.0–690.4) | 687.7 (686.0–690.4) |
+| fixtures, 20/150 | 836.3 (836.1–836.6) | 836.6 (836.1–837.4) |
+| JAKOBS1 native, 20/150 | 86.36% | 83.67% |
+| JAKOBS2 / SHAPES0 / SHAPES1 native, 20/150 | 80.73 / 64.89 / 71.80% | 79.24 / 64.41 / 70.97% |
+
+At shop scale the only changes are layouts up to 1 mm longer and narrower, which is the intent. The native-unit drops are the fixed millimetre band again (finding 3): a JAKOBS strip is about 12 units long, so "within 1 mm" spans 8% of it. Compare native JAKOBS and SHAPES rows only with runs from this commit on.
+
+What the app shows, replayed over its 4 parallel searches (30 s CPU each, seeds default/1/2/3, 1250×2500 or 1219×2438, spacing 3, border 5):
+
+| Job | Before | After |
+|---|---|---|
+| 8-part job set by one 460×409 U part | 414 long × 1245 across, U pocket empty | 414 × 962 |
+| real 31-file job ×3 (102 instances, 3 sheets) | last sheet 1114 mm | 832 mm |
+| fixtures ×9 (153 instances, 4 sheets) | last sheet 1239 mm | 779 mm |

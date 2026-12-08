@@ -116,6 +116,8 @@ const WEIGHT_GROWTH = 1.3;
 const WEIGHT_DECAY = 0.95;
 /** Overlap below this (mm of penetration) is float noise, not a collision. */
 const OVERLAP_EPSILON = 1e-6;
+/** Float noise allowed when checking that a separated layout fits the shrunk length. */
+const FIT_TOLERANCE = 1e-6;
 
 export interface CompactionResult {
   items: CompactionItem[];
@@ -473,10 +475,20 @@ export function compactStrip(initial: CompactionItem[], ctx: CompactionContext):
     }
     return then - bestExtent < ctx.stall.ratio * then;
   };
+  // No strip is shorter than its longest item in that item's shortest
+  // orientation. Aiming below it left that item outside every position
+  // `rangeOf` allows, and the search then pushed it off the sheet.
+  const floor = Math.max(...initial.map((it) => Math.min(...it.shapes.map((s) => (axisIsWidth ? s.maxX - s.minX : s.maxY - s.minY)))));
+  const insideStrip = (items: CompactionItem[], limit: number): boolean =>
+    items.every((it) => {
+      const r = rangeOf(it.shapes[it.shapeIdx], limit);
+      return it.x >= r.minX - FIT_TOLERANCE && it.x <= r.maxX + FIT_TOLERANCE && it.y >= r.minY - FIT_TOLERANCE && it.y <= r.maxY + FIT_TOLERANCE;
+    });
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const t = now();
     if (t >= ctx.deadline || stalled(t)) break;
-    const limit = bestExtent * (1 - ratio);
+    const limit = Math.max(floor, bestExtent * (1 - ratio));
+    if (limit >= bestExtent - FIT_TOLERANCE) break;
     const shift = bestExtent - limit;
     const fromPool = pool.length > 0 && rand() < POOL_RESTART_PROBABILITY;
     // Biased towards the lowest-overlap entry (the pool is kept sorted).
@@ -498,7 +510,10 @@ export function compactStrip(initial: CompactionItem[], ctx: CompactionContext):
       it.y = Math.min(r.maxY, Math.max(r.minY, it.y));
     }
     const separated = separate(trial, limit);
-    if (separated.feasible && (ctx.accept?.(separated.items) ?? true)) {
+    // An item whose current orientation doesn't fit `limit` is never pulled
+    // in, and without overlaps it is never moved, so a zero-overlap result
+    // can still stick out.
+    if (separated.feasible && insideStrip(separated.items, limit) && (ctx.accept?.(separated.items) ?? true)) {
       best = cloneItems(separated.items);
       bestExtent = usedExtent(best, axisIsWidth);
       history.push({ at: now(), extent: bestExtent });
