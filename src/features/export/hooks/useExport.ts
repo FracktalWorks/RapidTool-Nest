@@ -8,7 +8,7 @@ import {
   DEFAULT_TAB_COUNT,
   DEFAULT_TAB_WIDTH_MM,
 } from '@rapidtool/nest-core';
-import type { TabConfig, SheetConfig } from '@rapidtool/nest-core';
+import type { TabConfig, SheetConfig, RemnantRect, SheetRemnant } from '@rapidtool/nest-core';
 import { downloadFile } from '@rapidtool/cad-core';
 import { useNestStore } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
@@ -19,6 +19,15 @@ import { calculateSheetMetrics, isMostlyRemnantSheet } from '@/utils/nestMetrics
 
 type Status = 'idle' | 'exporting' | 'error';
 export type ExportFormat = 'dxf' | 'svg';
+
+/** Every reusable piece a sheet's remnant cuts free — a stepped cut frees two. */
+function remnantPieces(remnant: SheetRemnant | null): RemnantRect[] {
+  return [remnant?.primaryRemnant, remnant?.secondaryRemnant].filter((piece): piece is RemnantRect => !!piece);
+}
+
+function remnantFileName(sheetIndex: number, piece: RemnantRect, pieceIndex: number): string {
+  return `sheet-${sheetIndex + 1}-remnant-${pieceIndex + 1}-${Math.round(piece.width)}x${Math.round(piece.height)}mm.dxf`;
+}
 
 export function useExport() {
   const [status, setStatus] = useState<Status>('idle');
@@ -107,23 +116,23 @@ export function useExport() {
       // operator unzipping the bundle sees it before opening the file.
       const sheetFileSuffix = (i: number) =>
         isMostlyRemnantSheet(calculateSheetMetrics(result.sheets[i], i, currentSheetConfig).grossYieldPct) ? '-remnant' : '';
+      const sheetDxfOptions = (i: number) => ({ ...dxfOptions, remnantCuts: remnants.find((r) => r.sheetIndex === i)?.remnant?.cuts });
 
       if (exportFormat === 'dxf') {
         if (result.sheets.length === 1) {
-          const dxf = writeDXF(result, fullParts, 0, dxfOptions);
+          const dxf = writeDXF(result, fullParts, 0, sheetDxfOptions(0));
           downloadFile(dxf, 'nest-sheet.dxf', 'application/dxf');
         } else {
           const zip = new JSZip();
           result.sheets.forEach((_, i) => {
-            zip.file(`nest-sheet-${i + 1}${sheetFileSuffix(i)}.dxf`, writeDXF(result, fullParts, i, dxfOptions));
+            zip.file(`nest-sheet-${i + 1}${sheetFileSuffix(i)}.dxf`, writeDXF(result, fullParts, i, sheetDxfOptions(i)));
           });
           // Also bundle reusable remnants into zip if present
           remnants.forEach(({ sheetIndex, remnant }) => {
-            if (remnant?.primaryRemnant) {
-              const remDxf = writeRemnantDXF(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
-              zip.file(`remnants/sheet-${sheetIndex + 1}-remnant-${Math.round(remnant.primaryRemnant.width)}x${Math.round(remnant.primaryRemnant.height)}mm.dxf`, remDxf);
-              saveRemnantItem(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
-            }
+            remnantPieces(remnant).forEach((piece, i) => {
+              zip.file(`remnants/${remnantFileName(sheetIndex, piece, i)}`, writeRemnantDXF(piece, currentSheetConfig, sheetIndex));
+              saveRemnantItem(piece, currentSheetConfig, sheetIndex);
+            });
           });
           const archive = await zip.generateAsync({ type: 'arraybuffer' });
           downloadFile(archive, 'nest-sheets-dxf.zip', 'application/zip');
@@ -148,11 +157,10 @@ export function useExport() {
           });
           // Also bundle remnants as DXF in remnants folder
           remnants.forEach(({ sheetIndex, remnant }) => {
-            if (remnant?.primaryRemnant) {
-              const remDxf = writeRemnantDXF(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
-              zip.file(`remnants/sheet-${sheetIndex + 1}-remnant.dxf`, remDxf);
-              saveRemnantItem(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
-            }
+            remnantPieces(remnant).forEach((piece, i) => {
+              zip.file(`remnants/${remnantFileName(sheetIndex, piece, i)}`, writeRemnantDXF(piece, currentSheetConfig, sheetIndex));
+              saveRemnantItem(piece, currentSheetConfig, sheetIndex);
+            });
           });
           const archive = await zip.generateAsync({ type: 'arraybuffer' });
           downloadFile(archive, 'nest-sheets-svg.zip', 'application/zip');
@@ -170,25 +178,16 @@ export function useExport() {
     const remnants = getRemnantsForSheets();
     if (remnants.length === 0) return;
 
-    if (remnants.length === 1) {
-      const { sheetIndex, remnant } = remnants[0];
-      if (remnant?.primaryRemnant) {
-        const dxf = writeRemnantDXF(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
-        downloadFile(
-          dxf,
-          `sheet-${sheetIndex + 1}-remnant-${Math.round(remnant.primaryRemnant.width)}x${Math.round(remnant.primaryRemnant.height)}mm.dxf`,
-          'application/dxf',
-        );
-        saveRemnantItem(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
-      }
+    const pieces = remnants.flatMap(({ sheetIndex, remnant }) => remnantPieces(remnant).map((piece, i) => ({ sheetIndex, piece, i })));
+    if (pieces.length === 1) {
+      const { sheetIndex, piece } = pieces[0];
+      downloadFile(writeRemnantDXF(piece, currentSheetConfig, sheetIndex), remnantFileName(sheetIndex, piece, 0), 'application/dxf');
+      saveRemnantItem(piece, currentSheetConfig, sheetIndex);
     } else {
       const zip = new JSZip();
-      remnants.forEach(({ sheetIndex, remnant }) => {
-        if (remnant?.primaryRemnant) {
-          const dxf = writeRemnantDXF(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
-          zip.file(`sheet-${sheetIndex + 1}-remnant-${Math.round(remnant.primaryRemnant.width)}x${Math.round(remnant.primaryRemnant.height)}mm.dxf`, dxf);
-          saveRemnantItem(remnant.primaryRemnant, currentSheetConfig, sheetIndex);
-        }
+      pieces.forEach(({ sheetIndex, piece, i }) => {
+        zip.file(remnantFileName(sheetIndex, piece, i), writeRemnantDXF(piece, currentSheetConfig, sheetIndex));
+        saveRemnantItem(piece, currentSheetConfig, sheetIndex);
       });
       const archive = await zip.generateAsync({ type: 'arraybuffer' });
       downloadFile(archive, 'salvaged-remnants.zip', 'application/zip');

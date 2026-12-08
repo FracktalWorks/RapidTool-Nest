@@ -72,12 +72,11 @@ export function ReviewStepContent() {
   const usableRemnants = useMemo(() => {
     if (!metrics) return [];
     return metrics.sheets
-      .filter((s) => s.remnant?.isUsable && s.remnant.primaryRemnant)
-      .map((s) => ({
-        sheetIndex: s.sheetIndex,
-        remnant: s.remnant!,
-        primary: s.remnant!.primaryRemnant!,
-      }));
+      .flatMap((s) =>
+        [s.remnant?.primaryRemnant, s.remnant?.secondaryRemnant]
+          .filter((piece): piece is RemnantRect => !!piece)
+          .map((piece, i) => ({ sheetIndex: s.sheetIndex, piece, key: `${s.sheetIndex}-${i}` })),
+      );
   }, [metrics]);
 
   const handleDownloadRemnant = (remnant: RemnantRect, sheetIdx: number) => {
@@ -264,17 +263,17 @@ export function ReviewStepContent() {
           </p>
 
           <div className="space-y-2 pt-0.5">
-            {usableRemnants.map(({ sheetIndex, primary }) => (
+            {usableRemnants.map(({ sheetIndex, piece, key }) => (
               <div
-                key={sheetIndex}
+                key={key}
                 className="flex items-center justify-between p-2 rounded-md bg-background/80 border border-border"
               >
                 <div>
                   <div className="font-medium text-foreground text-[11px]">
-                    Sheet {sheetIndex + 1}: {Math.round(primary.width)} × {Math.round(primary.height)} mm
+                    Sheet {sheetIndex + 1}: {Math.round(piece.width)} × {Math.round(piece.height)} mm
                   </div>
                   <div className="text-[10px] text-muted-foreground font-mono">
-                    {(primary.areaMM2 / 1_000_000).toFixed(2)} m² usable stock
+                    {(piece.areaMM2 / 1_000_000).toFixed(2)} m² usable stock
                   </div>
                 </div>
 
@@ -283,7 +282,7 @@ export function ReviewStepContent() {
                   size="sm"
                   variant="outline"
                   className="h-7 text-[11px] gap-1 px-2 border-amber-500/40 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 cursor-pointer"
-                  onClick={() => handleDownloadRemnant(primary, sheetIndex)}
+                  onClick={() => handleDownloadRemnant(piece, sheetIndex)}
                   title="Export remnant sheet boundary as DXF"
                 >
                   <Download className="h-3 w-3" />

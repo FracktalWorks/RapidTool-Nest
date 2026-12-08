@@ -303,7 +303,8 @@ export function Viewport2D() {
               >
                 <Scissors className="h-3 w-3 text-amber-500" />
                 <span>
-                  Remnant: {Math.round(sheetRemnant.primaryRemnant.width)}×{Math.round(sheetRemnant.primaryRemnant.height)}mm
+                  Remnant: {Math.round(sheetRemnant.primaryRemnant.width)}×{Math.round(sheetRemnant.primaryRemnant.height)}
+                  {sheetRemnant.secondaryRemnant && ` + ${Math.round(sheetRemnant.secondaryRemnant.width)}×${Math.round(sheetRemnant.secondaryRemnant.height)}`}mm
                 </span>
                 <span className="text-[10px] opacity-80 tabular-nums">
                   (+{sheetRemnant.remnantPercentage.toFixed(0)}% stock)
@@ -482,33 +483,18 @@ export function Viewport2D() {
             {/* Reusable Remnant / Offcut Overlay */}
             {result && showRemnantOverlay && sheetRemnant?.isUsable && (
               <g pointerEvents="none">
-                {/* Primary Remnant Rectangle */}
                 {sheetRemnant.primaryRemnant && (
-                  <g>
-                    <rect
-                      x={sheetRemnant.primaryRemnant.x}
-                      y={sheetRemnant.primaryRemnant.y}
-                      width={sheetRemnant.primaryRemnant.width}
-                      height={sheetRemnant.primaryRemnant.height}
-                      fill="rgba(100, 116, 139, 0.45)"
-                      stroke="rgba(71, 85, 105, 0.9)"
-                      strokeWidth={2}
-                      vectorEffect="non-scaling-stroke"
-                    />
-                    {/* Guillotine Shear Cutoff Line */}
-                    <line
-                      x1={0}
-                      y1={sheetRemnant.horizontalCutY}
-                      x2={sheet.width}
-                      y2={sheetRemnant.horizontalCutY}
-                      stroke="rgba(239, 68, 68, 0.85)"
-                      strokeWidth={2}
-                      strokeDasharray="5 3"
-                      vectorEffect="non-scaling-stroke"
-                    />
-                  </g>
+                  <rect
+                    x={sheetRemnant.primaryRemnant.x}
+                    y={sheetRemnant.primaryRemnant.y}
+                    width={sheetRemnant.primaryRemnant.width}
+                    height={sheetRemnant.primaryRemnant.height}
+                    fill="rgba(100, 116, 139, 0.45)"
+                    stroke="rgba(71, 85, 105, 0.9)"
+                    strokeWidth={2}
+                    vectorEffect="non-scaling-stroke"
+                  />
                 )}
-                {/* Secondary Right Remnant Rectangle */}
                 {sheetRemnant.secondaryRemnant && (
                   <rect
                     x={sheetRemnant.secondaryRemnant.x}
@@ -521,6 +507,19 @@ export function Viewport2D() {
                     vectorEffect="non-scaling-stroke"
                   />
                 )}
+                {sheetRemnant.cuts.map((cut, i) => (
+                  <line
+                    key={i}
+                    x1={cut.x1}
+                    y1={cut.y1}
+                    x2={cut.x2}
+                    y2={cut.y2}
+                    stroke="rgba(239, 68, 68, 0.85)"
+                    strokeWidth={2}
+                    strokeDasharray="5 3"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                ))}
               </g>
             )}
             {/* Placed Parts */}
