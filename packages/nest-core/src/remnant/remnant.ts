@@ -5,8 +5,17 @@
  * The unused area can be salvaged as a reusable "remnant" (offcut) sheet rather
  * than discarded into the scrap bin.
  *
- * Job shops use guillotine shear cuts (horizontal or vertical cutoff lines) to
- * sever a clean rectangular remnant plate to put back onto inventory racks.
+ * Remnants are rectangles, the stock shape every rack and every later job
+ * takes. The first frees a full-width (or full-height) piece beyond the
+ * parts. The second may step down over a run of lower parts beside a tall
+ * one — an L around the nest instead of one box around all of it, which on a
+ * sheet with one tall part keeps everything above the short ones.
+ *
+ * How the step can be cut depends on the shop. A laser, plasma or router
+ * cuts the remnant outline with the job, so its path only has to clear the
+ * parts. A shear cuts straight through the whole piece, so the step needs a
+ * gap between parts wide enough for the safety margin on both sides
+ * (`guillotineOnly`).
  */
 import type { NestSheet, Point, Polygon, SheetConfig } from '../types';
 import { centroid, rotateAbout, translate } from '../geometry/polygon';
@@ -18,6 +27,14 @@ export interface RemnantRect {
   width: number;
   height: number;
   areaMM2: number;
+}
+
+/** One straight guillotine cut, sheet coordinates. */
+export interface RemnantCut {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
 }
 
 export interface SheetRemnant {
@@ -33,13 +50,11 @@ export interface SheetRemnant {
     width: number;
     height: number;
   };
-  /** Horizontal guillotine cutoff line Y coordinate, if top offcut is salvaged. */
-  horizontalCutY: number;
-  /** Vertical guillotine cutoff line X coordinate, if right offcut is salvaged. */
-  verticalCutX: number;
-  /** Primary rectangular offcut (usually the full-width top remnant). */
+  /** The cuts that free the remnants, in cutting order. */
+  cuts: RemnantCut[];
+  /** The larger reusable offcut. */
   primaryRemnant: RemnantRect | null;
-  /** Secondary rectangular offcut (e.g. right-side remnant), if usable. */
+  /** The second reusable offcut, if any. */
   secondaryRemnant: RemnantRect | null;
   /** Total area of usable remnants in mm². */
   totalRemnantAreaMM2: number;
@@ -60,9 +75,137 @@ export const MIN_REMNANT_AREA_MM2 = 20_000;
  * to collapse to near-zero just because the job's own spacing settings are tight.
  */
 const MIN_GUILLOTINE_SAFETY_MARGIN_MM = 5;
+const EDGE_EPSILON_MM = 1e-6;
+
+interface Box {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+interface RemnantLayout {
+  pieces: RemnantRect[];
+  cuts: RemnantCut[];
+  area: number;
+  /** The first cut runs along the sheet's height (frees a full-height piece). */
+  firstCutVertical: boolean;
+}
+
+function rect(x: number, y: number, width: number, height: number): RemnantRect {
+  return { x, y, width, height, areaMM2: width * height };
+}
+
+function isReusable(r: RemnantRect): boolean {
+  return r.width >= MIN_REMNANT_DIMENSION_MM && r.height >= MIN_REMNANT_DIMENSION_MM && r.areaMM2 >= MIN_REMNANT_AREA_MM2;
+}
 
 /**
- * Calculates rectangular guillotine remnants for a single nested sheet.
+ * Best layout whose first cut runs across the full width above every part
+ * (`boxes` already grown by the safety margin). The second piece lies beside
+ * a vertical cut through the band below — at a position no part straddles —
+ * and above the parts on its side of that cut.
+ */
+function acrossFirst(boxes: Box[], width: number, height: number, guillotineOnly: boolean): RemnantLayout {
+  const topCut = Math.min(height, Math.max(...boxes.map((b) => b.maxY)));
+  const pieces: RemnantRect[] = [];
+  const cuts: RemnantCut[] = [];
+  const top = rect(0, topCut, width, height - topCut);
+  if (isReusable(top)) {
+    pieces.push(top);
+    cuts.push({ x1: 0, y1: topCut, x2: width, y2: topCut });
+  }
+
+  const straddles = (s: number) => boxes.some((b) => b.minX < s - EDGE_EPSILON_MM && b.maxX > s + EDGE_EPSILON_MM);
+  const steps = [...new Set(boxes.flatMap((b) => [b.minX, b.maxX]))]
+    .filter((s) => s > 0 && s < width)
+    .filter((s) => !guillotineOnly || !straddles(s));
+  let second: { piece: RemnantRect; cuts: RemnantCut[] } | null = null;
+  for (const s of steps) {
+    // The piece sits above every part reaching into its side of the step.
+    const rightFloor = Math.max(0, ...boxes.filter((b) => b.maxX > s + EDGE_EPSILON_MM).map((b) => b.maxY));
+    const leftFloor = Math.max(0, ...boxes.filter((b) => b.minX < s - EDGE_EPSILON_MM).map((b) => b.maxY));
+    const options = [
+      { piece: rect(s, rightFloor, width - s, topCut - rightFloor), x1: s, x2: width, floor: rightFloor },
+      { piece: rect(0, leftFloor, s, topCut - leftFloor), x1: 0, x2: s, floor: leftFloor },
+    ];
+    for (const o of options) {
+      if (!isReusable(o.piece) || (second && o.piece.areaMM2 <= second.piece.areaMM2)) continue;
+      // A shear cuts through the whole band; a machine only cuts the piece's own edges.
+      const stepCuts: RemnantCut[] = [{ x1: s, y1: guillotineOnly ? 0 : o.floor, x2: s, y2: topCut }];
+      if (o.floor > 0) stepCuts.push({ x1: o.x1, y1: o.floor, x2: o.x2, y2: o.floor });
+      second = { piece: o.piece, cuts: stepCuts };
+    }
+  }
+  if (second) {
+    pieces.push(second.piece);
+    cuts.push(...second.cuts);
+  }
+  return { pieces, cuts, area: pieces.reduce((sum, p) => sum + p.areaMM2, 0), firstCutVertical: false };
+}
+
+/** A view of the sheet in which "across first" means a different first cut, and the way back. */
+interface Orientation {
+  firstCutVertical: boolean;
+  box: (b: Box) => Box;
+  size: (w: number, h: number) => [number, number];
+  rectBack: (r: RemnantRect) => RemnantRect;
+  cutBack: (c: RemnantCut) => RemnantCut;
+}
+
+function orientations(width: number, height: number): Orientation[] {
+  const id = (b: Box) => b;
+  const flipY = (b: Box): Box => ({ minX: b.minX, maxX: b.maxX, minY: height - b.maxY, maxY: height - b.minY });
+  const swap = (b: Box): Box => ({ minX: b.minY, maxX: b.maxY, minY: b.minX, maxY: b.maxX });
+  const flipXSwap = (b: Box): Box => swap({ minX: width - b.maxX, maxX: width - b.minX, minY: b.minY, maxY: b.maxY });
+  return [
+    { firstCutVertical: false, box: id, size: (w, h) => [w, h], rectBack: (r) => r, cutBack: (c) => c },
+    {
+      firstCutVertical: false,
+      box: flipY,
+      size: (w, h) => [w, h],
+      rectBack: (r) => rect(r.x, height - r.y - r.height, r.width, r.height),
+      cutBack: (c) => ({ x1: c.x1, y1: height - c.y1, x2: c.x2, y2: height - c.y2 }),
+    },
+    {
+      firstCutVertical: true,
+      box: swap,
+      size: (w, h) => [h, w],
+      rectBack: (r) => rect(r.y, r.x, r.height, r.width),
+      cutBack: (c) => ({ x1: c.y1, y1: c.x1, x2: c.y2, y2: c.x2 }),
+    },
+    {
+      firstCutVertical: true,
+      box: flipXSwap,
+      size: (w, h) => [h, w],
+      rectBack: (r) => rect(width - r.y - r.height, r.x, r.height, r.width),
+      cutBack: (c) => ({ x1: width - c.y1, y1: c.x1, x2: width - c.y2, y2: c.x2 }),
+    },
+  ];
+}
+
+/** The guillotine layout leaving the most reusable area; on a tie, the one whose first cut is vertical. */
+function bestRemnantLayout(boxes: Box[], width: number, height: number, guillotineOnly: boolean): RemnantLayout {
+  let best: RemnantLayout | null = null;
+  for (const o of orientations(width, height)) {
+    const [w, h] = o.size(width, height);
+    const layout = acrossFirst(boxes.map(o.box), w, h, guillotineOnly);
+    const candidate: RemnantLayout = {
+      pieces: layout.pieces.map(o.rectBack),
+      cuts: layout.cuts.map(o.cutBack),
+      area: layout.area,
+      firstCutVertical: o.firstCutVertical,
+    };
+    const better = !best
+      || candidate.area > best.area + EDGE_EPSILON_MM
+      || (Math.abs(candidate.area - best.area) <= EDGE_EPSILON_MM && candidate.firstCutVertical && !best.firstCutVertical);
+    if (better) best = candidate;
+  }
+  return best!;
+}
+
+/**
+ * Calculates the reusable guillotine remnants for a single nested sheet.
  */
 export function calculateSheetRemnant(
   sheet: NestSheet,
@@ -70,6 +213,8 @@ export function calculateSheetRemnant(
   sheetConfig: SheetConfig,
   getPartOutline: (partId: string) => Polygon | undefined,
   netPlacedAreaMM2: number,
+  /** Remnants are separated on a shear: every cut runs straight through the piece it cuts. */
+  guillotineOnly = false,
 ): SheetRemnant | null {
   if (!sheet || sheet.placements.length === 0) {
     // If the sheet has no placements at all, the entire sheet is an unused remnant
@@ -78,15 +223,8 @@ export function calculateSheetRemnant(
       sheetIndex,
       isUsable: true,
       nestedBounds: { minX: 0, minY: 0, maxX: 0, maxY: 0, width: 0, height: 0 },
-      horizontalCutY: 0,
-      verticalCutX: 0,
-      primaryRemnant: {
-        x: 0,
-        y: 0,
-        width: sheetConfig.width,
-        height: sheetConfig.height,
-        areaMM2: fullArea,
-      },
+      cuts: [],
+      primaryRemnant: rect(0, 0, sheetConfig.width, sheetConfig.height),
       secondaryRemnant: null,
       totalRemnantAreaMM2: fullArea,
       remnantPercentage: 100,
@@ -94,99 +232,51 @@ export function calculateSheetRemnant(
     };
   }
 
-  // The guillotine cut has to clear every placed part's real outline, not
-  // just its bbox corner reported elsewhere — an irregular or rotated part
-  // can extend past where its nominal placement position would suggest, so
-  // this walks each part's actual reconstructed outline, not just a
-  // bounding-box shortcut.
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-
+  // The cuts have to clear every placed part's real outline, not just its
+  // nominal position — an irregular or rotated part can reach past it.
+  const safetyMargin = Math.max(sheetConfig.borderGap, sheetConfig.spacing, MIN_GUILLOTINE_SAFETY_MARGIN_MM);
+  const boxes: Box[] = [];
   for (const placement of sheet.placements) {
     const rawOutline = getPartOutline(placement.partId);
     if (!rawOutline || rawOutline.length === 0) continue;
-
-    const pivot = centroid(rawOutline);
-    const placedOutline = translate(
-      rotateAbout(rawOutline, placement.rotationDeg, pivot),
-      placement.x,
-      placement.y,
-    );
-
+    const placedOutline = translate(rotateAbout(rawOutline, placement.rotationDeg, centroid(rawOutline)), placement.x, placement.y);
+    const b: Box = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
     for (const pt of placedOutline) {
-      if (pt.x < minX) minX = pt.x;
-      if (pt.y < minY) minY = pt.y;
-      if (pt.x > maxX) maxX = pt.x;
-      if (pt.y > maxY) maxY = pt.y;
+      b.minX = Math.min(b.minX, pt.x);
+      b.minY = Math.min(b.minY, pt.y);
+      b.maxX = Math.max(b.maxX, pt.x);
+      b.maxY = Math.max(b.maxY, pt.y);
     }
+    boxes.push(b);
   }
+  if (boxes.length === 0) return null;
 
-  if (maxX === -Infinity || maxY === -Infinity) {
-    return null;
-  }
+  const minX = Math.min(...boxes.map((b) => b.minX));
+  const minY = Math.min(...boxes.map((b) => b.minY));
+  const maxX = Math.max(...boxes.map((b) => b.maxX));
+  const maxY = Math.max(...boxes.map((b) => b.maxY));
+  const grown = boxes.map((b) => ({
+    minX: Math.max(0, b.minX - safetyMargin),
+    minY: Math.max(0, b.minY - safetyMargin),
+    maxX: Math.min(sheetConfig.width, b.maxX + safetyMargin),
+    maxY: Math.min(sheetConfig.height, b.maxY + safetyMargin),
+  }));
+  const layout = bestRemnantLayout(grown, sheetConfig.width, sheetConfig.height, guillotineOnly);
+  const [primary, secondary] = [...layout.pieces].sort((a, b) => b.areaMM2 - a.areaMM2);
 
-  // Safety buffer between parts and the guillotine cut line
-  const safetyMargin = Math.max(sheetConfig.borderGap, sheetConfig.spacing, MIN_GUILLOTINE_SAFETY_MARGIN_MM);
-
-  // Guillotine cut coordinates
-  const horizontalCutY = Math.min(sheetConfig.height, maxY + safetyMargin);
-  const verticalCutX = Math.min(sheetConfig.width, maxX + safetyMargin);
-
-  // Top remnant rectangle (spanning full width of sheet)
-  const topRemnantHeight = Math.max(0, sheetConfig.height - horizontalCutY);
-  const topRemnant: RemnantRect | null =
-    topRemnantHeight >= MIN_REMNANT_DIMENSION_MM &&
-    sheetConfig.width >= MIN_REMNANT_DIMENSION_MM &&
-    sheetConfig.width * topRemnantHeight >= MIN_REMNANT_AREA_MM2
-      ? {
-          x: 0,
-          y: horizontalCutY,
-          width: sheetConfig.width,
-          height: topRemnantHeight,
-          areaMM2: sheetConfig.width * topRemnantHeight,
-        }
-      : null;
-
-  // Right remnant rectangle (spanning height up to horizontal cut line)
-  const rightRemnantWidth = Math.max(0, sheetConfig.width - verticalCutX);
-  const rightRemnantHeight = topRemnant ? horizontalCutY : sheetConfig.height;
-  const rightRemnant: RemnantRect | null =
-    rightRemnantWidth >= MIN_REMNANT_DIMENSION_MM &&
-    rightRemnantHeight >= MIN_REMNANT_DIMENSION_MM &&
-    rightRemnantWidth * rightRemnantHeight >= MIN_REMNANT_AREA_MM2
-      ? {
-          x: verticalCutX,
-          y: 0,
-          width: rightRemnantWidth,
-          height: rightRemnantHeight,
-          areaMM2: rightRemnantWidth * rightRemnantHeight,
-        }
-      : null;
-
-  const totalRemnantAreaMM2 = (topRemnant?.areaMM2 ?? 0) + (rightRemnant?.areaMM2 ?? 0);
   const totalSheetAreaMM2 = sheetConfig.width * sheetConfig.height;
-  const remnantPercentage = totalSheetAreaMM2 > 0 ? (totalRemnantAreaMM2 / totalSheetAreaMM2) * 100 : 0;
+  const remnantPercentage = totalSheetAreaMM2 > 0 ? (layout.area / totalSheetAreaMM2) * 100 : 0;
   const materialYieldPct = totalSheetAreaMM2 > 0 ? (netPlacedAreaMM2 / totalSheetAreaMM2) * 100 : 0;
   const netScrapPercentage = Math.max(0, 100 - materialYieldPct - remnantPercentage);
 
   return {
     sheetIndex,
-    isUsable: topRemnant !== null || rightRemnant !== null,
-    nestedBounds: {
-      minX,
-      minY,
-      maxX,
-      maxY,
-      width: Math.max(0, maxX - minX),
-      height: Math.max(0, maxY - minY),
-    },
-    horizontalCutY,
-    verticalCutX,
-    primaryRemnant: topRemnant,
-    secondaryRemnant: rightRemnant,
-    totalRemnantAreaMM2,
+    isUsable: layout.pieces.length > 0,
+    nestedBounds: { minX, minY, maxX, maxY, width: Math.max(0, maxX - minX), height: Math.max(0, maxY - minY) },
+    cuts: layout.cuts,
+    primaryRemnant: primary ?? null,
+    secondaryRemnant: secondary ?? null,
+    totalRemnantAreaMM2: layout.area,
     remnantPercentage,
     netScrapPercentage,
   };

@@ -106,6 +106,7 @@ import type { Part, Point, Polygon } from '../types';
 import { area, boundingBox, boundingBoxMin, pointInPolygon } from '../geometry/polygon';
 import {
   COMMON_CUT_LAYER_NAME,
+  REMNANT_CUT_LAYER_NAME,
   OUTER_LAYER_NAME,
   INTERIOR_LAYER_NAME,
   SOURCE_OUTER_LAYER_NAME,
@@ -678,7 +679,7 @@ export function parseDXF(
   // a duplicate, or a stray warning.
   const hasSourceLayers = polylines.some(({ layer }) => RESERVED_SOURCE_LAYER_NAMES_LOWER.has((layer?.name ?? '').toLowerCase()));
   const readyToCutLayerNames = new Set(
-    [OUTER_LAYER_NAME, INTERIOR_LAYER_NAME, COMMON_CUT_LAYER_NAME].map((n) => n.toLowerCase()),
+    [OUTER_LAYER_NAME, INTERIOR_LAYER_NAME, COMMON_CUT_LAYER_NAME, REMNANT_CUT_LAYER_NAME].map((n) => n.toLowerCase()),
   );
 
   // `RTK_SHEET_BOUNDARY` (writer.ts) — a single rectangle at (0,0)-(width,

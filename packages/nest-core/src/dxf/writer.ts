@@ -42,11 +42,14 @@ import { applyTabs, centroid, rotateAbout, translate } from '../geometry/polygon
 import { findSheetCommonCuts, type CommonCutSegment } from '../common-cut/commonCut';
 import { decomposePolygonOuterSegments } from '../common-cut/commonCutWriter';
 import { formatCoord, joinDxfLines, writeDxfHeader, writePolylineR12 } from './dxfCommon';
+import type { RemnantCut } from '../remnant/remnant';
 
 const BEND_LAYER_NAME = 'BEND';
 export const COMMON_CUT_LAYER_NAME = 'COMMON_CUT';
 export const OUTER_LAYER_NAME = 'OUTER_PROFILES';
 export const INTERIOR_LAYER_NAME = 'INTERIOR_PROFILES';
+/** The cuts that free a sheet's remnant pieces — written after every part, so the offcut comes away last. */
+export const REMNANT_CUT_LAYER_NAME = 'REMNANT_CUT';
 
 /**
  * A lossless, untouched copy of every part's outline/holes, written
@@ -104,6 +107,8 @@ export interface DxfWriterOptions {
   /** When both given, embeds the `RTK_SHEET_BOUNDARY_PHYSICAL` round-trip rectangle — see that constant's own comment. */
   physicalSheetWidth?: number;
   physicalSheetHeight?: number;
+  /** This sheet's remnant cuts (`calculateSheetRemnant`), for a machine that cuts the offcut free itself. */
+  remnantCuts?: RemnantCut[];
 }
 
 /**
@@ -152,7 +157,7 @@ export function writeDXF(
     throw new Error(`writeDXF: sheet index ${sheetIndex} out of range (result has ${result.sheets.length} sheet(s))`);
   }
 
-  const { tabConfig, commonLineCutting = false, sheetWidth, sheetHeight, physicalSheetWidth, physicalSheetHeight } = options;
+  const { tabConfig, commonLineCutting = false, sheetWidth, sheetHeight, physicalSheetWidth, physicalSheetHeight, remnantCuts = [] } = options;
 
   const partsById = new Map(parts.map((p) => [p.id, p]));
   const lines: string[] = [];
@@ -168,11 +173,12 @@ export function writeDXF(
   lines.push('0', 'LTYPE', '2', 'CONTINUOUS', '70', '0', '3', 'Solid line', '72', '65', '73', '0', '40', '0.0');
   lines.push('0', 'LTYPE', '2', 'DASHED', '70', '0', '3', 'Dashed line', '72', '65', '73', '2', '40', '0.75', '49', '0.5', '49', '-0.25');
   lines.push('0', 'ENDTAB');
-  lines.push('0', 'TABLE', '2', 'LAYER', '70', '8');
+  lines.push('0', 'TABLE', '2', 'LAYER', '70', '9');
   lines.push('0', 'LAYER', '2', OUTER_LAYER_NAME, '70', '0', '62', '7', '6', 'CONTINUOUS');
   lines.push('0', 'LAYER', '2', INTERIOR_LAYER_NAME, '70', '0', '62', '1', '6', 'CONTINUOUS');
   lines.push('0', 'LAYER', '2', BEND_LAYER_NAME, '70', '0', '62', '2', '6', 'DASHED');
   lines.push('0', 'LAYER', '2', COMMON_CUT_LAYER_NAME, '70', '0', '62', '4', '6', 'CONTINUOUS'); // Color 4 = Cyan
+  lines.push('0', 'LAYER', '2', REMNANT_CUT_LAYER_NAME, '70', '0', '62', '6', '6', 'CONTINUOUS'); // Color 6 = Magenta
   // Two independent "don't show or cut this" signals stacked on purpose —
   // frozen ('70' bit 1) and negative color (the R12-era "layer off"
   // convention) — see this module's SOURCE_OUTER_LAYER_NAME comment above.
@@ -265,6 +271,9 @@ export function writeDXF(
       const [start, end] = translate([rotatedStart, rotatedEnd], placement.x, placement.y);
       writeBendLine(lines, start, end);
     }
+  }
+  for (const cut of remnantCuts) {
+    writePolylineR12(lines, [{ x: cut.x1, y: cut.y1 }, { x: cut.x2, y: cut.y2 }], false, REMNANT_CUT_LAYER_NAME);
   }
   lines.push('0', 'ENDSEC');
 
