@@ -13,19 +13,38 @@ const bar: Part = {
 const portrait: SheetConfig = { width: 500, height: 1000, spacing: 3, borderGap: 5, sheetCount: 1 } as SheetConfig;
 const landscape: SheetConfig = { ...portrait, width: 1000, height: 500 };
 
-function result(placements: NestResult['sheets'][number]['placements'], requested = 2): NestResult {
+type Placements = NestResult['sheets'][number]['placements'];
+
+function result(placements: Placements, requested = 2): NestResult {
   return { sheets: [{ placements }], requested, placed: placements.length, failureReason: null };
 }
 
+function multiSheet(...sheets: Placements[]): NestResult {
+  const placed = sheets.reduce((n, s) => n + s.length, 0);
+  return { sheets: sheets.map((placements) => ({ placements })), requested: placed, placed, failureReason: null };
+}
+
 describe('nestResultCost', () => {
-  it('measures used length on the rotated true outline along the long axis', () => {
-    // Rotating 90° about the centroid (50, 10) makes the bar span y = -40..60.
+  it('measures used length on the rotated true outline along the long axis, and the extent across the other', () => {
+    // Rotating 90° about the centroid (50, 10) makes the bar span x = 40..60, y = -40..60.
     const r = result([{ partId: 'bar', x: 0, y: 100, rotationDeg: 90 }], 1);
     expect(nestResultCost(r, [bar], portrait).usedLength).toBeCloseTo(160);
-    // Landscape sheet: the long axis is x, and the rotated bar spans x = 40..60.
+    expect(nestResultCost(r, [bar], portrait).usedAcross).toBeCloseTo(60);
+    // Landscape sheet: the long axis is x.
     expect(nestResultCost(r, [bar], landscape).usedLength).toBeCloseTo(60);
+    expect(nestResultCost(r, [bar], landscape).usedAcross).toBeCloseTo(160);
   });
 
+  it('measures the last sheet only — a full first sheet no longer hides how much of the last one is used', () => {
+    const r = multiSheet(
+      [{ partId: 'bar', x: 0, y: 900, rotationDeg: 0 }],
+      [{ partId: 'bar', x: 0, y: 50, rotationDeg: 0 }],
+    );
+    expect(nestResultCost(r, [bar], portrait).usedLength).toBeCloseTo(70);
+  });
+});
+
+describe('compareNestResultCosts', () => {
   it('ranks more placed first, then fewer sheets, then shorter used length', () => {
     const short = nestResultCost(result([{ partId: 'bar', x: 0, y: 0, rotationDeg: 0 }, { partId: 'bar', x: 0, y: 30, rotationDeg: 0 }]), [bar], portrait);
     const long = nestResultCost(result([{ partId: 'bar', x: 0, y: 0, rotationDeg: 0 }, { partId: 'bar', x: 0, y: 300, rotationDeg: 0 }]), [bar], portrait);
@@ -33,5 +52,25 @@ describe('nestResultCost', () => {
     expect(compareNestResultCosts(short, long)).toBeLessThan(0);
     expect(compareNestResultCosts(long, partial)).toBeLessThan(0);
     expect(compareNestResultCosts({ ...short, sheets: 2 }, { ...long, sheets: 1 })).toBeGreaterThan(0);
+  });
+
+  it('breaks a used-length tie on the extent across — the layout kept together beats the one strung over the sheet', () => {
+    const together = nestResultCost(result([{ partId: 'bar', x: 0, y: 0, rotationDeg: 0 }, { partId: 'bar', x: 0, y: 30, rotationDeg: 0 }]), [bar], portrait);
+    // Half a millimetre shorter — inside the tie band, so the extent across decides.
+    const strung = nestResultCost(result([{ partId: 'bar', x: 0, y: 0, rotationDeg: 0 }, { partId: 'bar', x: 380, y: 29.5, rotationDeg: 0 }]), [bar], portrait);
+    expect(compareNestResultCosts(together, strung)).toBeLessThan(0);
+    expect(compareNestResultCosts(strung, together)).toBeGreaterThan(0);
+  });
+
+  it('lets a used length shorter by more than the tie band win however wide it is', () => {
+    const wideShort = nestResultCost(result([{ partId: 'bar', x: 0, y: 0, rotationDeg: 0 }, { partId: 'bar', x: 380, y: 0, rotationDeg: 0 }]), [bar], portrait);
+    const narrowLong = nestResultCost(result([{ partId: 'bar', x: 0, y: 0, rotationDeg: 0 }, { partId: 'bar', x: 0, y: 30, rotationDeg: 0 }]), [bar], portrait);
+    expect(compareNestResultCosts(wideShort, narrowLong)).toBeLessThan(0);
+  });
+
+  it('compares multi-sheet layouts by their last sheet', () => {
+    const shortLast = nestResultCost(multiSheet([{ partId: 'bar', x: 0, y: 900, rotationDeg: 0 }], [{ partId: 'bar', x: 0, y: 50, rotationDeg: 0 }]), [bar], portrait);
+    const longLast = nestResultCost(multiSheet([{ partId: 'bar', x: 0, y: 0, rotationDeg: 0 }], [{ partId: 'bar', x: 0, y: 400, rotationDeg: 0 }]), [bar], portrait);
+    expect(compareNestResultCosts(shortLast, longLast)).toBeLessThan(0);
   });
 });

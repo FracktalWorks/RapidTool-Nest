@@ -151,6 +151,36 @@ describe('compactStrip', () => {
     expect(run({ windowMs: 1, ratio: 0.5 })?.extent).toBe(run()?.extent);
   });
 
+  it('offers nothing when one item is too long for any shorter strip, so a reshuffle at the same length never counts', () => {
+    const cache = new NfpCache();
+    const bar: Polygon = [{ x: 0, y: 0 }, { x: 50, y: 0 }, { x: 50, y: 300 }, { x: 0, y: 300 }];
+    const items: CompactionItem[] = [
+      { partId: 'bar', hasBendLines: false, shapes: [{ rotationDeg: 0, local: bar, minX: 0, minY: 0, maxX: 50, maxY: 300 }], shapeIdx: 0, x: 0, y: 0 },
+      ...columnOfSquares(3).map((it) => ({ ...it, x: 50 + SPACING })),
+    ];
+    let offered = 0;
+    const result = compactStrip(items, {
+      sheetWidth: 400,
+      sheetHeight: 1000,
+      axisIsWidth: false,
+      nfp: (stationary, moving, spacing) => unionPolygons2(cache.getOrCompute(
+        { partId: stationary.partId, rotationDeg: stationary.shape.rotationDeg, outline: stationary.shape.local },
+        { partId: moving.partId, rotationDeg: moving.shape.rotationDeg, outline: moving.shape.local },
+        spacing,
+      )),
+      spacing: () => SPACING,
+      rand: mulberry(1),
+      deadline: Infinity,
+      maxAttempts: 30,
+      accept: () => {
+        offered++;
+        return true;
+      },
+    });
+    expect(result).toBeNull();
+    expect(offered).toBe(0);
+  });
+
   it('returns null when the layout cannot get shorter', () => {
     const cache = new NfpCache();
     const result = compactStrip(columnOfSquares(1).concat({ ...columnOfSquares(1)[0], x: 50 + SPACING }), {
