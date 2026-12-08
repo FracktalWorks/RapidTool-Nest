@@ -1,6 +1,6 @@
 # RapidTool-Nest — Progress
 
-**Last updated:** 2026-12-01 (`nestNFP` overlap-minimisation strip compaction, #1439 — real job 1963.9 → 1912.1 mm; earlier: post-nest auto-crop removed — remnant shows on the configured stock, used-length efficiency badge; previously session 42 — **CRITICAL real-collision bug in `nestNFP`'s hole-rescue pass fixed**; DXF parser fixes (10 real shop files no longer explode into 62 parts; bend lines go to the part whose material they sit on); the Import step is now per **file** — each DXF one card drawn as-is, like Nest&Cut; a re-imported nest-sheet export nests as **one rigid block** and, opened on its own, restores its exact layout and sheet size; remnant sheets are visually obvious; new `scripts/nest-simulation/` benchmark tool; `nestNFP` benchmarked against ESICUP for the first time (gap logged))
+**Last updated:** 2026-12-08 (precise-engine work under #1439 closed: compaction keeps only verified layouts (#1482), jobs up to 700 parts use the precise engine (#1483), the search stops when its gains get small (#1484); nesting runs only in the browser (#1481). Earlier history is in the session log.)
 **Branch:** `main`
 **Live URL:** https://nest.appliedadditive.com (Cloudflare Pages — replaced the old Workers deployment this session)
 **This file is the project's memory across sessions until the project ships.** Read it before claiming any step is done; update it proactively after any meaningful change (`/progress` runs the checklist). If this file and a `CLAUDE.md` disagree, this file wins for *current status* — but flag the mismatch so the `CLAUDE.md` gets corrected too.
@@ -9,7 +9,7 @@
 
 ## Where things stand, in one line
 
-**Phase 1 is complete and verified end-to-end; Phase 2 quality and shop floor parity items are in active progress.** All six workflow steps work with real shop DXF files: DXF parsing with layer-based hole/part classification and interactive layer-role overrides, responsive Import and Quantities workspaces, standard sheet and material presets, Web Worker BLF nesting with bend-line clearances and border margins, interactive 2D viewport with yield metrics & part inspection, cut-ready multi-format DXF/SVG export, and printable Shop Floor Cut Tickets / Job Travellers.
+**Phase 1 is complete; Phase 2's nesting-quality work is done and the remaining items are scoped tasks.** All six workflow steps work with real shop DXF files, live at nest.appliedadditive.com behind the suite's single sign-on. Nesting runs only in the browser, in Web Workers. The precise engine (`nestNFP`, true-shape no-fit-polygon) handles every job up to 700 parts, keeping the best of up to 4 parallel searches, and stops once its gains get small; the fast engine (`nestBLF`) takes larger jobs or the Fast Nest box. Measured quality: on the real 31-file job it beats Nest&Cut (about 1,860 vs 1,870 mm); at 5 min it is within 0.1–0.6 points of the best published academic results (sparrow, 20 min) on ALBANO and JAKOBS1, about 4 behind on JAKOBS2; on 150–700-part sheet jobs it uses 1–4 fewer sheets than the fast engine (71–74% vs 55–58% yield). Also shipped: hole sub-nesting with a safe cut order, common-line cutting, holding tabs, remnants, cut-ready DXF/SVG, shop cut tickets, undo/redo, save/open.
 
 ---
 
@@ -41,7 +41,7 @@
 - [x] **Exit criterion met**: real shop DXFs in → nested layout → cut-ready files out
 
 ### Phase 2 — Quality & parity gaps
-- [x] No-fit-polygon placement (`nest-core`'s `nestNFP`) — **shipped and now the default** (session 36, continued, `perf/nfp-phase1-speedup`). Originally landed behind a manual "Precise Nest" opt-in; after a Phase 1-3 speed/quality overhaul (31.4s → ~3.1s on the real 31-part job, plus concavity/contact-aware placement scoring) it now auto-routes in for any job at or under `NestStepContent.tsx`'s `NFP_AUTO_ROUTE_MAX_INSTANCES = 40`, with a "Fast Nest" checkbox to force `nestBLF` instead. See "nestNFP: a true no-fit-polygon nesting engine" and the new entry below in the session log.
+- [x] No-fit-polygon placement (`nest-core`'s `nestNFP`) — **shipped and the default** for jobs up to `NFP_AUTO_ROUTE_MAX_INSTANCES` = 700 (`src/utils/nestRouting.ts`), with a "Fast Nest" box to force `nestBLF`. Density work closed 2026-12-08 (#1439): verified-only compaction, parallel seeded searches, a stop rule, benchmarks against ESICUP/sparrow in `docs/research/nfp-baseline.md`.
 - [ ] Strip/coil nesting mode
 - [x] SVG export — **implemented (session 20)** in `packages/nest-core/src/export/svgWriter.ts` with true mm scaling and laser/CNC CAM layers (cut-interior, cut-outer, bend-lines, sheet-boundary).
 - [x] Material/sheet-size presets catalog — **implemented (session 19)** in Step 3 (`src/features/sheet-setup/presets.ts`), covering Imperial & Metric standard sheet sizes + material kerf recommendations.
@@ -69,22 +69,18 @@
 
 ## What's next (priority order)
 
-1. ~~Spike DXF parsing~~ — **Done.** See "DXF parsing spike" below.
-2. ~~Spike the BLF nesting algorithm~~ — **Done.** See "BLF algorithm spike" below.
-3. ~~Wire the `ContextOptionsPanel` `sheetFitsLargestPart` gate to real bbox data~~ — **Done.** See "Sheet-fit gate + first real browser run" below.
-4. ~~Step 5 (`Viewport2D`) — render the real `NestResult`~~ — **Done this session.** See "2D viewport + UI/UX overhaul" below.
-5. ~~Step 2 (quantities/rotation UI)~~ — **Done this session.** See below.
-6. ~~Step 6 (`writeDXF`) — the last Phase 1 gap~~ — **Done this session.** See "DXF export (Step 6)" below.
-7. Wire Step 4 into an actual Web Worker (currently synchronous in `useNest()`) — worth doing once real shop-file job sizes exist to benchmark against, not urgent while parts counts are small.
-8. Write down a repeatable "run the app" recipe as a project skill (`/run-skill-generator`) — every session so far has re-set-up the dev-server + headless-Chromium driver from scratch. Still not done, now three sessions in.
-9. ~~Per-part thumbnails in the Import step list~~ — **Done.** See below.
-10. **New:** `tailwindcss-animate` (or equivalent) for the ported Accordion/DropdownMenu open/close transitions — currently instant, no animation, since this app's Tailwind v4 CSS-first setup doesn't have the plugin wired up. Cosmetic only.
-11. ~~Real Undo/Redo~~ — **Done this session.** See "Undo/Redo + Save/Load" below.
-12. ~~Real Save/Load (File System Access API)~~ — **Done this session.** See "Undo/Redo + Save/Load" below. **Not done within that:** the actual native-OS file-picker round-trip (New → pick location → reopen) could not be automated/verified in a headless browser this session — flagged as needing a manual pass, see that section.
-13. ~~Exact brand-color match with Fixture/ShadowBox~~ — **Done this session.** See "Exact brand-color match" below.
-14. **New:** manually verify the Save/Open/Resume-session file round-trip in a real browser (see #12) — this is the one piece of this session's work that automated testing structurally cannot reach.
-15. **New:** a project-name field (currently hard-coded `'Nest Project'` in `useProjectSession.ts`'s `buildFile`, displayed as "Untitled" in the header since there's no rename UI yet) — Fixture's header supports double-click-to-rename; Nest doesn't yet. Low-risk, cosmetic-only gap.
-16. **Phase 1's core loop is now fully complete** (Step 6 shipped this session) — next priorities shift to Phase 2 (`nestNFP`, strip/coil mode, SVG export, material presets) or the Web Worker/backend-overflow path (#7 above), pending direction.
+Each item is a Metorite task with its own **Done when**; nothing here is open-ended tuning.
+
+1. **DXF import robustness audit** (#1487) — 20+ varied real-world DXFs import with nothing silently dropped or exploded; checked in as a regression suite.
+2. **Precise engine on 1,000+ part jobs** (#1485) — first complete layout within 30 s CPU at ~1,200 parts, then raise the 700 cutoff.
+3. **Strip/coil nesting mode** (#1326) — the last open Phase 2 feature.
+4. **Manual check of Save / Open / Resume with the real file picker** (#1325) — needs a person; automation can't drive the OS dialog.
+5. **Rotations other than 90° steps** (#1486) — only if measured density at equal CPU improves.
+6. Small: project rename in the header (#1327), "run the app" helper for sessions (#1328), menu animations (#1329).
+
+**Product decisions waiting on the owner** (docs/PRD.md §12): business model; DXF-only vs DXF+SVG import; whether to build "Send to Nest" from the other RapidTool apps.
+
+Earlier "what's next" items (DXF parsing, BLF, viewport, quantities, export, worker, thumbnails, undo/redo, save/load, brand colours) are all done — see the session log.
 
 ### DXF parsing spike — what shipped and what's known-incomplete
 
