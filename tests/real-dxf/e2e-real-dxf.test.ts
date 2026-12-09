@@ -1804,12 +1804,16 @@ async function runEndToEndTests() {
     const compactHostPlacement = compactResult.sheets[0].placements.find((p) => p.partId === compactHostPart.id);
     assert(compactSmallPlacement !== undefined && compactHostPlacement !== undefined, 'Both the host and the small filler have a placement on the sheet');
 
-    const smallCenterX = compactSmallPlacement!.x + 25;
-    const smallCenterY = compactSmallPlacement!.y + 25;
-    const smallCenterInsideHostBbox =
-      smallCenterX > compactHostPlacement!.x && smallCenterX < compactHostPlacement!.x + 320 &&
-      smallCenterY > compactHostPlacement!.y && smallCenterY < compactHostPlacement!.y + 320;
-    assert(smallCenterInsideHostBbox, 'The skyline-peak compaction pass relocated the small filler into the host\'s now-available cavity, with no sequence optimizer involved (timeBudgetMs: 0)');
+    // Since #1494 the hole-and-pocket fill puts the largest part that fits — the big one — into the
+    // cavity before the skyline-peak pass runs; either way the cavity must not stay empty.
+    const centreInsideHostBbox = (pl: typeof compactSmallPlacement, w: number, h: number) =>
+      pl!.x + w / 2 > compactHostPlacement!.x && pl!.x + w / 2 < compactHostPlacement!.x + 320 &&
+      pl!.y + h / 2 > compactHostPlacement!.y && pl!.y + h / 2 < compactHostPlacement!.y + 320;
+    const compactBigPlacement = compactResult.sheets[0].placements.find((p) => p.partId === compactBigPart.id);
+    assert(
+      centreInsideHostBbox(compactSmallPlacement, 50, 50) || centreInsideHostBbox(compactBigPlacement, 280, 250),
+      'A part was relocated into the host\'s cavity with no sequence optimizer involved (timeBudgetMs: 0)',
+    );
 
     const compactPartsById = new Map(compactParts.map((p) => [p.id, p]));
     const compactOutlines = compactResult.sheets[0].placements.map((pl) => reconstructPlacedOutline(compactPartsById.get(pl.partId)!, pl));
