@@ -253,3 +253,18 @@ What the app shows, replayed over its 4 parallel searches (30 s CPU each, seeds 
 | 8-part job set by one 460×409 U part | 414 long × 1245 across, U pocket empty | 414 × 962 |
 | real 31-file job ×3 (102 instances, 3 sheets) | last sheet 1114 mm | 832 mm |
 | fixtures ×9 (153 instances, 4 sheets) | last sheet 1239 mm | 779 mm |
+
+## A host turns with the parts in its holes (#1498, 2026-12-09)
+
+Compaction used to give a part carrying hole-nested parts only its current rotation, and no µm nudge. Locking rotation is what stops earlier sheets from shrinking: with every rotation locked, main's compaction accepted 0 layouts on the first sheet of the real 102-part job (33 normally) and its last sheet went 787 → 854 mm (seed 1, 20 layouts / 150 attempts). A host now turns with its hole-nested parts as one rigid group, to angles every child allows.
+
+| Job | Before | After |
+|---|---|---|
+| fixtures, 5/20 (3 seeds) | 848.7 (847.0–851.2), 77.51% | 839.9 (837.8–842.7), 78.32% |
+| fixtures, 20/150 | 836.6 (836.1–837.4), 78.63% | 828.0 (827.8–828.3), 79.44% |
+| real 31-file ×3, last sheet, 20/150, seeds 1–4 | 787.5 / 805.7 / 798.2 / 716.9 | 764.5 / 742.6 / 746.6 / 742.7 |
+| real 31-file ×3, best of 4 searches × 72 s CPU | 818.6 | 811.5 |
+| fixtures ×9, last sheet, 20/150 | 608.2 (all seeds) | 608.2 (all seeds) |
+| fixtures ×9, best of 4 × 72 s CPU | 731.6 | 732.8 |
+
+ESICUP instances have no holes, so they never reach the changed code.
