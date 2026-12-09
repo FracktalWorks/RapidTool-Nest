@@ -1573,8 +1573,10 @@ function compactSkylinePeaks(
     const part = partsById.get(peak.placementRef.partId);
     if (!part) continue;
 
-    const beforePrimary = totalUsedExtent(sheetsState, axisIsWidth);
-    const beforeSecondary = totalUsedExtent(sheetsState, !axisIsWidth);
+    // Judged on the peak's own sheet: over every sheet, a full earlier sheet
+    // sets both extents, and a move that lengthens the last sheet could pass.
+    const beforePrimary = totalUsedExtent([state], axisIsWidth);
+    const beforeSecondary = totalUsedExtent([state], !axisIsWidth);
 
     const removedPlacement = state.placements[idx];
     const removedPlaced = state.placed[idx];
@@ -1599,10 +1601,10 @@ function compactSkylinePeaks(
       // exact tie — found directly, not assumed, via the same real
       // scenario `compareCost`'s own fix addressed (a part that could nest
       // inside a taller neighbor's cavity vs. one parked beside it).
-      const afterPrimary = totalUsedExtent(sheetsState, axisIsWidth);
+      const afterPrimary = totalUsedExtent([state], axisIsWidth);
       const improvedPrimary = afterPrimary < beforePrimary - HEIGHT_TIE_EPSILON_MM;
       const tiedPrimary = Math.abs(afterPrimary - beforePrimary) <= HEIGHT_TIE_EPSILON_MM;
-      const improvedSecondary = tiedPrimary && totalUsedExtent(sheetsState, !axisIsWidth) < beforeSecondary - HEIGHT_TIE_EPSILON_MM;
+      const improvedSecondary = tiedPrimary && totalUsedExtent([state], !axisIsWidth) < beforeSecondary - HEIGHT_TIE_EPSILON_MM;
       if (improvedPrimary || improvedSecondary) {
         committed = true;
       } else {
@@ -1827,10 +1829,17 @@ function compactSheet(
   };
 
   let lastReportAt = -Infinity;
-  // Every layout compactStrip keeps passed `materialize`, so the newest one is the result.
-  let verified: NfpPassResult | null = null;
+  // compactStrip keeps the shortest layout to shrink further, but one
+  // shorter by less than the tie band can be wider, so the result is the
+  // best-ranked layout that passed `materialize` — `pass` itself until one beats it.
+  const rankOf = (p: NfpPassResult) => ({
+    primary: totalUsedExtent([p.sheetsState[sheetIdx]], axisIsWidth),
+    secondary: totalUsedExtent([p.sheetsState[sheetIdx]], !axisIsWidth),
+  });
+  let kept = pass;
+  let keptRank = rankOf(pass);
   const relativeNfps = new Map<string, Polygon[]>();
-  const compacted = compactStrip(items, {
+  compactStrip(items, {
     sheetWidth: usableSheet.width,
     sheetHeight: usableSheet.height,
     axisIsWidth,
@@ -1876,16 +1885,22 @@ function compactSheet(
     accept: (candidate) => {
       const built = materialize(candidate);
       if (!built) return false;
-      verified = built;
-      // Throttled by real time — it paces the UI, not the search budget.
-      if (onProgress && Date.now() - lastReportAt >= PROGRESS_REPORT_INTERVAL_MS) {
-        lastReportAt = Date.now();
-        onProgress(built);
+      const rank = rankOf(built);
+      const shorter = rank.primary < keptRank.primary - HEIGHT_TIE_EPSILON_MM;
+      const tied = Math.abs(rank.primary - keptRank.primary) <= HEIGHT_TIE_EPSILON_MM;
+      if (shorter || (tied && rank.secondary < keptRank.secondary)) {
+        kept = built;
+        keptRank = rank;
+        // Throttled by real time — it paces the UI, not the search budget.
+        if (onProgress && Date.now() - lastReportAt >= PROGRESS_REPORT_INTERVAL_MS) {
+          lastReportAt = Date.now();
+          onProgress(built);
+        }
       }
       return true;
     },
   });
-  return compacted ? (verified ?? pass) : pass;
+  return kept;
 }
 
 /**
@@ -2002,11 +2017,9 @@ function compactEarlierSheets(
 }
 
 /**
- * Max extent actually occupied ALONG ONE AXIS, across EVERY sheet, measured
- * against each instance's TRUE (unsimplified) outline — the single
- * compactness number a competitor's own reported metric (e.g. "used
- * length") tracks, unlike the old tail-sheet-only `lastSheetUsedHeight`
- * this replaces. `axisIsWidth` picks X (for a landscape sheet's own
+ * Max extent actually occupied ALONG ONE AXIS, over the given sheets,
+ * measured against each instance's TRUE (unsimplified) outline — on one
+ * sheet, the "used length" a competitor reports. `axisIsWidth` picks X (for a landscape sheet's own
  * primary axis) or Y (portrait) — see `findBestFit`'s own `primaryOf`
  * comment for why this file threads that flag everywhere instead of ever
  * transforming coordinates. Deliberately `trueOutline`, not the cheaper
@@ -2046,13 +2059,26 @@ interface PassCost {
 /** Same tolerance philosophy as `HEIGHT_TIE_EPSILON_MM`, scaled to an area (mm²) instead of a length — absorbs float noise between two passes over the exact same unplaced set without masking a real difference. */
 const UNPLACED_AREA_TIE_EPSILON_MM2 = 1;
 
+/**
+ * The last sheet holding parts. Extents are ranked on it alone: earlier
+ * sheets are used whole, and taking the furthest extent over every sheet let
+ * a full first sheet set it, so layouts of a multi-sheet job all tied
+ * whatever their last sheet — the one whose offcut is kept.
+ */
+function lastUsedSheet(sheetsState: NfpSheetState[]): NfpSheetState[] {
+  const last = [...sheetsState].reverse().find((state) => state.placed.length > 0);
+  return last ? [last] : [];
+}
+
 function passCost(result: NfpPassResult, requested: number, axisIsWidth: boolean): PassCost {
+  const last = lastUsedSheet(result.sheetsState);
   return {
     unplaced: requested - result.placedCount,
     unplacedArea: result.unplacedInstances.reduce((sum, inst) => sum + inst.areaValue, 0),
-    sheets: result.sheetsState.length,
-    primaryExtent: totalUsedExtent(result.sheetsState, axisIsWidth),
-    secondaryExtent: totalUsedExtent(result.sheetsState, !axisIsWidth),
+    // Pull-forward empties sheets in place and they are dropped only at assembly.
+    sheets: result.sheetsState.filter((state) => state.placed.length > 0).length,
+    primaryExtent: totalUsedExtent(last, axisIsWidth),
+    secondaryExtent: totalUsedExtent(last, !axisIsWidth),
     gravity: areaWeightedMeanPrimary(result.sheetsState, axisIsWidth),
   };
 }
@@ -2524,8 +2550,14 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
   // output can never be worse than what this single pass alone would have
   // produced.
   const anchorPass = runPass('area-desc/pure-blf', areaDescOrdering, false);
+  // Compaction hands over every layout it keeps, and those can rank below
+  // what the sequence search already reported, so only a better one is passed on.
+  let reportedCost: PassCost | null = null;
   const report = (pass: NfpPassResult) => {
     if (!options?.onImprovement || pass.placedCount === 0) return;
+    const cost = passCost(pass, requested, axisIsWidth);
+    if (reportedCost && compareCost(cost, reportedCost) >= 0) return;
+    reportedCost = cost;
     options.onImprovement({
       sheets: pass.sheetsState
         .filter((state) => state.placements.length > 0)
