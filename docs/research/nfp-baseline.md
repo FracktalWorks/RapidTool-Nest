@@ -268,3 +268,16 @@ Compaction used to give a part carrying hole-nested parts only its current rotat
 | fixtures ×9, best of 4 × 72 s CPU | 731.6 | 732.8 |
 
 ESICUP instances have no holes, so they never reach the changed code.
+
+## Parts move into holes and pockets at the end of the search (#1494, 2026-12-09)
+
+`fillHolesAndPockets` runs once, after the sequence search and before the last sheet's compaction, using exact region placement (`nfp/containerFill.ts`). Three designs were measured against #1498 (equal work = 20 layouts / 150 attempts with the clock frozen; 72 s = 4 searches × 72 s CPU, last sheet in mm):
+
+| Design | Real 102-part, equal work (seeds 1–4) | Real 102-part, 72 s | fixtures ×9, 72 s |
+|---|---|---|---|
+| #1498 (no fill) | 764.5 / 742.6 / 746.6 / 742.7 | 811.5 / 839.7 / 813.4 / 838.1 | 742.1 / 742.6 / 837.3 / 732.8 |
+| Fill inside every search pass (holes + pockets) | 778.6 / 728.9 / 744.6 / 852.1 | 852.1 / 852.1 / 975.3 / 898.1 | 855.4 / 855.1 / 856.2 / 854.7 |
+| Exact holes during placement + end pass | 809.8 / 742.6 / 813.9 / 742.7 | 805.5 / 839.7 / 802.9 / 838.1 | 779.2 / 732.7 / 742.4 / 777.5 |
+| **End pass only (shipped)** | 764.5 / 742.6 / 746.6 / 742.7 | 811.5 / **809.9** / 813.4 / 838.1 | **721.1** / 742.6 / **779.8** / 732.8 |
+
+All rows include #1498's group turns. The fill-inside-every-pass row loses at 72 s because each pass gets slower and the parts it pulls into holes and pockets no longer depend on the order the search tries. The exact-holes-during-placement row fixes a real gap (a rounded hole on a tight sheet, #1499) but makes two seeds clearly worse at equal work. Fixtures benchmark for the shipped design: 842.5 (837.8–850.5) at 5/20 vs 839.9, 828.0 at 20/150 vs 828.0.
