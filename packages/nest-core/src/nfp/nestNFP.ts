@@ -83,7 +83,7 @@
  * quality improvement, even in that edge case.
  */
 import type { NestResult, NestSheet, Part, Placement, Point, Polygon, SheetConfig } from '../types';
-import { boundingBox, boundingBoxMin, area, rotateAbout, centroid, translate, pointInPolygon, polygonsCollide, convexHull, FLOAT_EPSILON_MM, CONTACT_TOLERANCE_MM } from '../geometry/polygon';
+import { boundingBox, boundingBoxMin, area, rotateAbout, centroid, translate, pointInPolygon, polygonsCollide, polygonsOverlap, convexHull, FLOAT_EPSILON_MM, CONTACT_TOLERANCE_MM } from '../geometry/polygon';
 import {
   effectiveSpacing,
   buildInstanceOrderings,
@@ -101,6 +101,7 @@ import { NfpCache, type SimplifiedShape } from './nfpConstruct';
 import { ensureClipper2ModuleLoaded, differencePolygons2, unionPolygons2, offsetPolygonOutwardMiter2, overlapWiderThan2 } from './clipper2Interop';
 import { getCollinearOverlap } from '../common-cut/commonCut';
 import { compactStrip, type CompactionItem, type CompactionShape } from './overlapCompaction';
+import { fillRegion, type FillCandidate, type FillObstacle } from './containerFill';
 
 interface Bbox {
   minX: number;
@@ -1623,6 +1624,202 @@ function compactSkylinePeaks(
   }
 }
 
+/** A part's regions other parts can sit in, in its own frame. */
+interface FillRegions {
+  holes: Polygon[];
+  /**
+   * Convex hull minus search outline, for a genuinely concave part — the
+   * space between a U's or an L's arms. Taken from the search outline (grown
+   * from the true one) because every later search and compaction keeps parts
+   * clear of that. A near-convex part is collision-checked as its hull, so
+   * nothing could sit there.
+   */
+  pockets: Polygon[];
+}
+
+/** The hosts carrying hole-nested parts on a sheet: each nested part's next non-nested placement. */
+function hostsCarryingChildren(state: NfpSheetState): Set<Placement> {
+  const carrying = new Set<Placement>();
+  let nextHost: Placement | undefined;
+  for (let i = state.placements.length - 1; i >= 0; i--) {
+    const p = state.placements[i];
+    if (!p.nestedInHoleOfPartId) nextHost = p;
+    else if (nextHost) carrying.add(nextHost);
+  }
+  return carrying;
+}
+
+/** Time the hole-and-pocket fill may run past the search's deadline, so a job whose budget is already spent still gets it. */
+const FILL_GRACE_MS = 1000;
+
+/**
+ * Moves placed parts into the holes and pockets of other placed parts, by
+ * exact placement (`fillRegion`). Run once, after the sequence search and
+ * before the last sheet's compaction, which then closes up the space the
+ * moves freed. Filling inside every search pass slowed each pass and made the
+ * order the search tries matter less, so the search found less
+ * (docs/research/nfp-baseline.md).
+ *
+ * A move can only help: a moved part stays inside its host's hole, or inside
+ * its host's bounding box, so no sheet reaches further, and the sheet a part
+ * leaves can only shrink or empty. Parts come from the last sheet first, largest first, and only ever
+ * move to the same or an earlier sheet. A part in a hole becomes the host's
+ * child (cut before it, moved and turned with it); a part in a pocket lies
+ * outside the host's outline, so it stays an ordinary placement. Mutates `pass`.
+ */
+function fillHolesAndPockets(
+  pass: NfpPassResult,
+  parts: Part[],
+  partsById: Map<string, Part>,
+  sheet: SheetConfig,
+  epsilon: number,
+  baseSimplifiedCache: Map<string, Polygon>,
+  nfpCache: NfpCache,
+  axisIsWidth: boolean,
+  now: () => number,
+  deadline: number,
+): void {
+  const stopAt = Math.max(deadline, now() + FILL_GRACE_MS);
+  const areas = parts.filter((p) => p.quantity > 0).map((p) => Math.abs(area(p.outline)));
+  if (areas.length === 0) return;
+  // A region smaller than the job's smallest part can never take anything.
+  const smallest = Math.min(...areas);
+  const big = (r: Polygon) => Math.abs(area(r)) >= smallest;
+  const regionsByPart = new Map<string, FillRegions>();
+  for (const part of parts) {
+    const search = getBaseSimplifiedOutline(part, epsilon, baseSimplifiedCache);
+    const holes = (part.holes ?? []).filter(big);
+    const pockets = instanceTemplateForPart(part).collisionIsConcave ? differencePolygons2([convexHull(search)], [search]).filter(big) : [];
+    if (holes.length > 0 || pockets.length > 0) regionsByPart.set(part.id, { holes, pockets });
+  }
+  if (regionsByPart.size === 0) return;
+
+  const sheets = pass.sheetsState;
+  const spacing = (a: boolean, b: boolean) => effectiveSpacing(a, b, sheet.spacing, sheet.bendClearance);
+  const reach = sheet.spacing + (sheet.bendClearance ?? 0);
+  const innerFitCache = new Map<string, Polygon[]>();
+  // A part moves at most once, so a pass can't shuffle the same part around.
+  const moved = new Set<Placement>();
+  const carryingBySheet = new Map<NfpSheetState, Set<Placement>>();
+  const carryingOn = (st: NfpSheetState) => {
+    let set = carryingBySheet.get(st);
+    if (!set) {
+      set = hostsCarryingChildren(st);
+      carryingBySheet.set(st, set);
+    }
+    return set;
+  };
+
+  for (let s = 0; s < sheets.length; s++) {
+    const state = sheets[s];
+    for (const host of state.placements.filter((p) => !p.nestedInHoleOfPartId && regionsByPart.has(p.partId))) {
+      if (!state.placements.includes(host)) continue;
+      const hostPart = partsById.get(host.partId)!;
+      const regions = regionsByPart.get(host.partId)!;
+      const pivot = centroid(hostPart.outline);
+      const toWorld = (r: Polygon) => translate(rotateAbout(r, host.rotationDeg, pivot), host.x, host.y);
+      const list = [
+        ...regions.holes.map((r, i) => ({ polygon: toWorld(r), inHole: true, key: `${host.partId}|h${i}|${host.rotationDeg}` })),
+        ...regions.pockets.map((r, i) => ({ polygon: toWorld(r), inHole: false, key: `${host.partId}|p${i}|${host.rotationDeg}` })),
+      ];
+      for (const region of list) {
+        if (now() >= stopAt) return;
+        const regionArea = Math.abs(area(region.polygon));
+        const box = outlineBbox(region.polygon);
+        // `placement` null: an instance the search placed nowhere — first in line, since placing it is the biggest gain.
+        const candidates: Array<{ placement: Placement | null; sheetIdx: number; inst: Instance }> = pass.unplacedInstances
+          .filter((inst) => inst.areaValue <= regionArea)
+          .map((inst) => ({ placement: null, sheetIdx: sheets.length, inst }));
+        for (let o = sheets.length - 1; o >= s; o--) {
+          const carrying = carryingOn(sheets[o]);
+          for (const [pi, p] of sheets[o].placements.entries()) {
+            if (p === host || p.nestedInHoleOfPartId || carrying.has(p) || moved.has(p)) continue;
+            // Already in this region: moving it only reshuffles the space it would be filling.
+            const pPlaced = sheets[o].placed[pi];
+            if (o === s && bboxesOverlap(pPlaced.bbox, box, 0) && polygonsOverlap(pPlaced.trueOutline, region.polygon)) continue;
+            const part = partsById.get(p.partId)!;
+            const inst: Instance = { partId: part.id, outline: part.outline, ...instanceTemplateForPart(part) };
+            if (inst.areaValue <= regionArea) candidates.push({ placement: p, sheetIdx: o, inst });
+          }
+        }
+        if (candidates.length === 0) continue;
+        candidates.sort((a, b) => b.sheetIdx - a.sheetIdx || b.inst.areaValue - a.inst.areaValue);
+
+        const hostPlaced = state.placed[state.placements.indexOf(host)];
+        const hostBox = outlineBbox(hostPlaced.trueOutline);
+        const obstacles: FillObstacle[] = state.placed
+          .filter((p) => p !== hostPlaced && bboxesOverlap(p.bbox, box, reach))
+          .map((p) => ({ key: p.partId, rotationDeg: p.rotationDeg, local: p.localSimplifiedOutline, x: p.dx, y: p.dy, hasBendLines: p.hasBendLines }));
+        const fillCandidates: FillCandidate[] = candidates.map((c) => ({
+          key: c.inst.partId,
+          outline: c.inst.outline,
+          searchOutline: getBaseSimplifiedOutline(partsById.get(c.inst.partId)!, epsilon, baseSimplifiedCache),
+          rotations: c.inst.rotations,
+          hasBendLines: c.inst.hasBendLines,
+        }));
+
+        fillRegion(region.polygon, fillCandidates, obstacles, {
+          spacing,
+          regionHasBendLines: hostPlaced.hasBendLines,
+          axisIsWidth,
+          innerFitCache,
+          frame: { key: region.key, dx: host.x, dy: host.y },
+          nfp: (stationary, moving, gap) => nfpCache.getOrCompute(
+            { partId: stationary.key, rotationDeg: stationary.rotationDeg, outline: stationary.local },
+            { partId: moving.key, rotationDeg: moving.rotationDeg, outline: moving.local },
+            gap,
+          ),
+          isClear: (i, x, y, rotationDeg) => {
+            const c = candidates[i];
+            // Its own current spot doesn't count; inside a hole, the host's outline covers the part.
+            const own = c.placement && c.sheetIdx === s ? state.placed[state.placements.indexOf(c.placement)] : undefined;
+            const others: NfpSheetState = { placed: state.placed.filter((q) => q !== own && (!region.inHole || q !== hostPlaced)), placements: [] };
+            const pivot = centroid(c.inst.outline);
+            const rotated = rotateAbout(c.inst.outline, rotationDeg, pivot);
+            const range = sheetBoundaryRange(rotateAbout(fillCandidates[i].searchOutline, rotationDeg, pivot), sheet.width, sheet.height);
+            if (!range || x < range.minX - FLOAT_EPSILON_MM || x > range.maxX + FLOAT_EPSILON_MM || y < range.minY - FLOAT_EPSILON_MM || y > range.maxY + FLOAT_EPSILON_MM) return false;
+            // A pocket's edge follows the host's grown search outline, so it can reach a hair past the host's
+            // true outline; inside the host's true box the move can't push any extent out.
+            if (!region.inHole) {
+              const b = outlineBbox(translate(rotated, x, y));
+              if (b.minX < hostBox.minX - FLOAT_EPSILON_MM || b.maxX > hostBox.maxX + FLOAT_EPSILON_MM || b.minY < hostBox.minY - FLOAT_EPSILON_MM || b.maxY > hostBox.maxY + FLOAT_EPSILON_MM) return false;
+            }
+            return verifyNoRealCollision(rotated, convexHull(rotated), c.inst.collisionIsConcave, c.inst.hasBendLines, x, y, others, sheet);
+          },
+          commit: ({ candidate, x, y, rotationDeg }) => {
+            const c = candidates[candidate];
+            if (c.placement) {
+              const origin = sheets[c.sheetIdx];
+              const at = origin.placements.indexOf(c.placement);
+              origin.placements.splice(at, 1);
+              origin.placed.splice(at, 1);
+            } else {
+              pass.unplacedInstances.splice(pass.unplacedInstances.indexOf(c.inst), 1);
+              pass.placedCount++;
+            }
+            const baseSimplified = getBaseSimplifiedOutline(partsById.get(c.inst.partId)!, epsilon, baseSimplifiedCache);
+            const placed = buildNfpPlacedInstance(c.inst.partId, rotationDeg, x, y, c.inst.outline, baseSimplified, c.inst.hasBendLines, c.inst.collisionIsConcave);
+            if (region.inHole) {
+              const placement: Placement = { partId: c.inst.partId, x, y, rotationDeg, nestedInHoleOfPartId: host.partId };
+              spliceSubNestResultsBeforeHosts(state, [{ placed, placement, insertBeforeHost: host }]);
+              moved.add(placement);
+              carryingOn(state).add(host);
+              const touched = pass.hostsAlreadyTouched.get(state);
+              if (touched) touched.add(host);
+              else pass.hostsAlreadyTouched.set(state, new Set([host]));
+            } else {
+              const placement: Placement = { partId: c.inst.partId, x, y, rotationDeg };
+              state.placements.push(placement);
+              state.placed.push(placed);
+              moved.add(placement);
+            }
+          },
+        });
+      }
+    }
+  }
+}
+
 /** An angle in degrees, as `[0, 360)`. */
 function normalizeDeg(deg: number): number {
   return ((deg % 360) + 360) % 360;
@@ -2614,19 +2811,25 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
   // SEQUENCE, Phase 3's scoring still decides placement quality within each
   // sequence it tries.
   let best = anchorPass;
+  const compactionSeed = options?.seed === undefined ? 1439 : options.seed ^ 0x5bd1e995;
+  const onCompacted = options?.onImprovement ? report : undefined;
   if (now() < deadline) {
     const concaveHostSeeds = buildConcaveHostSeeds(areaDescOrdering);
     const searchStart = now();
     const sequenceDeadline = searchStart + (deadline - searchStart) * SEQUENCE_SEARCH_BUDGET_SHARE;
     best = optimizeSequence(areaDescOrdering, anchorPass, requested, sequenceDeadline, (label, instances) => runPass(label, instances, true), axisIsWidth, concaveHostSeeds, options?.seed === undefined ? 42 : options.seed, now, options?.workLimits?.layouts, report);
-    const compactionSeed = options?.seed === undefined ? 1439 : options.seed ^ 0x5bd1e995;
-    const onCompacted = options?.onImprovement ? report : undefined;
     if (best.sheetsState.length > 1) {
       const compactionStart = now();
       const earlierDeadline = compactionStart + (deadline - compactionStart) * EARLIER_SHEETS_COMPACTION_SHARE;
       best = compactEarlierSheets(best, partsById, parts, usableSheet, epsilon, baseSimplifiedCache, nfpCache, axisIsWidth, earlierDeadline, compactionSeed, now, options?.workLimits?.compactionAttempts, onCompacted);
       best = { ...best, sheetsState: best.sheetsState.filter((state) => state.placements.length > 0) };
     }
+  }
+  // Runs even when the budget is spent (up to FILL_GRACE_MS past it): it runs once and can only help.
+  fillHolesAndPockets(best, parts, partsById, usableSheet, epsilon, baseSimplifiedCache, nfpCache, axisIsWidth, now, deadline);
+  best = { ...best, sheetsState: best.sheetsState.filter((state) => state.placements.length > 0) };
+  report(best);
+  if (now() < deadline) {
     best = compactSheet(best, best.sheetsState.length - 1, partsById, usableSheet, epsilon, baseSimplifiedCache, nfpCache, axisIsWidth, deadline, compactionSeed, now, options?.workLimits?.compactionAttempts, onCompacted);
   }
 
