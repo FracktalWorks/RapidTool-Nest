@@ -1623,6 +1623,11 @@ function compactSkylinePeaks(
   }
 }
 
+/** An angle in degrees, as `[0, 360)`. */
+function normalizeDeg(deg: number): number {
+  return ((deg % 360) + 360) % 360;
+}
+
 /** How far `compactSheet` may nudge a part that misses the spacing by more than `CONTACT_TOLERANCE_MM`, in mm — five times Clipper's 1 µm grid. */
 const COMPACTION_NUDGE_MM = 0.005;
 const COMPACTION_NUDGE_DIRECTIONS: Array<[number, number]> = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
@@ -1648,8 +1653,8 @@ const ORIGIN: Point = { x: 0, y: 0 };
  * returns a new pass with that sheet rebuilt — or `pass` itself when nothing
  * shorter was found or the result fails the true-outline check.
  *
- * A host carrying hole-nested children moves as one rigid group: translation
- * only, children shifted by the same delta, array order (child before host)
+ * A host carrying hole-nested children moves and turns as one rigid group:
+ * each child is re-posed with its host, array order (child before host)
  * untouched. Its outline already covers its holes in every NFP, so the
  * children never need their own overlap terms.
  */
@@ -1687,6 +1692,25 @@ function compactSheet(
     if (!hostOf.has(i)) return pass;
   }
 
+  // A host turns with its hole-nested children as one rigid group, so only to
+  // angles every child may take too. Locking hosts outright stopped earlier
+  // sheets shrinking: hosts are usually a sheet's biggest parts, and turning
+  // them is most of what compaction does there.
+  const groupRotations = (hostIdx: number): number[] => {
+    const host = sheetState.placements[hostIdx];
+    const children = [...hostOf]
+      .filter(([, h]) => h === hostIdx)
+      .map(([c]) => ({ deg: sheetState.placements[c].rotationDeg, allowed: instanceTemplateForPart(partsById.get(sheetState.placements[c].partId)!).rotations }));
+    const sameAngle = (a: number, b: number) => {
+      const d = Math.abs(normalizeDeg(a) - normalizeDeg(b));
+      return Math.min(d, 360 - d) < 1e-6;
+    };
+    return instanceTemplateForPart(partsById.get(host.partId)!).rotations.filter((deg) => {
+      const turn = deg - host.rotationDeg;
+      return children.every((c) => c.allowed.some((a) => sameAngle(a, c.deg + turn)));
+    });
+  };
+
   // How to build each item key's local shape at any rotation — memoised, so
   // every NFP request for a (key, rotation) pair hands `NfpCache` the
   // identical outline it requires.
@@ -1713,7 +1737,7 @@ function compactSheet(
     if (!part) return pass;
     const baseSimplified = getBaseSimplifiedOutline(part, epsilon, baseSimplifiedCache);
     const pivot = centroid(part.outline);
-    const rotations = hasChildren.has(i) ? [placement.rotationDeg] : [...instanceTemplateForPart(part).rotations];
+    const rotations = hasChildren.has(i) ? groupRotations(i) : [...instanceTemplateForPart(part).rotations];
     if (!rotations.includes(placement.rotationDeg)) rotations.push(placement.rotationDeg);
     // A near-convex part is collision-checked as its hull (`verifyNoRealCollision`),
     // so the overlap search must see the hull too, or it parks neighbours in
@@ -1757,16 +1781,27 @@ function compactSheet(
   const materialize = (compactedItems: CompactionItem[]): NfpPassResult | null => {
     // Rebuild every placement on the sheet in its original array order.
     const newPlacements: Placement[] = sheetState.placements.map((p) => ({ ...p }));
-    const delta = new Map<number, { dx: number; dy: number }>();
     compactedItems.forEach((item, k) => {
       const i = itemPlacementIdx[k];
       const old = sheetState.placements[i];
-      delta.set(i, { dx: item.x - old.x, dy: item.y - old.y });
       newPlacements[i] = { ...old, x: item.x, y: item.y, rotationDeg: item.shapes[item.shapeIdx].rotationDeg };
     });
+    // Each child keeps its pose relative to its host: turned about the host's
+    // pivot by the host's turn, then carried by the host's move.
     for (const [child, host] of hostOf) {
-      const d = delta.get(host)!;
-      newPlacements[child] = { ...sheetState.placements[child], x: sheetState.placements[child].x + d.dx, y: sheetState.placements[child].y + d.dy };
+      const oldHost = sheetState.placements[host];
+      const newHost = newPlacements[host];
+      const turn = newHost.rotationDeg - oldHost.rotationDeg;
+      const c = sheetState.placements[child];
+      const hostPivot = centroid(partsById.get(oldHost.partId)!.outline);
+      const childPivot = centroid(partsById.get(c.partId)!.outline);
+      const [moved] = rotateAbout([{ x: childPivot.x + c.x, y: childPivot.y + c.y }], turn, { x: hostPivot.x + oldHost.x, y: hostPivot.y + oldHost.y });
+      newPlacements[child] = {
+        ...c,
+        rotationDeg: normalizeDeg(c.rotationDeg + turn),
+        x: moved.x + newHost.x - oldHost.x - childPivot.x,
+        y: moved.y + newHost.y - oldHost.y - childPivot.y,
+      };
     }
     const newPlaced = newPlacements.map((p, i) => {
       const part = partsById.get(p.partId)!;
@@ -1794,18 +1829,24 @@ function compactSheet(
         // a true gap can still miss the spacing by more than
         // CONTACT_TOLERANCE_MM (which `fits` already allows). One such pair
         // used to discard the whole compacted layout; a nudge of a few µm
-        // clears it, and a part that needs more fails as before. Hosts carry
-        // nested children, so they aren't nudged.
-        if (hasChildren.has(i)) return null;
+        // clears it, and a part that needs more fails as before.
         const base = p;
         const nudge = COMPACTION_NUDGE_DIRECTIONS.find(([ux, uy]) => fits(base, base.dx + ux * COMPACTION_NUDGE_MM, base.dy + uy * COMPACTION_NUDGE_MM, localTrue, localHull));
         if (!nudge) return null;
-        const x = p.dx + nudge[0] * COMPACTION_NUDGE_MM;
-        const y = p.dy + nudge[1] * COMPACTION_NUDGE_MM;
+        const ndx = nudge[0] * COMPACTION_NUDGE_MM;
+        const ndy = nudge[1] * COMPACTION_NUDGE_MM;
         const part = partsById.get(p.partId)!;
-        p = buildNfpPlacedInstance(p.partId, p.rotationDeg, x, y, part.outline, getBaseSimplifiedOutline(part, epsilon, baseSimplifiedCache), p.hasBendLines, p.collisionIsConcave);
+        p = buildNfpPlacedInstance(p.partId, p.rotationDeg, p.dx + ndx, p.dy + ndy, part.outline, getBaseSimplifiedOutline(part, epsilon, baseSimplifiedCache), p.hasBendLines, p.collisionIsConcave);
         newPlaced[i] = p;
-        newPlacements[i] = { ...newPlacements[i], x, y };
+        newPlacements[i] = { ...newPlacements[i], x: p.dx, y: p.dy };
+        // A host's children move with it by the same few µm.
+        for (const [child, host] of hostOf) {
+          if (host !== i) continue;
+          const c = newPlacements[child];
+          const childPart = partsById.get(c.partId)!;
+          newPlacements[child] = { ...c, x: c.x + ndx, y: c.y + ndy };
+          newPlaced[child] = buildNfpPlacedInstance(c.partId, c.rotationDeg, c.x + ndx, c.y + ndy, childPart.outline, getBaseSimplifiedOutline(childPart, epsilon, baseSimplifiedCache), newPlaced[child].hasBendLines, newPlaced[child].collisionIsConcave);
+        }
       }
       free.placed.push(p);
       free.placements.push(newPlacements[i]);
