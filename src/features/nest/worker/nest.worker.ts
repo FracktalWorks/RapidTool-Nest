@@ -28,11 +28,12 @@ ctx.onmessage = async (event) => {
     // `nestNFP` is async (its own `clipper2-wasm` module load), `nestBLF`
     // isn't — `await` on a plain, already-resolved value is a no-op, so this
     // handles both without branching on which path was taken.
-    const { parts, sheet, algorithm, seed } = event.data;
+    const { parts, sheet, algorithm, seed, squeezeAxis } = event.data;
     let stopReason: NestStopReason = 'converged';
     const result = algorithm === 'nfp'
       ? await nestNFP(parts, sheet, {
         seed,
+        squeezeAxis,
         onFinish: (reason) => {
           stopReason = reason;
         },

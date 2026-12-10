@@ -350,3 +350,35 @@ Single wall-clock samples per seed swing widely (fixtures ×3's 125 mm at 10 s i
 | 3 s | 76.59% | 85.93% | 75.47% | 62.94% | 9.3 s |
 
 (jakobs1 89.03% and shapes1 69.57% at all three.) 3 s loses clearly; 5 s saves about a third of the time for ≈0.4 points of density. Kept at 10 s — waste comes first.
+
+## Squeeze direction chosen for the larger offcut (#1490, 2026-12-10)
+
+Both engines used to pack along one fixed axis: `nestNFP` along the sheet's longer side, `nestBLF` always along its height (the short side on a landscape sheet). Now both axes are tried and the layout leaving the larger offcut is kept, the width (a full-height offcut) on a tie. Layouts packed along different axes rank by offcut, because their used lengths don't compare (`compareNestResultCosts`).
+
+`nestBLF`, one run per axis (1250 × 2500, spacing 3, border 5; last-sheet offcut in m²):
+
+| Job | Parts | Along the height | Along the width |
+|---|---|---|---|
+| Fixtures | 17 | 1 sheet, 1.820 | 1 sheet, 1.486 |
+| Real 34-part | 34 | 1 sheet, 0.405 | 2 sheets |
+| MS 1.2 | 13 | 1 sheet, 1.261 | 1 sheet, **1.804** |
+| MS 1.5 | 10 | 3 sheets | **2 sheets** |
+| Real ×30 | 1,020 | 27 sheets, 104 s | 27 sheets, 127 s |
+
+The direction decides whole sheets for `nestBLF`, and both runs take the same time, so it tries both up to `MULTI_START_INSTANCE_LIMIT` (300 instances) and packs along the longer side above it, where a second run would double the longest wait of any job.
+
+`nestNFP`, equal work (20/150, clock frozen): the first pass's offcut does not predict which axis ends better — it picked the wrong one on the real 34-part and MS 1.2 jobs — so the choice can't be made after the first pass. The parallel searches split instead: every other one packs along the shorter side (`runNestInWorker`). Old pool (all searches along the longer side, seeds default/1/2/3) against the new one (longer side: default, 2; shorter side: default, 3), best picked as the app picks it:
+
+| Job (1250 × 2500) | 4 searches, old → new | 2 searches, old → new |
+|---|---|---|
+| Fixtures (17) | 2.109 → 2.109 | 2.106 → 2.104 |
+| Fixtures ×3 (51) | 1 sheet, 0.140 → same | 1 sheet, 0.000 → 0.000 (width) |
+| Real 34-part | 0.809 → 0.809 | 0.795 → 0.795 |
+| MS 1.2 (13) | 2.103 → 2.103 | 2.103 → 2.103 |
+| MS 1.5 (10) | 2 sheets, 0.765 → **0.816** | 0.622 → **0.706** |
+| MS 2 (2) | 2.653, tie → width | same |
+| Acrylic (8) | 2.900 → 2.900 | 2.900 → 2.900 |
+| MS 1.5 ×3 (30) | 6 sheets, 0.816 → 0.816 (width) | same |
+| MS 1.2 ×4 (52) | 2 sheets, 2.097 → **2.472** | 1.835 → **2.472** |
+
+No job lost a sheet. The one loss is fixtures with two searches, 0.002 m², the second seed's gain given up. A single search (jobs over 300 instances, or a 2–3-thread machine) still packs along the longer side only. The ESICUP benchmark now pins `squeezeAxis` to the longer side, so its density numbers stay comparable with the tables above.

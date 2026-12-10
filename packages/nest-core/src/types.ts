@@ -123,6 +123,8 @@ export interface NestResult {
   requested: number;
   placed: number;
   failureReason?: 'plate_too_small' | 'no_solution' | null;
+  /** The axis the layout was packed along. Absent on a result rebuilt from a re-imported DXF; read it with `resultSqueezeAxis`. */
+  squeezeAxis?: SqueezeAxis;
 }
 
 /**
@@ -132,3 +134,11 @@ export interface NestResult {
  * cut a stage short while it might still have improved.
  */
 export type NestStopReason = 'converged' | 'time_limit';
+
+/**
+ * The sheet axis a nest packs along — the one whose used length it shortens.
+ * `width`: parts fill from the left edge and the offcut is a full-height strip
+ * on the right (a vertical cut). `height`: parts fill from the bottom and the
+ * offcut is a full-width strip at the top (a horizontal cut).
+ */
+export type SqueezeAxis = 'width' | 'height';

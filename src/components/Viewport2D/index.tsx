@@ -80,17 +80,19 @@ export function Viewport2D() {
   const sheetsCount = result?.sheets.length ?? 0;
   const sheetIndex = Math.min(requestedSheetIndex, Math.max(0, sheetsCount - 1));
   const currentSheet = result?.sheets[sheetIndex] ?? null;
+  const squeezeAxis = result?.squeezeAxis;
 
   const currentSheetMetrics = useMemo(() => {
     if (!currentSheet) return null;
-    return calculateSheetMetrics(currentSheet, sheetIndex, {
+    const config = {
       width: sheet.width,
       height: sheet.height,
       spacing: sheet.spacing,
       borderGap: sheet.borderGap,
       sheetCount: sheet.sheetCount ?? 1,
-    });
-  }, [currentSheet, sheetIndex, sheet]);
+    };
+    return calculateSheetMetrics(currentSheet, sheetIndex, config, squeezeAxis);
+  }, [currentSheet, sheetIndex, sheet, squeezeAxis]);
 
   // Selector, not a whole-store subscription — `useRemnantStore` also holds
   // `savedRemnants` (unused here), which changes independently of overlay

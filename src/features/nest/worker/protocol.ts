@@ -3,7 +3,7 @@
  * from the worker/client files themselves so both sides import the same
  * types without importing each other.
  */
-import type { NestResult, NestResultCost, NestStopReason, Part, SheetConfig } from '@rapidtool/nest-core';
+import type { NestResult, NestResultCost, NestStopReason, Part, SheetConfig, SqueezeAxis } from '@rapidtool/nest-core';
 
 export interface NestRequest {
   parts: Part[];
@@ -12,6 +12,8 @@ export interface NestRequest {
   algorithm?: 'blf' | 'nfp';
   /** `nestNFP` only — see `NestNFPOptions.seed`. Omitted keeps the default search streams. */
   seed?: number;
+  /** `nestNFP` only — see `NestNFPOptions.squeezeAxis`. `nestBLF` compares both axes itself. */
+  squeezeAxis?: SqueezeAxis;
 }
 
 export type NestWorkerResponse =

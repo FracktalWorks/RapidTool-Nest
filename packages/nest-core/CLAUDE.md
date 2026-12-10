@@ -28,6 +28,7 @@ If a WASM engine is adopted later (`docs/PRD.md` §9.2 flags this as the v1.1 qu
 | SVG export (`export/svgWriter`) | Cut-ready, multi-layer SVG export mirroring the DXF writer's layer/tab/common-cut handling. |
 | Polygon utils | Area, bounding box, rotation, translation, containment/overlap checks — 2D-native, no `THREE.*` types. |
 | `nestBLF` (v1) | Bottom-left-fill heuristic, axis-aligned bbox collision, 0°/90°/180°/270° rotation options, guillotine column splitting for parts whose width can never share a shelf with themselves. |
+| `algorithms/squeezeAxis` | Which axis a layout packs along (`SqueezeAxis`). `nestBLF` only packs along its sheet's height, so it packs along the width by nesting the job on the sheet turned a quarter turn (`turnedJob`) and mapping the result back (`unturnResult`); `nestNFP` packs along either axis natively (`NestNFPOptions.squeezeAxis`). `compareNestResultCosts` ranks layouts packed along different axes by the offcut they leave, the width winning a tie. |
 | `holeSubNest` | Post-pass `nestBLF` calls per sheet: places instances the main pass couldn't fit anywhere into the interior holes of instances it *did* place (e.g. small brackets inside a plate's big central cutout). Exact-polygon containment + clearance, not bbox-approximate. |
 | `remnant/remnant` | Guillotine offcut/remnant rectangle calculation per sheet, plus a standalone remnant DXF export. |
 | `common-cut/commonCut` + `common-cut/commonCutWriter` | Shared-edge (common-line-cut) detection between adjacent placements, and decomposing a part's outline into the open polylines that still need their own cut once shared seams are removed. |
@@ -53,6 +54,8 @@ interface NestResult {
   requested: number;
   placed: number;
   failureReason?: 'plate_too_small' | 'no_solution' | null;
+  /** The axis the layout was packed along. Both engines set it. A result rebuilt from a re-imported DXF doesn't: `resultSqueezeAxis` reads it as the longer side, and the app's metrics read it from the remnant's first cut. */
+  squeezeAxis?: 'width' | 'height';
 }
 ```
 
