@@ -1062,7 +1062,7 @@ async function runEndToEndTests() {
     // Deliberately an EXACT fit (sheet dims == host bbox dims) — this makes
     // the host's own `sheetBoundaryRange` degenerate (zero width/height),
     // which previously broke the ray-casting containment check (see
-    // `nestNFP.ts`'s `skipContainmentCheck`) — kept exact on purpose so this
+    // `placement.ts`'s `skipContainmentCheck`) — kept exact on purpose so this
     // test still exercises that real edge case, not a padded-around one.
     const nfpRescueSheet: SheetConfig = { width: 40, height: 40, spacing: 3, borderGap: 0, sheetCount: 1 };
 

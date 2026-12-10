@@ -17,7 +17,7 @@
  * `finally` block, so an early return or a thrown error can't skip cleanup.
  *
  * `unionPolygons2`/`differencePolygons2` (below) are a later addition,
- * migrating `nestNFP.ts`'s `findBestFit` hot-path call (previously
+ * migrating `findBestFit`'s (`placement.ts`) hot-path call (previously
  * `clipperInterop.ts`'s `unionPolygons`/`differencePolygons`) once profiling
  * on a real 33-instance job showed it costing ~5000ms of a 15s budget — this
  * file's original "~0.5s, not the dominant cost" assumption about that call
@@ -248,7 +248,7 @@ function toPaths64(Module: MainModule, scope: Clipper2Scope, polygons: Polygon[]
 
 /**
  * Union of every input path under `NonZero` fill — drop-in replacement for
- * `clipperInterop.ts`'s `unionPolygons` at `nestNFP.ts`'s `findBestFit` hot
+ * `clipperInterop.ts`'s `unionPolygons` at `placement.ts`'s `findBestFit` hot
  * path. `UnionSelf64` (not `Union64`) matches that function's own shape: one
  * subject set, no separate clip set, exactly like `clipper-lib`'s single
  * `AddPaths(..., ptSubject)` + `ctUnion` call it replaces.
@@ -264,7 +264,7 @@ export function unionPolygons2(paths: Polygon[]): Polygon[] {
 
 /**
  * `subject` minus `clip` under `NonZero` fill on both sides — drop-in
- * replacement for `clipperInterop.ts`'s `differencePolygons` at `nestNFP.ts`'s
+ * replacement for `clipperInterop.ts`'s `differencePolygons` at `placement.ts`'s
  * `findBestFit` hot path (carves the forbidden NFP region out of the
  * sheet-boundary rectangle, leaving the feasible region).
  *

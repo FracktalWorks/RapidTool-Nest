@@ -64,7 +64,7 @@ function pointToLineDistance(p: Point, a: Point, b: Point): number {
  *
  * `expectedOffset` (default `0`, common-cut's own case — a shared seam, not a
  * gap) generalizes "collinear" to "parallel at a known perpendicular
- * distance": `nestNFP.ts`'s edge-alignment scoring reuses this exact
+ * distance": `nfp/edgeAlign.ts`'s edge-alignment scoring reuses this exact
  * function to find candidate/neighbor edges running flush at clearance
  * distance apart (`effectiveSpacing`), not touching at zero. `pointToLineDistance`
  * is unsigned, so this works regardless of which side of line A offsets B —

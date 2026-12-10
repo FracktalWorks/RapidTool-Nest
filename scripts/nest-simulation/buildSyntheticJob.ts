@@ -2,8 +2,8 @@
  * Assembles a synthetic nesting job — a `Part[]` mixing every shape family
  * in shapeCatalog.ts at varied sizes/quantities/mirror-pairs — for the
  * nest-simulation tool. Deterministic (seeded PRNG) so a given seed always
- * reproduces the exact same job, same reasoning as nestNFP.ts's own
- * `mulberry32(42)` use for repeatable benchmarks.
+ * reproduces the exact same job, same reasoning as the engine's own
+ * `mulberry32(42)` (`nfp/sequenceSearch.ts`) use for repeatable benchmarks.
  */
 import type { Part, Polygon } from '../../packages/nest-core/src/types';
 import { boundingBox } from '../../packages/nest-core/src/geometry/polygon';
@@ -23,7 +23,7 @@ import {
   mirrorHorizontal,
 } from './shapeCatalog';
 
-// mulberry32 — not exported from nest-core (nestNFP.ts's copy is module-local),
+// mulberry32 — not exported from nest-core (`nfp/sequenceSearch.ts`'s copy is module-local),
 // so duplicated here rather than reaching into that package's internals for
 // a one-function PRNG. Same algorithm, same determinism guarantee.
 function mulberry32(seed: number): () => number {

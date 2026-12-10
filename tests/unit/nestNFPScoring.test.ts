@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { scoreCandidate, buildConcaveHostSeeds, outlineAlignmentSegments, computeAlignedEdgeLength } from '../../packages/nest-core/src/nfp/nestNFP';
+import { scoreCandidate } from '../../packages/nest-core/src/nfp/placement';
+import { buildConcaveHostSeeds } from '../../packages/nest-core/src/nfp/sequenceSearch';
+import { outlineAlignmentSegments, computeAlignedEdgeLength } from '../../packages/nest-core/src/nfp/edgeAlign';
 import type { Instance } from '../../packages/nest-core/src/algorithms/placementUtils';
 
 /**
