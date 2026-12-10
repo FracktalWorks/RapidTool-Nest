@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { calculateSheetRemnant, type RemnantRect, type SheetRemnant } from '../../packages/nest-core/src/remnant/remnant';
+import { calculateSheetRemnant, remnantAreaOfBoxes, stairArea, type RemnantRect, type SheetRemnant } from '../../packages/nest-core/src/remnant/remnant';
 import type { NestSheet, Polygon, SheetConfig } from '../../packages/nest-core/src/types';
 
 function rect(w: number, h: number): Polygon {
@@ -102,5 +102,43 @@ describe('calculateSheetRemnant', () => {
     expect(r.primaryRemnant).toMatchObject({ width: 1250, height: 2500 });
     expect(r.secondaryRemnant).toBeNull();
     expect(r.cuts).toHaveLength(0);
+  });
+});
+
+describe('remnantAreaOfBoxes', () => {
+  it('gives the area calculateSheetRemnant cuts, from the parts\' boxes alone', () => {
+    const l = layout([
+      { id: 'tall', w: 460, h: 410, x: 0, y: 0 },
+      { id: 'bar', w: 510, h: 25, x: 470, y: 0 },
+      { id: 'bar2', w: 510, h: 25, x: 470, y: 30 },
+      { id: 'clip', w: 60, h: 60, x: 990, y: 0 },
+    ]);
+    const r = calculateSheetRemnant(l.sheet, 0, SHEET, l.get, 0)!;
+    expect(remnantAreaOfBoxes(l.boxes, SHEET)).toBeCloseTo(r.totalRemnantAreaMM2);
+    expect(remnantAreaOfBoxes(l.boxes, SHEET, true)).toBeCloseTo(calculateSheetRemnant(l.sheet, 0, SHEET, l.get, 0, true)!.totalRemnantAreaMM2);
+  });
+
+  it('counts an empty sheet whole', () => {
+    expect(remnantAreaOfBoxes([], SHEET)).toBe(SHEET.width * SHEET.height);
+  });
+});
+
+describe('stairArea', () => {
+  it('is the union of the rectangles from the origin to each part\'s far corner', () => {
+    // [0,460]×[0,410] ∪ [0,980]×[0,55]: 460 × 410 + (980 − 460) × 55.
+    const boxes = [
+      { minX: 0, minY: 0, maxX: 460, maxY: 410 },
+      { minX: 470, minY: 0, maxX: 980, maxY: 25 },
+      { minX: 470, minY: 30, maxX: 980, maxY: 55 },
+      { minX: 100, minY: 100, maxX: 300, maxY: 300 },
+    ];
+    expect(stairArea(boxes)).toBeCloseTo(460 * 410 + 520 * 55);
+  });
+
+  it('drops when a part beside a tall one settles lower, though the two remnant pieces may not change', () => {
+    const tall = { minX: 0, minY: 0, maxX: 460, maxY: 410 };
+    const floating = { minX: 470, minY: 60, maxX: 980, maxY: 85 };
+    const settled = { minX: 470, minY: 0, maxX: 980, maxY: 25 };
+    expect(stairArea([tall, settled])).toBeLessThan(stairArea([tall, floating]));
   });
 });

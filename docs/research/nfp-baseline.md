@@ -281,3 +281,32 @@ ESICUP instances have no holes, so they never reach the changed code.
 | **End pass only (shipped)** | 764.5 / 742.6 / 746.6 / 742.7 | 811.5 / **809.9** / 813.4 / 838.1 | **721.1** / 742.6 / **779.8** / 732.8 |
 
 All rows include #1498's group turns. The fill-inside-every-pass row loses at 72 s because each pass gets slower and the parts it pulls into holes and pockets no longer depend on the order the search tries. The exact-holes-during-placement row fixes a real gap (a rounded hole on a tight sheet, #1499) but makes two seeds clearly worse at equal work. Fixtures benchmark for the shipped design: 842.5 (837.8–850.5) at 5/20 vs 839.9, 828.0 at 20/150 vs 828.0.
+
+## The last sheet is settled for its offcut (#1496, 2026-12-10)
+
+Once one part fixes the used length (the 27-part acrylic job's U), compaction stops at that length and nothing ranks where the other parts go: the search ranked equal-length layouts by the extent across, which preferred the bars and L-brackets strung out at heights up to ~150 mm beside the U over the same parts stacked low. Offcut is measured with the stepped remnant (#1495, machine-cut) on the last sheet; "stair" is the area no staircase cut from the far corner reaches (`stairArea`), which changes when a part leaves a step the two remnant pieces don't use.
+
+`settleLastSheet` runs after `compactSkylinePeaks` and re-places, keeping a move only if the last sheet is no longer (1 mm band) and its offcut (then stair) improves: a part on the stair alone; it with its shadow (the parts beneath it); then the band — every part the length-setting parts don't cover — re-packed whole, largest first. Each part goes to the candidate leaving the best offcut, or else the lowest one (`findBestFit`'s `preferBy`); neither rule alone won on both jobs below. `compareCost`, compaction's kept layout and `compareNestResultCosts` rank the offcut inside the length band, ahead of the extent across.
+
+Acrylic job (20 s budget, last sheet offcut in m², seeds default/1/2/3):
+
+| Design | Offcut |
+|---|---|
+| #1494 (base) | 2.805 / 2.805 / 2.805 / 2.805 |
+| Single-part settle, engine's own spot | 2.839 (all seeds) |
+| + shadow groups | 2.855 (all seeds) |
+| + lowest-spot placement | 2.877 (all seeds) |
+| Offcut ranked ahead of length (`compareCost`) | 2.855 on the default seed: kept a layout 29 mm longer for a 0.001 m² larger offcut |
+| Search steered by offcut (`searchCompare`) | fixtures ×9 at equal work: 2 of 4 seeds worse (2.2937, 2.2244 vs 2.3071) |
+| **Shipped** (length band, then offcut; both placement rules; band re-pack) | 2.872 / 2.871 / 2.872 / 2.877 |
+
+A synthetic job of generic shapes (U, rounded bars and strips, L brackets; `tests/unit/nestNFPSettle.test.ts`): #1494 leaves the parts beside the U in a band 125 mm high (offcut 2.826 m²); shipped 65 mm (2.873 m²). Single-part and shadow moves alone reached 91 mm: two bars blocked each other by 1–2 mm of spacing until the brackets beside them moved too, which only the band re-pack does.
+
+Equal work (20 layouts / 150 attempts, seeds 1–4), same placed and sheets everywhere:
+
+| Job | #1494 last sheet (mm) / offcut (m²) | Shipped |
+|---|---|---|
+| Real 102-part | 764.5 / 742.6 / 746.6 / 742.7 — 2.1631 / 2.1905 / 2.1855 / 2.1903 | 763.2 / 741.8 / 745.7 / 741.4 — 2.1648 / 2.1915 / 2.1867 / 2.1920 |
+| fixtures ×9 | 608.2 × 1101.1 all seeds — 2.3071 / 2.3071 / 2.2937 / 2.3071 | identical |
+
+Fixtures benchmark: 839.9 (837.8–842.7) at 5/20 vs 842.5, 827.5 (827.0–828.4) at 20/150 vs 828.0. CPU unchanged. A 680-part job with no budget left: the run ends 3.7 s after the first layout (2.8 s before; each end pass may run 1 s past the deadline).

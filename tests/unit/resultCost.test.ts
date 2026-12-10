@@ -54,18 +54,28 @@ describe('compareNestResultCosts', () => {
     expect(compareNestResultCosts({ ...short, sheets: 2 }, { ...long, sheets: 1 })).toBeGreaterThan(0);
   });
 
-  it('breaks a used-length tie on the extent across — the layout kept together beats the one strung over the sheet', () => {
+  it('ranks the layout kept together above the one strung over the sheet', () => {
     const together = nestResultCost(result([{ partId: 'bar', x: 0, y: 0, rotationDeg: 0 }, { partId: 'bar', x: 0, y: 30, rotationDeg: 0 }]), [bar], portrait);
-    // Half a millimetre shorter — inside the tie band, so the extent across decides.
+    // Half a millimetre shorter, but the second bar blocks the full-height piece beside the first.
     const strung = nestResultCost(result([{ partId: 'bar', x: 0, y: 0, rotationDeg: 0 }, { partId: 'bar', x: 380, y: 29.5, rotationDeg: 0 }]), [bar], portrait);
     expect(compareNestResultCosts(together, strung)).toBeLessThan(0);
     expect(compareNestResultCosts(strung, together)).toBeGreaterThan(0);
   });
 
-  it('lets a used length shorter by more than the tie band win however wide it is', () => {
+  it('lets a used length shorter by more than the tie band win, even leaving a smaller offcut', () => {
     const wideShort = nestResultCost(result([{ partId: 'bar', x: 0, y: 0, rotationDeg: 0 }, { partId: 'bar', x: 380, y: 0, rotationDeg: 0 }]), [bar], portrait);
     const narrowLong = nestResultCost(result([{ partId: 'bar', x: 0, y: 0, rotationDeg: 0 }, { partId: 'bar', x: 0, y: 30, rotationDeg: 0 }]), [bar], portrait);
+    // Cut margin 5 mm. Side by side: one piece above, 500 × 975. Stacked: 395 × 1000 beside, 105 × 945 above.
+    expect(wideShort.offcutArea).toBeCloseTo(487_500);
+    expect(narrowLong.offcutArea).toBeCloseTo(494_225);
     expect(compareNestResultCosts(wideShort, narrowLong)).toBeLessThan(0);
+  });
+
+  it('within the length band, ranks by the offcut, then the stair area, then the extent across', () => {
+    const low = nestResultCost(result([{ partId: 'bar', x: 0, y: 0, rotationDeg: 0 }, { partId: 'bar', x: 0, y: 30, rotationDeg: 0 }]), [bar], portrait);
+    expect(compareNestResultCosts({ ...low, offcutArea: low.offcutArea + 500, usedLength: low.usedLength + 0.5, usedAcross: low.usedAcross + 100 }, low)).toBeLessThan(0);
+    expect(compareNestResultCosts({ ...low, stairArea: low.stairArea - 500, usedAcross: low.usedAcross + 100 }, low)).toBeLessThan(0);
+    expect(compareNestResultCosts({ ...low, offcutArea: low.offcutArea + 50, usedAcross: low.usedAcross - 1 }, low)).toBeLessThan(0);
   });
 
   it('compares multi-sheet layouts by their last sheet', () => {
