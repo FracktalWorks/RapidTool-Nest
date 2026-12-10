@@ -22,7 +22,7 @@
  * layout any of them had reported so far, so stopping a long search early
  * still keeps its progress.
  */
-import { compareNestResultCosts, type NestResult, type NestResultCost, type SheetConfig } from '@rapidtool/nest-core';
+import { compareNestResultCosts, type NestResult, type NestResultCost, type NestStopReason, type SheetConfig } from '@rapidtool/nest-core';
 import { nfpSearchCount } from '@/utils/nestRouting';
 import { collapseRigidGroups, type NestablePart } from '@/utils/rigidGroups';
 import type { NestRequest, NestWorkerResponse } from './protocol';
@@ -31,6 +31,12 @@ export interface NestRun {
   promise: Promise<NestResult>;
   /** Stops every worker; returns the best layout reported so far, or `null` if none yet. */
   cancel: () => NestResult | null;
+  /**
+   * Why the finished run ended: `time_limit` if any search was cut short by
+   * its budget, `converged` if every one stopped improving on its own. `null`
+   * until the promise resolves, after Stop, or when a search failed.
+   */
+  stopReason: () => NestStopReason | null;
 }
 
 function logicalCores(): number {
@@ -59,6 +65,9 @@ export function runNestInWorker(
   const count = algorithm === 'nfp' ? nfpSearchCount(requested, logicalCores()) : 1;
   const workers: Worker[] = [];
   let settled = false;
+  let stopReason: NestStopReason | null = null;
+  let resolved = false;
+  let anyFailed = false;
   // Best layout seen from any worker, progress or final. Equal costs go to
   // the lower worker index, so the pick doesn't depend on arrival order.
   let best: { result: NestResult; cost: NestResultCost; index: number } | null = null;
@@ -90,7 +99,10 @@ export function runNestInWorker(
       if (pending > 0 || settled) return;
       settled = true;
       terminateAll();
-      if (best) resolve(expand(best.result));
+      if (best) {
+        resolved = true;
+        resolve(expand(best.result));
+      }
       else reject(new Error(firstError ?? 'Nest worker failed unexpectedly.'));
     };
 
@@ -107,8 +119,10 @@ export function runNestInWorker(
         worker.terminate();
         if (data.type === 'success') {
           offer(data.result, data.cost, i);
+          stopReason = stopReason === 'time_limit' || data.stopReason === 'time_limit' ? 'time_limit' : 'converged';
         } else {
           firstError ??= data.message;
+          anyFailed = true;
         }
         finishOne();
       };
@@ -117,6 +131,7 @@ export function runNestInWorker(
         answered = true;
         worker.terminate();
         firstError ??= event.message || 'Nest worker failed unexpectedly.';
+        anyFailed = true;
         finishOne();
       };
       const request: NestRequest = { parts: nestParts, sheet: cleanSheet, algorithm, seed: i === 0 ? undefined : i };
@@ -133,5 +148,5 @@ export function runNestInWorker(
     return kept ? expand(kept.result) : null;
   };
 
-  return { promise, cancel };
+  return { promise, cancel, stopReason: () => (resolved && !anyFailed ? stopReason : null) };
 }

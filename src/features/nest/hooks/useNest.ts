@@ -95,6 +95,8 @@ export function useNest() {
     // runs its own independent instance, so `Viewport2D`'s preview pass
     // needs a shared flag to pause against, not this instance's own status.
     useNestStore.getState().setIsNesting(true);
+    useNestStore.getState().setRunFinish(null);
+    const startedAt = performance.now();
     try {
       // Resolved here, not by each caller — every button that starts a full
       // run (Nest step, Viewport2D's banners, Review's re-nest) goes through
@@ -188,6 +190,8 @@ export function useNest() {
         setError(`No solution found, ${result.placed} of ${result.requested} parts placed.`);
         return false;
       }
+      const stopReason = run.stopReason();
+      if (stopReason) useNestStore.getState().setRunFinish({ reason: stopReason, seconds: (performance.now() - startedAt) / 1000 });
       setStatus('success');
       return true;
     } catch (err) {

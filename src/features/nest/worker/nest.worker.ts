@@ -13,6 +13,7 @@
  * worth a second tsconfig just for this one file.
  */
 import { nestBLF, nestNFP, nestResultCost } from '@rapidtool/nest-core';
+import type { NestStopReason } from '@rapidtool/nest-core';
 import type { NestRequest, NestWorkerResponse } from './protocol';
 
 interface DedicatedWorkerScope {
@@ -28,13 +29,17 @@ ctx.onmessage = async (event) => {
     // isn't — `await` on a plain, already-resolved value is a no-op, so this
     // handles both without branching on which path was taken.
     const { parts, sheet, algorithm, seed } = event.data;
+    let stopReason: NestStopReason = 'converged';
     const result = algorithm === 'nfp'
       ? await nestNFP(parts, sheet, {
         seed,
+        onFinish: (reason) => {
+          stopReason = reason;
+        },
         onImprovement: (progress) => ctx.postMessage({ type: 'progress', result: progress, cost: nestResultCost(progress, parts, sheet) }),
       })
       : nestBLF(parts, sheet);
-    ctx.postMessage({ type: 'success', result, cost: nestResultCost(result, parts, sheet) });
+    ctx.postMessage({ type: 'success', result, cost: nestResultCost(result, parts, sheet), stopReason });
   } catch (err) {
     ctx.postMessage({ type: 'error', message: err instanceof Error ? err.message : String(err) });
   }

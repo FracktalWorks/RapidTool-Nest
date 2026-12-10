@@ -8,6 +8,10 @@ import { estimateRequiredSheets } from '@/utils/sheetCalculation';
 import { NFP_AUTO_ROUTE_MAX_INSTANCES, requestedInstances } from '@/utils/nestRouting';
 import { useNest } from '../hooks/useNest';
 
+function formatSeconds(seconds: number): string {
+  return seconds < 10 ? `${seconds.toFixed(1)} s` : `${Math.round(seconds)} s`;
+}
+
 export function NestStepContent() {
   const { status, error, generate, cancel, hasRunLayout } = useNest();
   const result = useNestStore((s) => s.result);
@@ -16,6 +20,7 @@ export function NestStepContent() {
   // or the Review step's own `useNest()` instance wouldn't otherwise show up
   // in this component's own `status`.
   const isNestingGlobally = useNestStore((s) => s.isNesting);
+  const runFinish = useNestStore((s) => s.runFinish);
   // Selector (config fields only, not the store's action functions) instead
   // of a whole-store subscription — re-renders only when a value this
   // component actually reads changes, not on every store update.
@@ -89,6 +94,13 @@ export function NestStepContent() {
       {status === 'cancelled' && (
         <p className="text-xs text-muted-foreground">
           {hasRunLayout ? 'Stopped — kept the best layout found so far.' : 'Nest cancelled.'}
+        </p>
+      )}
+      {runFinish && result && !isNestingGlobally && (
+        <p className="text-xs text-muted-foreground">
+          {runFinish.reason === 'converged'
+            ? `Finished in ${formatSeconds(runFinish.seconds)} — no further improvement found.`
+            : `Finished in ${formatSeconds(runFinish.seconds)} at the time budget — this is the best layout found.`}
         </p>
       )}
       {error && <p className="text-xs text-destructive">{error}</p>}

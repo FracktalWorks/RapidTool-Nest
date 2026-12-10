@@ -76,6 +76,8 @@ export interface CompactionContext {
    * fires it, so work-limited runs are unaffected.
    */
   stall?: { windowMs: number; ratio: number };
+  /** Called when `deadline` or `maxAttempts` ended the search, not the stall rule or the length floor. */
+  onLimit?: () => void;
 }
 
 interface NfpEntry {
@@ -484,11 +486,15 @@ export function compactStrip(initial: CompactionItem[], ctx: CompactionContext):
       const r = rangeOf(it.shapes[it.shapeIdx], limit);
       return it.x >= r.minX - FIT_TOLERANCE && it.x <= r.maxX + FIT_TOLERANCE && it.y >= r.minY - FIT_TOLERANCE && it.y <= r.maxY + FIT_TOLERANCE;
     });
+  let limited = true;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const t = now();
-    if (t >= ctx.deadline || stalled(t)) break;
+    if (t >= ctx.deadline) break;
     const limit = Math.max(floor, bestExtent * (1 - ratio));
-    if (limit >= bestExtent - FIT_TOLERANCE) break;
+    if (stalled(t) || limit >= bestExtent - FIT_TOLERANCE) {
+      limited = false;
+      break;
+    }
     const shift = bestExtent - limit;
     const fromPool = pool.length > 0 && rand() < POOL_RESTART_PROBABILITY;
     // Biased towards the lowest-overlap entry (the pool is kept sorted).
@@ -531,5 +537,6 @@ export function compactStrip(initial: CompactionItem[], ctx: CompactionContext):
       ratio = Math.max(MIN_SHRINK_RATIO, ratio * 0.5);
     }
   }
+  if (limited) ctx.onLimit?.();
   return bestExtent < startExtent ? { items: best, extent: bestExtent } : null;
 }
