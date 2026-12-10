@@ -2,9 +2,10 @@ import { describe, it, expect } from 'vitest';
 import { nestNFP } from '../../packages/nest-core/src/nfp/nestNFP';
 import { nestResultCost, compareNestResultCosts } from '../../packages/nest-core/src/algorithms/resultCost';
 import type { NestResult, Part, SheetConfig } from '../../packages/nest-core/src/types';
+import { rectOutline, testPart } from './testParts';
 
 function rect(id: string, w: number, h: number, quantity: number): Part {
-  return { id, name: id, outline: [{ x: 0, y: 0 }, { x: w, y: 0 }, { x: w, y: h }, { x: 0, y: h }], quantity, rotationAllowed: [0, 90] } as Part;
+  return testPart(id, rectOutline(w, h), quantity, [0, 90]);
 }
 
 const parts = [rect('a', 150, 60, 3), rect('b', 80, 80, 4), rect('c', 200, 40, 2)];
@@ -33,16 +34,10 @@ describe('nestNFP onImprovement', () => {
   it('only reports a layout that beats the last one when one tall part fixes the used length', async () => {
     // A U with an open 285×285 pocket sets the length from the first layout on;
     // the strips can go beside it or into the pocket, which only the extent across tells apart.
-    const u: Part = {
-      id: 'u',
-      name: 'u',
-      outline: [
+    const u = testPart('u', [
         { x: 0, y: 0 }, { x: 460, y: 0 }, { x: 460, y: 409 }, { x: 372.5, y: 409 },
         { x: 372.5, y: 124 }, { x: 87.5, y: 124 }, { x: 87.5, y: 409 }, { x: 0, y: 409 },
-      ],
-      quantity: 1,
-      rotationAllowed: [0, 90, 180, 270],
-    } as Part;
+    ], 1);
     const strips = [rect('s510', 510, 26, 1), rect('s265', 265, 30, 1), rect('s261', 261, 33, 1), rect('s124', 124, 15, 1), rect('s120', 120, 15, 1)];
     const job = [u, ...strips];
     const shopSheet: SheetConfig = { width: 1250, height: 2500, spacing: 3, borderGap: 5, sheetCount: 1, bendClearance: 0 } as SheetConfig;

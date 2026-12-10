@@ -37,14 +37,6 @@ export const ALL_FAMILIES: ShapeFamily[] = [
 /** Families with a genuine left/right- or up/down-handed asymmetry — the ones worth generating a mirrored counterpart for. */
 export const MIRRORABLE_FAMILIES: ShapeFamily[] = ['l-bracket', 'truss'];
 
-export interface GeneratedShape {
-  family: ShapeFamily;
-  outline: Polygon;
-  holes: Polygon[];
-  /** True when this is the mirrored twin of a sibling instance of the same family — reported separately in the simulation summary. */
-  isMirror: boolean;
-}
-
 function ensureCCW(points: Polygon): Polygon {
   return area(points) < 0 ? [...points].reverse() : points;
 }

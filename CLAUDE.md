@@ -28,7 +28,7 @@ This file is loaded into **every** session, including subagents. Keep it lean �
 | `packages/cad-ui/CLAUDE.md` | Editing the cad-ui package | What belongs / doesn't belong here, generic-stores API, forbidden imports |
 | `packages/cad-core/CLAUDE.md` | Editing the cad-core package | Why this package is used narrowly here (2D, not 3D) |
 | `packages/nest-core/CLAUDE.md` | Editing the nest-core package | The isomorphism rule, DXF I/O, algorithm modules, `NestResult` contract |
-| `packages/storage/CLAUDE.md` | Editing the storage package | Deferred to Phase 2 — what it will hold and why it isn't wired up yet |
+| `packages/storage/CLAUDE.md` | Editing the storage package | Undo/redo and save/load (`.rtnest` files) — what's real and the known gaps |
 | `PROGRESS.md` | Look up before claiming anything is done | Authoritative status per workflow step and phase, current priorities, known issues — the project's memory across sessions |
 | `docs/PRD.md` | Before any scoping decision | Full product requirements: personas, use cases, feature scope, phased plan, open questions |
 
@@ -116,13 +116,14 @@ Nest is gated by `src/components/AuthGate.tsx`, wrapping `AppShell` in `src/App.
 ## Commands
 
 ```bash
-npx tsc -b --noEmit       # typecheck — the `-b` matters, a bare `tsc --noEmit` checks zero files (root tsconfig.json is references-only)
+npx tsc -b --noEmit       # typecheck app, packages, tests and scripts — the `-b` matters, a bare `tsc --noEmit` checks zero files (root tsconfig.json is references-only)
 npm run lint              # eslint
 npm run dev                # vite dev server
 npm run build              # vite build
 npm test                   # the real-DXF end-to-end suite (tests/real-dxf/e2e-real-dxf.test.ts) — custom script, not a test runner
 npm run test:unit          # vitest — small, focused unit tests (tests/unit/*.test.ts)
 npm run test:e2e           # Playwright — tests/e2e/*.spec.ts, drives the real app in a browser
+npm run bench / bench:job  # engine measurement — scripts/README.md (bench:job takes a DXF folder: real jobs stay out of the repo)
 ```
 
 The `nest-verifier` agent (in `.claude/agents/`) runs the typecheck plus an invariant + anti-pattern grep. Invoke via `/verify` after non-trivial changes.

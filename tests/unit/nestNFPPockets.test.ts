@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { nestNFP } from '../../packages/nest-core/src/nfp/nestNFP';
 import { centroid, convexHull, polygonContainsPolygon, polygonMinDistance, rotateAbout, translate } from '../../packages/nest-core/src/geometry/polygon';
 import type { NestResult, Part, Polygon, SheetConfig } from '../../packages/nest-core/src/types';
+import { testPart } from './testParts';
 
 function rect(w: number, h: number): Polygon {
   return [{ x: 0, y: 0 }, { x: w, y: 0 }, { x: w, y: h }, { x: 0, y: h }];
@@ -15,7 +16,7 @@ function arc(cx: number, cy: number, r: number, fromDeg: number, toDeg: number, 
 }
 
 function part(id: string, outline: Polygon, quantity: number, holes?: Polygon[]): Part {
-  return { id, name: id, outline, holes, quantity, rotationAllowed: [0, 90, 180, 270] } as Part;
+  return testPart(id, outline, quantity, undefined, holes);
 }
 
 function placedOutlines(result: NestResult, parts: Part[]) {

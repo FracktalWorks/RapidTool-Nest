@@ -53,7 +53,6 @@ export {
   useUIStore,
   selectTheme,
   selectPanels,
-  selectViewport,
   selectDebug,
   type UIState,
   type UIActions,

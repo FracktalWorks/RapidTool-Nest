@@ -21,15 +21,6 @@ export interface UIState {
     bottomPanel: boolean;
   };
   
-  /** 3D viewport options */
-  viewport: {
-    showGrid: boolean;
-    showAxes: boolean;
-    showLabels: boolean;
-    showWireframe: boolean;
-    showBoundingBoxes: boolean;
-  };
-  
   /** Debug options */
   debug: {
     showStats: boolean;
@@ -48,12 +39,6 @@ export interface UIActions {
   /** Set panel visibility */
   setPanel: (panel: keyof UIState['panels'], visible: boolean) => void;
   
-  /** Toggle viewport option */
-  toggleViewportOption: (option: keyof UIState['viewport']) => void;
-  
-  /** Set viewport option */
-  setViewportOption: (option: keyof UIState['viewport'], value: boolean) => void;
-  
   /** Toggle debug option */
   toggleDebugOption: (option: keyof UIState['debug']) => void;
   
@@ -69,13 +54,6 @@ const INITIAL_STATE: UIState = {
     leftSidebar: true,
     rightSidebar: true,
     bottomPanel: false,
-  },
-  viewport: {
-    showGrid: true,
-    showAxes: true,
-    showLabels: true,
-    showWireframe: false,
-    showBoundingBoxes: false,
   },
   debug: {
     showStats: false,
@@ -108,18 +86,6 @@ export const useUIStore = create<UIStore>()(
           });
         },
 
-        toggleViewportOption: (option) => {
-          set((state) => {
-            state.viewport[option] = !state.viewport[option];
-          });
-        },
-
-        setViewportOption: (option, value) => {
-          set((state) => {
-            state.viewport[option] = value;
-          });
-        },
-
         toggleDebugOption: (option) => {
           set((state) => {
             state.debug[option] = !state.debug[option];
@@ -139,5 +105,4 @@ export const useUIStore = create<UIStore>()(
 // Selectors
 export const selectTheme = (state: UIStore) => state.theme;
 export const selectPanels = (state: UIStore) => state.panels;
-export const selectViewport = (state: UIStore) => state.viewport;
 export const selectDebug = (state: UIStore) => state.debug;

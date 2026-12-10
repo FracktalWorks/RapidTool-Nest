@@ -3,7 +3,7 @@ import { NFP_AUTO_ROUTE_MAX_INSTANCES, NFP_PARALLEL_SEARCH_MAX_INSTANCES, nfpSea
 import type { PartMeta } from '../../src/stores/nestStore';
 
 function part(id: string, quantity: number, groupId?: string): PartMeta {
-  return { id, name: id, quantity, rotationAllowed: [0, 90], bbox: { width: 10, height: 10 }, groupId } as PartMeta;
+  return { id, sourceFileName: `${id}.dxf`, quantity, rotationAllowed: [0, 90], bbox: { width: 10, height: 10 }, groupId };
 }
 
 // Every full run — Step 4's Nest / Re-Nest, and Viewport2D's or Review's

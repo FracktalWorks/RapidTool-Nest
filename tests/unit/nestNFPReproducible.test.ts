@@ -1,24 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import { nestNFP } from '../../packages/nest-core/src/nfp/nestNFP';
 import type { Part, SheetConfig } from '../../packages/nest-core/src/types';
+import { rectOutline, testPart } from './testParts';
 
 function rect(id: string, w: number, h: number, quantity: number): Part {
-  return {
-    id,
-    name: id,
-    outline: [{ x: 0, y: 0 }, { x: w, y: 0 }, { x: w, y: h }, { x: 0, y: h }],
-    quantity,
-    rotationAllowed: [0, 90],
-  } as Part;
+  return testPart(id, rectOutline(w, h), quantity, [0, 90]);
 }
 
-const L: Part = {
-  id: 'L',
-  name: 'L',
-  outline: [{ x: 0, y: 0 }, { x: 120, y: 0 }, { x: 120, y: 40 }, { x: 40, y: 40 }, { x: 40, y: 120 }, { x: 0, y: 120 }],
-  quantity: 3,
-  rotationAllowed: [0, 90, 180, 270],
-} as Part;
+const L = testPart('L', [{ x: 0, y: 0 }, { x: 120, y: 0 }, { x: 120, y: 40 }, { x: 40, y: 40 }, { x: 40, y: 120 }, { x: 0, y: 120 }], 3);
 
 const parts = [rect('a', 150, 60, 3), rect('b', 80, 80, 4), L];
 const sheet: SheetConfig = { width: 400, height: 1000, spacing: 3, borderGap: 5, sheetCount: 1, bendClearance: 0 } as SheetConfig;

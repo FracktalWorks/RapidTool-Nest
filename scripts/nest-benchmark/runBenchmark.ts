@@ -136,7 +136,7 @@ function loadFixtures(): Job {
   const parts: Part[] = [];
   for (const file of readdirSync(dir).filter((f) => f.toLowerCase().endsWith('.dxf') && !f.startsWith('Abstract')).sort()) {
     const quantity = Number(/QTY(\d+)/i.exec(file)?.[1] ?? '1');
-    parseDXF(readFileSync(join(dir, file), 'utf8')).parts.forEach((p, i) => {
+    parseDXF(readFileSync(join(dir, file), 'utf8'), file).parts.forEach((p, i) => {
       parts.push({ ...p, id: `${file}#${i}`, sourceFileName: file, quantity, rotationAllowed: [0, 90, 180, 270] });
     });
   }
