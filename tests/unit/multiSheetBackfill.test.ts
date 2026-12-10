@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { backfillTopIntoHoles, buildNfpPlacedInstance, getBaseSimplifiedOutline } from '../../packages/nest-core/src/nfp/nestNFP';
-import type { NfpSheetState } from '../../packages/nest-core/src/nfp/nestNFP';
+import { backfillTopIntoHoles } from '../../packages/nest-core/src/nfp/holes';
+import { buildNfpPlacedInstance, getBaseSimplifiedOutline, type NfpSheetState } from '../../packages/nest-core/src/nfp/nfpCommon';
 import { nfpEpsilonForSpacing } from '../../packages/nest-core/src/nfp/safeSimplify';
 import type { Part, Placement, Polygon, SheetConfig } from '../../packages/nest-core/src/types';
 

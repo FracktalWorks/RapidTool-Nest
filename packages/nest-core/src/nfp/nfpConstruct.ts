@@ -1,7 +1,7 @@
 /**
  * Pairwise NFP (no-fit-polygon) construction and caching — the layer between
  * `clipperInterop.ts`'s raw Minkowski-sum primitive and the placement search
- * (`nestNFP.ts`) that consumes it. Two things this layer owns that the raw
+ * (`placement.ts`) that consumes it. Two things this layer owns that the raw
  * primitive doesn't: baking the job's required spacing/clearance into the
  * result (by growing both shapes outward by half the clearance before the
  * Minkowski sum — the standard way to fold a uniform gap into an NFP), and
@@ -9,7 +9,7 @@
  * repeated-quantity parts pays for one NFP per distinct shape pair, not one
  * per instance pair. Bbox-based pruning of which pairs are even worth
  * fetching is deliberately NOT this layer's job — that's a placement-search-
- * time decision (`nestNFP.ts`), since skipping a pair here would be a
+ * time decision (`placement.ts`), since skipping a pair here would be a
  * correctness risk (a missed real overlap), not a performance knob.
  *
  * **Safety contract, enforced here, not left to callers:** `getOrCompute`
@@ -240,7 +240,7 @@ export class NfpCache {
     return this.cache.size;
   }
 
-  /** Cumulative hit/miss counts since this cache was created (or last `clear()`d) — `nestNFP.ts`'s multi-start loop snapshots this before/after each ordering pass to report per-pass cache amortization. */
+  /** Cumulative hit/miss counts since this cache was created (or last `clear()`d) — `nestNFP`'s multi-start loop snapshots this before/after each ordering pass to report per-pass cache amortization. */
   get stats(): { hits: number; misses: number } {
     return { hits: this.hitCount, misses: this.missCount };
   }
