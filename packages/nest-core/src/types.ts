@@ -13,6 +13,16 @@ export interface Point {
 /** A closed-loop 2D outline — the shape of one part or one placed instance. */
 export type Polygon = Point[];
 
+/** Which way a sheet-metal bend folds, as the source drawing marks it (its layer name). */
+export type BendDirection = 'up' | 'down';
+
+/** A fold line on a part, in the part's own frame. `direction` is absent when the drawing doesn't say. */
+export interface BendLine {
+  start: Point;
+  end: Point;
+  direction?: BendDirection;
+}
+
 /** One part extracted from an imported DXF file. */
 export interface Part {
   id: string;
@@ -44,7 +54,7 @@ export interface Part {
    * the fold is so that clearance check, rendering, and DXF export all agree
    * on the same line.
    */
-  bendLines?: { start: Point; end: Point }[];
+  bendLines?: BendLine[];
   /** Axis-aligned bounding box, derived from `outline`. */
   bbox: { width: number; height: number };
   quantity: number;

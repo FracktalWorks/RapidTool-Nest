@@ -28,14 +28,16 @@
  * software. Set explicitly here from day one rather than discovering it
  * the same way.
  *
- * Bend lines are written as their own LINE entity on a "BEND" layer with a
- * DASHED linetype — the same two-signal convention (layer name + linetype)
- * `dxf/parser.ts` reads back on import, so a round-tripped file still
- * recognizes its own bend lines instead of misreading them as stray cut
- * geometry. The HEADER/TABLES sections declare that layer once, up front,
- * regardless of whether any placement on this specific sheet actually has
- * a bend line — simpler than conditionally emitting it, and an unused
- * layer table entry is harmless.
+ * Colours and linetypes follow the shop convention (owner, 2026-12-10):
+ * every cut — outer profile and inner cut — white; up bends red and down
+ * bends yellow, both dashed ACAD_ISO03W100 (12 mm dash, 18 mm space), each on
+ * its own layer, a bend with no marked direction written as up. Bend lines
+ * are LINE entities on BEND_UP/BEND_DOWN, names `dxf/parser.ts` recognises
+ * as bend layers and reads the direction from on import, so a round-tripped
+ * file never misreads them as cut geometry. The sheet's outline
+ * is drawn on a visible SHEET layer so CAD and CAM show the stock; it is a
+ * reference, to be excluded from cutting like the bend layers. Every layer
+ * is declared up front whether or not this sheet uses it.
  */
 import type { NestResult, Part, Point, Polygon } from '../types';
 import { applyTabs, centroid, rotateAbout, translate } from '../geometry/polygon';
@@ -44,7 +46,10 @@ import { decomposePolygonOuterSegments } from '../common-cut/commonCutWriter';
 import { formatCoord, joinDxfLines, writeDxfHeader, writePolylineR12 } from './dxfCommon';
 import type { RemnantCut } from '../remnant/remnant';
 
-const BEND_LAYER_NAME = 'BEND';
+export const BEND_UP_LAYER_NAME = 'BEND_UP';
+export const BEND_DOWN_LAYER_NAME = 'BEND_DOWN';
+/** The stock sheet's outline, visible, for reference — never cut. */
+export const SHEET_OUTLINE_LAYER_NAME = 'SHEET';
 export const COMMON_CUT_LAYER_NAME = 'COMMON_CUT';
 export const OUTER_LAYER_NAME = 'OUTER_PROFILES';
 export const INTERIOR_LAYER_NAME = 'INTERIOR_PROFILES';
@@ -61,10 +66,10 @@ export const REMNANT_CUT_LAYER_NAME = 'REMNANT_CUT';
  * Marked invisible two different standard ways at once — frozen (70 bit 1)
  * and negative color (the R12-era "layer off" signal; do-not-plot, group
  * code 290, is an R2000+ field this R12 file doesn't declare and so doesn't
- * use) — because this relies on the same trust assumption the BEND layer
- * already does (that the target CAM/laser software actually honors DXF
- * layer state instead of blindly tracing every entity in the file): BEND is
- * meant to be scored or ignored, never cut, and depends on exactly this.
+ * use) — because this relies on the same trust assumption the bend and SHEET
+ * layers already do (that the target CAM/laser software honors DXF layers
+ * instead of blindly tracing every entity in the file): those are meant to
+ * be scored or ignored, never cut, and depend on exactly this.
  * Confirm your CAM/laser software respects layer visibility before relying
  * on tabs or common-line cutting.
  */
@@ -128,9 +133,9 @@ function writeOutlineWithTabs(lines: string[], outline: Polygon, tabConfig: TabC
   for (const segment of segments) writePolylineR12(lines, segment, false, layer);
 }
 
-function writeBendLine(lines: string[], start: Point, end: Point): void {
+function writeBendLine(lines: string[], start: Point, end: Point, layer: string): void {
   lines.push('0', 'LINE');
-  lines.push('8', BEND_LAYER_NAME);
+  lines.push('8', layer);
   lines.push('10', formatCoord(start.x));
   lines.push('20', formatCoord(start.y));
   lines.push('11', formatCoord(end.x));
@@ -165,20 +170,21 @@ export function writeDXF(
   writeDxfHeader(lines);
 
   lines.push('0', 'SECTION', '2', 'TABLES');
-  // LTYPE table — LAYER entries below reference "DASHED" and "CONTINUOUS" by
-  // name, but strict DXF readers require a linetype to be formally declared
-  // here before anything can reference it; lenient ones tolerate the
-  // omission, which is how this went unnoticed until now.
+  // LTYPE table — strict DXF readers require every linetype a LAYER entry
+  // names to be declared here first. ACAD_ISO03W100 is AutoCAD's own
+  // definition (acadiso.lin): a 12 mm dash and an 18 mm space.
   lines.push('0', 'TABLE', '2', 'LTYPE', '70', '2');
   lines.push('0', 'LTYPE', '2', 'CONTINUOUS', '70', '0', '3', 'Solid line', '72', '65', '73', '0', '40', '0.0');
-  lines.push('0', 'LTYPE', '2', 'DASHED', '70', '0', '3', 'Dashed line', '72', '65', '73', '2', '40', '0.75', '49', '0.5', '49', '-0.25');
+  lines.push('0', 'LTYPE', '2', 'ACAD_ISO03W100', '70', '0', '3', 'ISO dash space __    __    __    __', '72', '65', '73', '2', '40', '30.0', '49', '12.0', '49', '-18.0');
   lines.push('0', 'ENDTAB');
-  lines.push('0', 'TABLE', '2', 'LAYER', '70', '9');
-  lines.push('0', 'LAYER', '2', OUTER_LAYER_NAME, '70', '0', '62', '7', '6', 'CONTINUOUS');
-  lines.push('0', 'LAYER', '2', INTERIOR_LAYER_NAME, '70', '0', '62', '1', '6', 'CONTINUOUS');
-  lines.push('0', 'LAYER', '2', BEND_LAYER_NAME, '70', '0', '62', '2', '6', 'DASHED');
-  lines.push('0', 'LAYER', '2', COMMON_CUT_LAYER_NAME, '70', '0', '62', '4', '6', 'CONTINUOUS'); // Color 4 = Cyan
-  lines.push('0', 'LAYER', '2', REMNANT_CUT_LAYER_NAME, '70', '0', '62', '6', '6', 'CONTINUOUS'); // Color 6 = Magenta
+  lines.push('0', 'TABLE', '2', 'LAYER', '70', '11');
+  lines.push('0', 'LAYER', '2', OUTER_LAYER_NAME, '70', '0', '62', '7', '6', 'CONTINUOUS'); // 7 = white
+  lines.push('0', 'LAYER', '2', INTERIOR_LAYER_NAME, '70', '0', '62', '7', '6', 'CONTINUOUS');
+  lines.push('0', 'LAYER', '2', BEND_UP_LAYER_NAME, '70', '0', '62', '1', '6', 'ACAD_ISO03W100'); // 1 = red
+  lines.push('0', 'LAYER', '2', BEND_DOWN_LAYER_NAME, '70', '0', '62', '2', '6', 'ACAD_ISO03W100'); // 2 = yellow
+  lines.push('0', 'LAYER', '2', COMMON_CUT_LAYER_NAME, '70', '0', '62', '4', '6', 'CONTINUOUS'); // 4 = cyan
+  lines.push('0', 'LAYER', '2', REMNANT_CUT_LAYER_NAME, '70', '0', '62', '6', '6', 'CONTINUOUS'); // 6 = magenta
+  lines.push('0', 'LAYER', '2', SHEET_OUTLINE_LAYER_NAME, '70', '0', '62', '8', '6', 'CONTINUOUS'); // 8 = grey
   // Two independent "don't show or cut this" signals stacked on purpose —
   // frozen ('70' bit 1) and negative color (the R12-era "layer off"
   // convention) — see this module's SOURCE_OUTER_LAYER_NAME comment above.
@@ -205,6 +211,16 @@ export function writeDXF(
       [{ x: 0, y: 0 }, { x: physicalSheetWidth, y: 0 }, { x: physicalSheetWidth, y: physicalSheetHeight }, { x: 0, y: physicalSheetHeight }],
       true,
       SHEET_BOUNDARY_PHYSICAL_LAYER_NAME,
+    );
+  }
+  const stockWidth = physicalSheetWidth ?? sheetWidth;
+  const stockHeight = physicalSheetHeight ?? sheetHeight;
+  if (stockWidth !== undefined && stockHeight !== undefined) {
+    writePolylineR12(
+      lines,
+      [{ x: 0, y: 0 }, { x: stockWidth, y: 0 }, { x: stockWidth, y: stockHeight }, { x: 0, y: stockHeight }],
+      true,
+      SHEET_OUTLINE_LAYER_NAME,
     );
   }
 
@@ -269,7 +285,7 @@ export function writeDXF(
     for (const bendLine of part.bendLines ?? []) {
       const [rotatedStart, rotatedEnd] = rotateAbout([bendLine.start, bendLine.end], placement.rotationDeg, pivot);
       const [start, end] = translate([rotatedStart, rotatedEnd], placement.x, placement.y);
-      writeBendLine(lines, start, end);
+      writeBendLine(lines, start, end, bendLine.direction === 'down' ? BEND_DOWN_LAYER_NAME : BEND_UP_LAYER_NAME);
     }
   }
   for (const cut of remnantCuts) {

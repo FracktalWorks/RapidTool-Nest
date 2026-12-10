@@ -102,7 +102,7 @@
  */
 import { Helper } from 'dxf';
 import type { DxfLayer, DxfPolyline } from 'dxf';
-import type { Part, Point, Polygon } from '../types';
+import type { BendDirection, BendLine, Part, Point, Polygon } from '../types';
 import { area, boundingBox, boundingBoxMin, pointInPolygon } from '../geometry/polygon';
 import {
   COMMON_CUT_LAYER_NAME,
@@ -113,6 +113,7 @@ import {
   SOURCE_INTERIOR_LAYER_NAME,
   SHEET_BOUNDARY_LAYER_NAME,
   SHEET_BOUNDARY_PHYSICAL_LAYER_NAME,
+  SHEET_OUTLINE_LAYER_NAME,
   RESERVED_SOURCE_LAYER_NAMES,
 } from './writer';
 
@@ -132,6 +133,19 @@ function isBendLineLayer(layer: DxfLayer | undefined): boolean {
   const name = (layer.name ?? '').toLowerCase();
   const lineType = (layer.lineTypeName ?? '').toLowerCase();
   return BEND_LAYER_KEYWORDS.some((kw) => name.includes(kw)) || BEND_LINETYPE_KEYWORDS.some((kw) => lineType.includes(kw));
+}
+
+/**
+ * Which way a bend folds, read from its layer name the way CAD tools mark it:
+ * SolidWorks writes BEND-UP/BEND-DOWN, others BEND_UP, UP_BEND, BEND DN.
+ * Whole words only, so a name like GROUP never reads as up. Undefined when
+ * the name doesn't say.
+ */
+function bendDirectionOf(layer: DxfLayer | undefined): BendDirection | undefined {
+  const words = (layer?.name ?? '').toLowerCase().split(/[^a-z]+/).flatMap((w) => (w.startsWith('bend') && w.length > 4 ? ['bend', w.slice(4)] : [w]));
+  if (words.includes('down') || words.includes('dn')) return 'down';
+  if (words.includes('up')) return 'up';
+  return undefined;
 }
 
 /**
@@ -577,11 +591,6 @@ function groupLoopsIntoParts(
   return { parts: result, warnings };
 }
 
-interface RawBendLine {
-  start: Point;
-  end: Point;
-}
-
 /**
  * A bend line only means something in the context of the part it folds, but
  * parts aren't known until after `groupLoopsIntoParts` runs — so bend
@@ -593,8 +602,8 @@ interface RawBendLine {
  */
 const BEND_SAMPLES = 9;
 
-function assignBendLinesToParts(bendLines: RawBendLine[], parts: { outline: Polygon; holes: Polygon[] }[]): RawBendLine[][] {
-  const assigned: RawBendLine[][] = parts.map(() => []);
+function assignBendLinesToParts(bendLines: BendLine[], parts: { outline: Polygon; holes: Polygon[] }[]): BendLine[][] {
+  const assigned: BendLine[][] = parts.map(() => []);
   for (const line of bendLines) {
     // Owner = the part with the most of the line on its material (inside its
     // outline, outside its holes). Outline-only containment is not enough: a
@@ -670,7 +679,7 @@ export function parseDXF(
 
   const closedLoops: { polygon: Polygon; role: LayerRole }[] = [];
   const openSegments: { points: Point[]; role: LayerRole; isCommonCut: boolean }[] = [];
-  const rawBendLines: RawBendLine[] = [];
+  const rawBendLines: BendLine[] = [];
 
   // This app's own lossless round-trip layers (see this file's header
   // comment and writer.ts's SOURCE_OUTER_LAYER_NAME). When present, they're
@@ -679,7 +688,7 @@ export function parseDXF(
   // a duplicate, or a stray warning.
   const hasSourceLayers = polylines.some(({ layer }) => RESERVED_SOURCE_LAYER_NAMES_LOWER.has((layer?.name ?? '').toLowerCase()));
   const readyToCutLayerNames = new Set(
-    [OUTER_LAYER_NAME, INTERIOR_LAYER_NAME, COMMON_CUT_LAYER_NAME, REMNANT_CUT_LAYER_NAME].map((n) => n.toLowerCase()),
+    [OUTER_LAYER_NAME, INTERIOR_LAYER_NAME, COMMON_CUT_LAYER_NAME, REMNANT_CUT_LAYER_NAME, SHEET_OUTLINE_LAYER_NAME].map((n) => n.toLowerCase()),
   );
 
   // `RTK_SHEET_BOUNDARY` (writer.ts) — a single rectangle at (0,0)-(width,
@@ -728,7 +737,8 @@ export function parseDXF(
       if (!override && isClosed(points, JOIN_TOLERANCE_MM) && points.length > 3) continue;
       // Pulled out here, before it can be mistaken for a real open-contour
       // gap below.
-      rawBendLines.push({ start: points[0], end: points[points.length - 1] });
+      const direction = bendDirectionOf(layer);
+      rawBendLines.push({ start: points[0], end: points[points.length - 1], ...(direction ? { direction } : {}) });
     } else {
       let role: LayerRole = 'unknown';
       if (override === 'outer') {

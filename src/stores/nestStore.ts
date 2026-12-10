@@ -5,7 +5,7 @@
 import { create } from 'zustand';
 import { devtools, subscribeWithSelector } from 'zustand/middleware';
 import { immer } from 'zustand/middleware/immer';
-import type { NestResult, Point, Polygon } from '@rapidtool/nest-core';
+import type { BendLine, NestResult, Polygon } from '@rapidtool/nest-core';
 import { geometryCache } from './geometryCache';
 import { holesCache } from './holesCache';
 import { bendLinesCache } from './bendLinesCache';
@@ -36,9 +36,9 @@ interface NestState {
 }
 
 interface NestActions {
-  addPart: (meta: PartMeta, outline: Polygon, holes?: Polygon[], bendLines?: { start: Point; end: Point }[]) => void;
+  addPart: (meta: PartMeta, outline: Polygon, holes?: Polygon[], bendLines?: BendLine[]) => void;
   /** Same per-entry cache pairing as `addPart` (Invariant 2, root CLAUDE.md), batched into one `set()` so importing a whole file batch costs one Zustand commit instead of one per part. */
-  addParts: (entries: { meta: PartMeta; outline: Polygon; holes?: Polygon[]; bendLines?: { start: Point; end: Point }[] }[]) => void;
+  addParts: (entries: { meta: PartMeta; outline: Polygon; holes?: Polygon[]; bendLines?: BendLine[] }[]) => void;
   removePart: (id: string) => void;
   setQuantity: (id: string, quantity: number) => void;
   setRotationAllowed: (id: string, rotationAllowed: number[] | 'free') => void;

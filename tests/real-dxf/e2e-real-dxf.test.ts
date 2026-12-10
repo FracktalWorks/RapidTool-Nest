@@ -281,14 +281,14 @@ async function runEndToEndTests() {
   assert(metrics!.totalCutLengthM > 0, `Linear cutting length calculated: ${metrics!.totalCutLengthM.toFixed(2)} meters`);
   assert(metrics!.totalRemnantAreaMM2 > 0, `Offcut remnant area calculated: ${(metrics!.totalRemnantAreaMM2 / 1e6).toFixed(3)} m²`);
 
-  // DXF Export with Holding Tabs & DASHED Bend Lines
+  // DXF Export with Holding Tabs & dashed (ACAD_ISO03W100) Bend Lines
   console.log('  [CAM Export] Generating and validating cut-ready DXF and SVG...');
   const cleanDxfOutput = writeDXF(nestResult, sheetMetalParts, 0);
 
   assert(/\$INSUNITS\s+70\s+4/.test(cleanDxfOutput), 'Exported DXF declares $INSUNITS = 4 (millimeters)');
   assert(/\$ACADVER\s+1\s+AC1009/.test(cleanDxfOutput), 'Exported DXF declares $ACADVER = AC1009 (DXF R12 — self-consistent, no handle/BLOCKS/OBJECTS requirement, see dxfCommon.ts)');
   assert(cleanDxfOutput.includes('POLYLINE'), 'Exported DXF contains cut POLYLINE entities');
-  assert(cleanDxfOutput.includes('BEND') && cleanDxfOutput.includes('DASHED'), 'Exported DXF contains BEND layer with DASHED linetype');
+  assert(cleanDxfOutput.includes('BEND_UP') && cleanDxfOutput.includes('ACAD_ISO03W100'), 'Exported DXF contains the BEND_UP layer with the ACAD_ISO03W100 dashed linetype');
 
   // CRITICAL CAM VALIDATION: Round-trip re-parse the clean exported DXF
   const reParsedExport = parseDXF(cleanDxfOutput, 'nest-sheet-1.dxf');
@@ -317,7 +317,7 @@ async function runEndToEndTests() {
   assert(svgOutput.includes('<svg'), 'Exported SVG is valid XML/SVG');
   assert(svgOutput.includes('class="cut-outer"') || svgOutput.includes('id="cut-outer"'), 'Exported SVG contains CAM layer: cut-outer');
   assert(svgOutput.includes('class="cut-interior"') || svgOutput.includes('id="cut-interior"'), 'Exported SVG contains CAM layer: cut-interior');
-  assert(svgOutput.includes('class="bend-line"') || svgOutput.includes('id="bend-lines"') || svgOutput.includes('stroke-dasharray'), 'Exported SVG contains CAM layer: bend-lines');
+  assert(svgOutput.includes('id="bend-lines"') && svgOutput.includes('class="bend-up"'), 'Exported SVG contains CAM layer: bend-lines, with up bends classed bend-up');
 
   // Remnant DXF Export Verification
   const sheet0Remnant = metrics!.sheets[0].remnant;

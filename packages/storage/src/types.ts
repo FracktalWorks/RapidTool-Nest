@@ -30,7 +30,7 @@ export interface SerializedPart {
   /** Internal cutouts — see nest-core's `Part.holes`. Omitted for holeless parts, not an empty array. */
   holes?: SerializedPoint[][];
   /** Fold lines — see nest-core's `Part.bendLines`. Omitted for parts with no bends, not an empty array. */
-  bendLines?: { start: SerializedPoint; end: SerializedPoint }[];
+  bendLines?: { start: SerializedPoint; end: SerializedPoint; direction?: 'up' | 'down' }[];
   bbox: { width: number; height: number };
   quantity: number;
   rotationAllowed: number[] | 'free';
