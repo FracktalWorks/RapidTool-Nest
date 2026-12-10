@@ -154,9 +154,11 @@
  * from how SVGnest/Deepnest search placement order, bounded to a few fixed
  * heuristics instead of a full genetic algorithm.
  */
-import type { NestResult, NestSheet, Part, Placement, Point, Polygon, SheetConfig } from '../types';
+import type { NestResult, NestSheet, Part, Placement, Point, Polygon, SheetConfig, SqueezeAxis } from '../types';
 import { boundingBox, boundingBoxMin, convexHull, FLOAT_EPSILON_MM, polygonsCollide, rotate, translate } from '../geometry/polygon';
 import { subNestIntoHoles, packInstancesIntoHost, type SubNestResult, type HostCandidate } from './holeSubNest';
+import { compareNestResultCosts, nestResultCost } from './resultCost';
+import { longerSideAxis, turnedJob, unturnResult } from './squeezeAxis';
 import {
   effectiveSpacing,
   candidateRotations,
@@ -1032,7 +1034,35 @@ function usedHeightSum(sheetsState: SheetState[]): number {
   return total;
 }
 
+/**
+ * Shelves always run across the sheet's width and stack up its height, so
+ * packing along the width runs the same job on the sheet turned a quarter
+ * turn (`turnedJob`). Both axes are tried and the better kept by
+ * `compareNestResultCosts` — more placed, fewer sheets, then the larger
+ * offcut, the width on a tie — up to `MULTI_START_INSTANCE_LIMIT` instances,
+ * the size where multi-start already stops paying for its time. Past it, the
+ * sheet's longer side: a second run would double a time that is already
+ * the longest of any job, to change only the last sheet's offcut.
+ */
 export function nestBLF(parts: Part[], sheet: SheetConfig): NestResult {
+  const requested = parts.reduce((sum, p) => sum + Math.max(0, p.quantity), 0);
+  if (requested > MULTI_START_INSTANCE_LIMIT) return nestBLFAlong(longerSideAxis(sheet), parts, sheet);
+  const candidates = (['height', 'width'] as const).map((axis) => {
+    const result = nestBLFAlong(axis, parts, sheet);
+    return { result, cost: nestResultCost(result, parts, sheet) };
+  });
+  candidates.sort((a, b) => compareNestResultCosts(a.cost, b.cost));
+  return candidates[0].result;
+}
+
+/** One BLF nest packed along `axis` — what `nestBLF` compares. */
+export function nestBLFAlong(axis: SqueezeAxis, parts: Part[], sheet: SheetConfig): NestResult {
+  if (axis === 'height') return { ...nestAlongHeight(parts, sheet), squeezeAxis: 'height' };
+  const turned = turnedJob(parts, sheet);
+  return { ...unturnResult(nestAlongHeight(turned.parts, turned.sheet), parts, sheet), squeezeAxis: 'width' };
+}
+
+function nestAlongHeight(parts: Part[], sheet: SheetConfig): NestResult {
   const requested = parts.reduce((sum, p) => sum + Math.max(0, p.quantity), 0);
   if (requested === 0) {
     return { sheets: [], requested: 0, placed: 0, failureReason: 'no_solution' };

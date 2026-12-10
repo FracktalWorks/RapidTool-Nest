@@ -18,6 +18,10 @@
  *     file excluded), `QTY<n>` in a file name read as its quantity, on the
  *     app's default 1219×2438 sheet, spacing 3, border 5.
  *
+ * Every job packs along the sheet's longer side (`squeezeAxis`): density is
+ * measured along one fixed axis, so the engine's own choice of axis stays
+ * out of the numbers.
+ *
  * Stop modes:
  *   --work L/A[,L/A…]  L layouts and A compaction attempts, with the clock
  *                      frozen — the same seed gives the same layout on any
@@ -41,7 +45,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { nestNFP, nestResultCost, parseDXF } from '../../packages/nest-core/src/index.ts';
+import { longerSideAxis, nestNFP, nestResultCost, parseDXF } from '../../packages/nest-core/src/index.ts';
 import type { NestResult, Part, Polygon, SheetConfig } from '../../packages/nest-core/src/types.ts';
 import { area, boundingBox } from '../../packages/nest-core/src/geometry/polygon.ts';
 
@@ -163,6 +167,7 @@ async function runOnce(job: Job, mode: Mode, seed: number): Promise<Run> {
   const cpu0 = process.cpuUsage();
   const result: NestResult = await nestNFP(job.parts, job.sheet, {
     seed,
+    squeezeAxis: longerSideAxis(job.sheet),
     onPassComplete: () => passes++,
     ...(mode.kind === 'work'
       ? { clock: () => 0, workLimits: { layouts: mode.layouts, compactionAttempts: mode.attempts } }

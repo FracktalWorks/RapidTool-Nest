@@ -23,6 +23,7 @@ export * from './algorithms/holeSubNest';
 // `NfpSheetState` bookkeeping stays file-private, nothing else needs it).
 export { nestNFP } from './nfp/nestNFP';
 export * from './algorithms/resultCost';
+export { longerSideAxis, resultSqueezeAxis } from './algorithms/squeezeAxis';
 export * from './remnant/remnant';
 export * from './common-cut/commonCut';
 export * from './common-cut/commonCutWriter';

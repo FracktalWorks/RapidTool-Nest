@@ -1,6 +1,7 @@
-import type { NestResult, Part, SheetConfig } from '../types';
+import type { NestResult, Part, SheetConfig, SqueezeAxis } from '../types';
 import { centroid, rotateAbout } from '../geometry/polygon';
 import { remnantAreaOfBoxes, stairArea, type RemnantBox } from '../remnant/remnant';
+import { resultSqueezeAxis } from './squeezeAxis';
 
 /**
  * Used lengths closer than this rank as equal and the extent across decides
@@ -18,10 +19,12 @@ export const OFFCUT_TIE_MM2 = 100;
 export interface NestResultCost {
   placed: number;
   sheets: number;
+  /** The axis the layout was packed along — `usedLength` is measured on it. */
+  squeezeAxis: SqueezeAxis;
   /**
-   * Furthest true-outline extent along the sheet's long axis on the last
-   * sheet, in mm from the sheet origin. Earlier sheets are used whole, so the
-   * last sheet's offcut is where layouts of the same sheet count differ.
+   * Furthest true-outline extent along `squeezeAxis` on the last sheet, in mm
+   * from the sheet origin. Earlier sheets are used whole, so the last sheet's
+   * offcut is where layouts of the same sheet count differ.
    */
   usedLength: number;
   /** Reusable remnant area the last sheet leaves (`calculateSheetRemnant`'s pieces, machine-cut), mm². */
@@ -34,13 +37,13 @@ export interface NestResultCost {
 
 /**
  * Cost of `result` for ranking independent runs of the same job (e.g. one
- * per seed). The long axis is the one `nestNFP` packs along: X when the
- * sheet is wider than tall, otherwise Y. Measured on true outlines, rotated
+ * per seed or one per squeeze axis). Measured on true outlines, rotated
  * about their centroid before translation — the placement convention every
  * consumer uses.
  */
 export function nestResultCost(result: NestResult, parts: Part[], sheet: SheetConfig): NestResultCost {
-  const axisIsWidth = sheet.width > sheet.height;
+  const squeezeAxis = resultSqueezeAxis(result, sheet);
+  const axisIsWidth = squeezeAxis === 'width';
   const byId = new Map(parts.map((p) => [p.id, p]));
   const boxes: RemnantBox[] = [];
   const last = result.sheets[result.sheets.length - 1];
@@ -62,6 +65,7 @@ export function nestResultCost(result: NestResult, parts: Part[], sheet: SheetCo
   return {
     placed: result.placed,
     sheets: result.sheets.length,
+    squeezeAxis,
     offcutArea: remnantAreaOfBoxes(boxes, sheet),
     stairArea: stairArea(boxes),
     usedLength,
@@ -71,15 +75,22 @@ export function nestResultCost(result: NestResult, parts: Part[], sheet: SheetCo
 
 /**
  * Negative when `a` is the better layout, positive when `b` is, 0 on a tie:
- * more placed, then fewer sheets, then a shorter last sheet, then — within
- * `USED_LENGTH_TIE_MM` — the larger offcut, the smaller stair area and the
- * narrower layout. Length stays first: a shorter sheet frees a full-width
- * strip, and ranking a longer layout first on a slightly larger offcut
- * picked layouts the engine's last-sheet settling then did less with.
+ * more placed, then fewer sheets. Packed along different axes, used lengths
+ * don't compare, so the larger offcut decides, and on a tie the layout packed
+ * along the width (a full-height offcut). Packed along the same axis: a
+ * shorter last sheet, then — within `USED_LENGTH_TIE_MM` — the larger offcut,
+ * the smaller stair area and the narrower layout. Length stays first there:
+ * a shorter sheet frees a full-width strip, and ranking a longer layout first
+ * on a slightly larger offcut picked layouts the engine's last-sheet settling
+ * then did less with.
  */
 export function compareNestResultCosts(a: NestResultCost, b: NestResultCost): number {
   if (a.placed !== b.placed) return b.placed - a.placed;
   if (a.sheets !== b.sheets) return a.sheets - b.sheets;
+  if (a.squeezeAxis !== b.squeezeAxis) {
+    if (Math.abs(a.offcutArea - b.offcutArea) > OFFCUT_TIE_MM2) return b.offcutArea - a.offcutArea;
+    return a.squeezeAxis === 'width' ? -1 : 1;
+  }
   const length = a.usedLength - b.usedLength;
   if (Math.abs(length) > USED_LENGTH_TIE_MM) return length;
   if (Math.abs(a.offcutArea - b.offcutArea) > OFFCUT_TIE_MM2) return b.offcutArea - a.offcutArea;

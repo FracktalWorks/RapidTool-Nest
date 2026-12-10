@@ -12,8 +12,12 @@
  * before its deadline, so more independent searches beat more time for one,
  * at no extra waiting. A large job doesn't vary by seed and runs one search
  * (`nfpSearchCount`, src/utils/nestRouting.ts).
- * The first worker uses the default seed, so a one-worker run is the same
- * layout a single run always gave.
+ * Every other search packs along the sheet's shorter side, so the run keeps
+ * whichever axis leaves the larger offcut (`compareNestResultCosts`). Which
+ * axis wins shows only in finished layouts — the first pass's offcut
+ * doesn't predict it — so the axes split the searches rather than one search
+ * choosing early. The first worker uses the default seed and the longer
+ * side, so a one-worker run is the same layout a single run always gave.
  *
  * Returns a `cancel()` alongside the promise — a bare Promise can't be
  * aborted from outside, and running in real workers (rather than
@@ -22,7 +26,7 @@
  * layout any of them had reported so far, so stopping a long search early
  * still keeps its progress.
  */
-import { compareNestResultCosts, type NestResult, type NestResultCost, type NestStopReason, type SheetConfig } from '@rapidtool/nest-core';
+import { compareNestResultCosts, longerSideAxis, type NestResult, type NestResultCost, type NestStopReason, type SheetConfig, type SqueezeAxis } from '@rapidtool/nest-core';
 import { nfpSearchCount } from '@/utils/nestRouting';
 import { collapseRigidGroups, type NestablePart } from '@/utils/rigidGroups';
 import type { NestRequest, NestWorkerResponse } from './protocol';
@@ -68,13 +72,26 @@ export function runNestInWorker(
   let stopReason: NestStopReason | null = null;
   let resolved = false;
   let anyFailed = false;
-  // Best layout seen from any worker, progress or final. Equal costs go to
-  // the lower worker index, so the pick doesn't depend on arrival order.
-  let best: { result: NestResult; cost: NestResultCost; index: number } | null = null;
+  const longer = longerSideAxis(cleanSheet);
+  const shorter: SqueezeAxis = longer === 'width' ? 'height' : 'width';
+  const axisOf = (i: number): SqueezeAxis | undefined => (algorithm !== 'nfp' ? undefined : i % 2 === 0 ? longer : shorter);
+  // Best layout seen from any worker, progress or final, kept per axis and
+  // then compared across the two: one axis ranks by used length first, two
+  // axes by offcut, and keeping them apart stops a layout along one axis from
+  // replacing the other axis's best on a measure that axis isn't ranked by.
+  // Equal costs go to the lower worker index.
+  type Entry = { result: NestResult; cost: NestResultCost; index: number };
+  const bestByAxis = new Map<SqueezeAxis, Entry>();
+  let best: Entry | null = null;
+  const order = (a: Entry, b: Entry) => compareNestResultCosts(a.cost, b.cost) || a.index - b.index;
   const offer = (result: NestResult, cost: NestResultCost, index: number): boolean => {
-    const order = best ? compareNestResultCosts(cost, best.cost) || index - best.index : -1;
-    if (order >= 0) return false;
-    best = { result, cost, index };
+    const entry = { result, cost, index };
+    const kept = bestByAxis.get(cost.squeezeAxis);
+    if (kept && order(entry, kept) >= 0) return false;
+    bestByAxis.set(cost.squeezeAxis, entry);
+    const next = [...bestByAxis.values()].sort(order)[0];
+    if (next === best) return false;
+    best = next;
     return true;
   };
   const terminateAll = () => {
@@ -134,7 +151,7 @@ export function runNestInWorker(
         anyFailed = true;
         finishOne();
       };
-      const request: NestRequest = { parts: nestParts, sheet: cleanSheet, algorithm, seed: i === 0 ? undefined : i };
+      const request: NestRequest = { parts: nestParts, sheet: cleanSheet, algorithm, seed: i < 2 ? undefined : i, squeezeAxis: axisOf(i) };
       worker.postMessage(request);
     });
   });

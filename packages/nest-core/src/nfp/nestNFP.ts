@@ -82,7 +82,8 @@
  * list the old way — completeness (parts placed) must never regress for a
  * quality improvement, even in that edge case.
  */
-import type { NestResult, NestSheet, NestStopReason, Part, Polygon, SheetConfig } from '../types';
+import type { NestResult, NestSheet, NestStopReason, Part, Polygon, SheetConfig, SqueezeAxis } from '../types';
+import { longerSideAxis } from '../algorithms/squeezeAxis';
 import { buildInstanceOrderings, usableSheetConfig, expandInstancesRaw, ORDERING_STRATEGIES, type Instance } from '../algorithms/placementUtils';
 import { nfpEpsilonForSpacing } from './safeSimplify';
 import { NfpCache } from './nfpConstruct';
@@ -145,6 +146,8 @@ export interface NestNFPOptions {
   onPassComplete?: (telemetry: NestNFPPassTelemetry) => void;
   /** Time source for the budget, in ms; defaults to `Date.now`. Benchmarks freeze it (`() => 0`) and bound the search with `workLimits` instead. */
   clock?: () => number;
+  /** Packs along this axis; omitted, along the sheet's longer side (`height` on a square sheet). */
+  squeezeAxis?: SqueezeAxis;
   /**
    * Caps on search work, for reproducible benchmarks: with a frozen `clock`
    * (e.g. `() => 0`) and a fixed `seed`, the same job gives the same layout
@@ -198,7 +201,8 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
   // `rotationDeg` anywhere — see `findBestFit`'s own `primaryOf` comment
   // for why every Y-primary decision in this file is threaded through this
   // single flag instead.
-  const axisIsWidth = sheet.width > sheet.height;
+  const squeezeAxis = options?.squeezeAxis ?? longerSideAxis(sheet);
+  const axisIsWidth = squeezeAxis === 'width';
 
   const partsById = new Map(parts.map((p) => [p.id, p]));
   const holeStatsByPart = computeHoleStatsByPart(parts);
@@ -259,6 +263,7 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
       requested,
       placed: pass.placedCount,
       failureReason: null,
+      squeezeAxis,
     });
   };
   report(anchorPass);
@@ -321,5 +326,5 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
   }
 
   options?.onFinish?.(limited ? 'time_limit' : 'converged');
-  return { sheets, requested, placed: placedCount, failureReason };
+  return { sheets, requested, placed: placedCount, failureReason, squeezeAxis };
 }

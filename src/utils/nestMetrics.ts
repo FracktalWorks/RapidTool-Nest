@@ -5,8 +5,8 @@
  * scrap area), total parts area, and linear cut length (meters) for individual
  * sheets and the complete nesting job.
  */
-import { area, perimeterLength, calculateSheetRemnant, findSheetCommonCuts } from '@rapidtool/nest-core';
-import type { NestResult, NestSheet, Polygon, SheetConfig, SheetRemnant, CommonCutSegment } from '@rapidtool/nest-core';
+import { area, perimeterLength, calculateSheetRemnant, findSheetCommonCuts, longerSideAxis } from '@rapidtool/nest-core';
+import type { NestResult, NestSheet, Polygon, SheetConfig, SheetRemnant, CommonCutSegment, SqueezeAxis } from '@rapidtool/nest-core';
 import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
 
@@ -18,7 +18,7 @@ export interface SheetYieldMetrics {
   usableSheetAreaMM2: number;
   grossYieldPct: number;
   usableYieldPct: number;
-  /** How far the layout reaches along the sheet's nesting axis (the longer side), from the sheet edge. */
+  /** How far the layout reaches along the axis it was packed along, from the sheet edge. */
   usedLengthMM: number;
   /**
    * Net part area over the used strip (used length × full sheet width) — the
@@ -75,11 +75,17 @@ export function calculatePartMetrics(outline: Polygon, holes?: Polygon[]): { net
   return { netAreaMM2, perimeterMM };
 }
 
-/** Calculates yield metrics for one specific sheet layout. */
+/**
+ * Calculates yield metrics for one specific sheet layout. `squeezeAxis` is
+ * `NestResult.squeezeAxis`; a re-imported layout has none, and the remnant's
+ * first cut tells it instead — a full-height offcut means it was packed along
+ * the width.
+ */
 export function calculateSheetMetrics(
   sheet: NestSheet,
   sheetIndex: number,
   sheetConfig: SheetConfig,
+  squeezeAxis?: SqueezeAxis,
 ): SheetYieldMetrics {
   const grossSheetAreaMM2 = sheetConfig.width * sheetConfig.height;
   const usableWidth = Math.max(0, sheetConfig.width - 2 * sheetConfig.borderGap);
@@ -110,7 +116,9 @@ export function calculateSheetMetrics(
     netPlacedAreaMM2,
   );
 
-  const nestsAlongWidth = sheetConfig.width > sheetConfig.height;
+  const firstCut = remnant?.cuts[0];
+  const axis = squeezeAxis ?? (firstCut ? (firstCut.x1 === firstCut.x2 ? 'width' : 'height') : longerSideAxis(sheetConfig));
+  const nestsAlongWidth = axis === 'width';
   const usedLengthMM = remnant
     ? Math.min(nestsAlongWidth ? sheetConfig.width : sheetConfig.height, nestsAlongWidth ? remnant.nestedBounds.maxX : remnant.nestedBounds.maxY)
     : 0;
@@ -155,7 +163,7 @@ export function calculateJobMetrics(
   if (!result || result.sheets.length === 0) return null;
 
   const sheetMetrics = result.sheets.map((sheet, index) =>
-    calculateSheetMetrics(sheet, index, sheetConfig),
+    calculateSheetMetrics(sheet, index, sheetConfig, result.squeezeAxis),
   );
 
   const totalPlacedInstances = result.placed;

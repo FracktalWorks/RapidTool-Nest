@@ -70,6 +70,7 @@ interface NestResult {
   requested: number;   // total part instances requested
   placed: number;      // total part instances actually placed
   failureReason?: 'plate_too_small' | 'no_solution' | null;
+  squeezeAxis?: 'width' | 'height';  // the axis the layout was packed along; every engine sets it (a re-imported DXF layout has none)
 }
 ```
 
