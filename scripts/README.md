@@ -1,0 +1,13 @@
+# scripts/
+
+Developer tools for measuring the nesting engine. None of them ship in the app. Each runs with `tsx` straight against `packages/nest-core/src`, and is type-checked by `npm run typecheck`.
+
+| Script | npm | What it is for |
+|---|---|---|
+| [`nest-benchmark/runBenchmark.ts`](nest-benchmark/runBenchmark.ts) | `npm run bench -- …` | Fixed public jobs: ESICUP instances, downloaded once into `nest-benchmark/.cache/`, and the committed fixtures. The numbers in `docs/research/nfp-baseline.md` come from it. Compare engine changes with `--work L/A`, which runs a fixed amount of search work with the clock frozen, so a given seed reproduces the same layout on any machine. |
+| [`nest-benchmark/measureJob.ts`](nest-benchmark/measureJob.ts) | `npm run bench:job -- --dir <folder> …` | Any folder of DXF files, such as a real shop job that can't be committed. Runs at equal work per seed. Reports parts placed, sheets used, the last sheet's used extent and its reusable offcut, and can write the last sheet as SVG with its remnant pieces. |
+| [`nest-simulation/runSimulation.ts`](nest-simulation/runSimulation.ts) | `npm run simulate -- …` | Generates hundreds of varied synthetic parts and nests them with both engines. It writes an HTML report to `nest-simulation/output/`, which is not committed. |
+
+Each file's header comment documents its options.
+
+Throwaway experiments belong outside the repository, for example in the OS temp folder. Anything worth keeping becomes a script here, with its inputs passed as arguments.

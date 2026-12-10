@@ -1,14 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { nestResultCost, compareNestResultCosts } from '../../packages/nest-core/src/algorithms/resultCost';
-import type { NestResult, Part, SheetConfig } from '../../packages/nest-core/src/types';
+import type { NestResult, SheetConfig } from '../../packages/nest-core/src/types';
+import { rectOutline, testPart } from './testParts';
 
-const bar: Part = {
-  id: 'bar',
-  name: 'bar',
-  outline: [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 20 }, { x: 0, y: 20 }],
-  quantity: 2,
-  rotationAllowed: [0, 90],
-} as Part;
+const bar = testPart('bar', rectOutline(100, 20), 2, [0, 90]);
 
 const portrait: SheetConfig = { width: 500, height: 1000, spacing: 3, borderGap: 5, sheetCount: 1 } as SheetConfig;
 const landscape: SheetConfig = { ...portrait, width: 1000, height: 500 };

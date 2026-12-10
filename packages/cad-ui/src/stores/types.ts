@@ -5,12 +5,6 @@
  * App-specific types should be defined in the consuming application.
  */
 
-/** Transform mode for 3D controls */
-export type TransformMode = 'translate' | 'rotate' | 'scale' | 'off';
-
-/** Coordinate space for transforms */
-export type CoordinateSpace = 'local' | 'world';
-
 /** Theme preference */
 export type ThemeMode = 'light' | 'dark' | 'system';
 

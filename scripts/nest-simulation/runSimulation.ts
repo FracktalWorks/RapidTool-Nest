@@ -3,7 +3,7 @@
  * buildSyntheticJob.ts: hundreds of varied shapes, sizes, mirror pairs),
  * runs it through the real `nestBLF` and `nestNFP` engines (same functions
  * the app itself calls — see packages/nest-core/src/index.ts's barrel),
- * and writes a visual, inspectable report to `nest-simulations/<label>/`.
+ * and writes a visual, inspectable report to `scripts/nest-simulation/output/<label>/`.
  *
  * Usage:
  *   npx tsx scripts/nest-simulation/runSimulation.ts --width 1250 --height 2500 --instances 250 --label standard-sheet
@@ -118,7 +118,7 @@ async function main(): Promise<void> {
   console.log(`  NFP: ${nfpSummary.placed}/${nfpSummary.requested} placed, ${nfpSummary.sheetCount} sheet(s), ${nfpSummary.yieldPct.toFixed(1)}% yield, ${nfpSummary.durationMs}ms`);
 
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const outDir = join(REPO_ROOT, 'nest-simulations', `${args.label}-${timestamp}`);
+  const outDir = join(REPO_ROOT, 'scripts', 'nest-simulation', 'output', `${args.label}-${timestamp}`);
   mkdirSync(join(outDir, 'nfp'), { recursive: true });
   mkdirSync(join(outDir, 'blf'), { recursive: true });
 

@@ -3,6 +3,7 @@ import { nestNFP } from '../../packages/nest-core/src/nfp/nestNFP';
 import { remnantAreaOfBoxes, type RemnantBox } from '../../packages/nest-core/src/remnant/remnant';
 import { centroid, polygonsCollide, rotateAbout } from '../../packages/nest-core/src/geometry/polygon';
 import type { Part, Point, SheetConfig } from '../../packages/nest-core/src/types';
+import { testPart } from './testParts';
 
 const ALL = [0, 90, 180, 270];
 
@@ -19,7 +20,7 @@ function rounded(w: number, h: number, r: number): Point[] {
 }
 
 function part(id: string, outline: Point[], quantity: number): Part {
-  return { id, name: id, outline, quantity, rotationAllowed: ALL } as Part;
+  return testPart(id, outline, quantity, ALL);
 }
 
 // A U whose 409 mm height fixes the used length, with strips that fit its pocket

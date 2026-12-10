@@ -2,13 +2,14 @@ import { describe, it, expect } from 'vitest';
 import { nestNFP } from '../../packages/nest-core/src/nfp/nestNFP';
 import { centroid, polygonContainsPolygon, polygonMinDistance, rotateAbout, translate } from '../../packages/nest-core/src/geometry/polygon';
 import type { Part, Polygon, SheetConfig } from '../../packages/nest-core/src/types';
+import { testPart } from './testParts';
 
 function rect(w: number, h: number, x = 0, y = 0): Polygon {
   return [{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }];
 }
 
 function part(id: string, outline: Polygon, quantity: number, holes?: Polygon[]): Part {
-  return { id, name: id, outline, holes, quantity, rotationAllowed: [0, 90, 180, 270] } as Part;
+  return testPart(id, outline, quantity, undefined, holes);
 }
 
 describe('nestNFP compaction with hole-nested parts', () => {

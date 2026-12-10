@@ -20,11 +20,10 @@ npm-debug.log*
 coverage/
 *.tsbuildinfo
 .wrangler/
-scratch/
 playwright-report/
 test-results/
 blob-report/
-nest-simulations/
+scripts/nest-simulation/output/
 .claude/*.lock
 
 scripts/nest-benchmark/.cache/

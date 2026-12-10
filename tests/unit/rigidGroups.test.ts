@@ -29,7 +29,7 @@ describe('collapseRigidGroups', () => {
   it('hands the engine one proxy per group, sized to the whole block', () => {
     const { nestParts } = collapseRigidGroups([host, inner, loose]);
     expect(nestParts.map((p) => p.id).sort()).toEqual(['loose', 'rigid-group:sheet.dxf']);
-    const proxy = nestParts.find((p) => p.groupId === undefined && p.id.startsWith('rigid-group:'))!;
+    const proxy = nestParts.find((p) => p.id.startsWith('rigid-group:'))!;
     expect(proxy.bbox).toEqual({ width: 300, height: 300 });
   });
 

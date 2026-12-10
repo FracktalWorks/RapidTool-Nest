@@ -141,7 +141,7 @@ async function runEndToEndTests() {
   console.log('\n--- SUITE 1: Industrial Sheet Metal Workflow (Cut & Bend) ---');
 
   const topPlateDxfStr = fs.readFileSync(path.join(FIXTURES_DIR, 'Top_Plate_Sheet_Metal_Section_T_1.2mm.dxf'), 'utf-8');
-  const parsedPlate = parseDXF(topPlateDxfStr);
+  const parsedPlate = parseDXF(topPlateDxfStr, 'Top_Plate_Sheet_Metal_Section_T_1.2mm.dxf');
 
   assert(parsedPlate.parts.length === 1, 'Top Plate extracted as exactly 1 solid component (not 26 disjoint parts)');
   const topPlate = parsedPlate.parts[0];
@@ -154,8 +154,8 @@ async function runEndToEndTests() {
   // Parse Z-Frames
   const zFrame1DxfStr = fs.readFileSync(path.join(FIXTURES_DIR, 'Z_Frame 1_T_1.2mm.dxf'), 'utf-8');
   const zFrame2DxfStr = fs.readFileSync(path.join(FIXTURES_DIR, 'Z_Frame_2_T_1.2mm.dxf'), 'utf-8');
-  const parsedZ1 = parseDXF(zFrame1DxfStr);
-  const parsedZ2 = parseDXF(zFrame2DxfStr);
+  const parsedZ1 = parseDXF(zFrame1DxfStr, 'Z_Frame 1_T_1.2mm.dxf');
+  const parsedZ2 = parseDXF(zFrame2DxfStr, 'Z_Frame_2_T_1.2mm.dxf');
 
   assert(parsedZ1.parts.length === 1, 'Z_Frame 1 parsed as 1 component');
   assert(parsedZ2.parts.length === 1, 'Z_Frame 2 parsed as 1 component');
@@ -291,7 +291,7 @@ async function runEndToEndTests() {
   assert(cleanDxfOutput.includes('BEND') && cleanDxfOutput.includes('DASHED'), 'Exported DXF contains BEND layer with DASHED linetype');
 
   // CRITICAL CAM VALIDATION: Round-trip re-parse the clean exported DXF
-  const reParsedExport = parseDXF(cleanDxfOutput);
+  const reParsedExport = parseDXF(cleanDxfOutput, 'nest-sheet-1.dxf');
   assert(reParsedExport.parts.length === 6, `Round-trip CAM verification: exported DXF successfully re-parses into exactly 6 parts (got ${reParsedExport.parts.length})`);
   assert(reParsedExport.warnings.length === 0, 'Round-trip CAM verification: zero open-contour warnings or parser defects on exported DXF');
 
@@ -321,8 +321,9 @@ async function runEndToEndTests() {
 
   // Remnant DXF Export Verification
   const sheet0Remnant = metrics!.sheets[0].remnant;
-  assert(sheet0Remnant !== null && sheet0Remnant.primaryRemnant.width > 0, 'Sheet 0 produced valid primary guillotine remnant rectangle');
-  const remnantDxf = writeRemnantDXF(sheet0Remnant!.primaryRemnant, standardSheetConfig, 0);
+  const primaryRemnant = sheet0Remnant?.primaryRemnant ?? null;
+  assert(primaryRemnant !== null && primaryRemnant.width > 0, 'Sheet 0 produced valid primary guillotine remnant rectangle');
+  const remnantDxf = writeRemnantDXF(primaryRemnant!, standardSheetConfig, 0);
   assert(remnantDxf.includes('REMNANT_INFO') && remnantDxf.includes('SHEET_BOUNDARY'), 'Remnant DXF contains REMNANT_INFO and SHEET_BOUNDARY layers');
 
   // ---------------------------------------------------------------------------
@@ -331,7 +332,7 @@ async function runEndToEndTests() {
   console.log('\n--- SUITE 2: High-Density Irregular Shapes (85 Mosaic Loops, Inches to MM) ---');
 
   const mosaicDxfStr = fs.readFileSync(path.join(FIXTURES_DIR, 'Abstract Geometric Mosaic Bauhaus Pattern--Geometric-Bauhaus-Abstract-Pattern-Vector.dxf'), 'utf-8');
-  const parsedMosaic = parseDXF(mosaicDxfStr);
+  const parsedMosaic = parseDXF(mosaicDxfStr, 'Abstract Geometric Mosaic Bauhaus Pattern--Geometric-Bauhaus-Abstract-Pattern-Vector.dxf');
 
   // The file is one composite artwork panel: a single outer boundary
   // containing 84 densely nested decorative loops with no outer/interior
@@ -417,7 +418,7 @@ async function runEndToEndTests() {
 
   // Round-trip DXF export check on 85 shapes
   const mosaicDxfExport = writeDXF(mosaicResult, mosaicLoopParts, 0);
-  const reParsedMosaic = parseDXF(mosaicDxfExport);
+  const reParsedMosaic = parseDXF(mosaicDxfExport, 'nest-sheet-1.dxf');
   assert(reParsedMosaic.parts.length === 85, `Round-trip CAM verification: exported 85-shape DXF cleanly re-parsed to exactly 85 parts (got ${reParsedMosaic.parts.length})`);
 
   // ---------------------------------------------------------------------------
@@ -468,7 +469,7 @@ async function runEndToEndTests() {
   // CRITICAL CAM VALIDATION: a common-line-cut export must round-trip back through our
   // own parser cleanly too — a shared COMMON_CUT entity borders two parts at once, so
   // both must be able to close using it, not just whichever one's chain reaches it first.
-  const reParsedClc = parseDXF(clcDxf);
+  const reParsedClc = parseDXF(clcDxf, 'nest-sheet-1.dxf');
   assert(reParsedClc.parts.length === 2, `CLC round-trip: exported DXF with common-line cutting re-parses into exactly 2 parts (got ${reParsedClc.parts.length})`);
   assert(reParsedClc.warnings.length === 0, `CLC round-trip: zero open-contour warnings on a common-line-cut export (got ${reParsedClc.warnings.length})`);
 
@@ -506,12 +507,12 @@ async function runEndToEndTests() {
 
   const zFrame3DxfStr = fs.readFileSync(path.join(FIXTURES_DIR, 'Z_Frame_3_T_1.2mm.dxf'), 'utf-8');
   const zFrame4DxfStr = fs.readFileSync(path.join(FIXTURES_DIR, 'Z_Frame_4_T_1.2mm.dxf'), 'utf-8');
-  const z3 = parseDXF(zFrame3DxfStr).parts[0];
-  const z4 = parseDXF(zFrame4DxfStr).parts[0];
+  const z3 = parseDXF(zFrame3DxfStr, 'Z_Frame_3_T_1.2mm.dxf').parts[0];
+  const z4 = parseDXF(zFrame4DxfStr, 'Z_Frame_4_T_1.2mm.dxf').parts[0];
 
   // Fresh instances of z1/z2 — SUITE 1 already mutated the originals' quantity/rotation.
-  const zFrame1Fresh = parseDXF(zFrame1DxfStr).parts[0];
-  const zFrame2Fresh = parseDXF(zFrame2DxfStr).parts[0];
+  const zFrame1Fresh = parseDXF(zFrame1DxfStr, 'Z_Frame 1_T_1.2mm.dxf').parts[0];
+  const zFrame2Fresh = parseDXF(zFrame2DxfStr, 'Z_Frame_2_T_1.2mm.dxf').parts[0];
   for (const p of [zFrame1Fresh, zFrame2Fresh, z3, z4]) {
     p.quantity = 5;
   }
@@ -663,10 +664,10 @@ async function runEndToEndTests() {
   // do so via sub-nesting.
   console.log('\n--- SUITE 7: Hole Sub-Nesting Against Real DXF Geometry + Bend Clearance ---');
 
-  const realSubNestTopPlate = parseDXF(topPlateDxfStr).parts[0];
+  const realSubNestTopPlate = parseDXF(topPlateDxfStr, 'Top_Plate_Sheet_Metal_Section_T_1.2mm.dxf').parts[0];
   realSubNestTopPlate.quantity = 1;
   realSubNestTopPlate.rotationAllowed = 'free';
-  const realSubNestBauhausParts = explodeIntoIndividualLoopParts(parseDXF(mosaicDxfStr).parts[0]);
+  const realSubNestBauhausParts = explodeIntoIndividualLoopParts(parseDXF(mosaicDxfStr, 'Abstract Geometric Mosaic Bauhaus Pattern--Geometric-Bauhaus-Abstract-Pattern-Vector.dxf').parts[0]);
   for (const p of realSubNestBauhausParts) {
     p.quantity = 3;
   }
@@ -992,7 +993,7 @@ async function runEndToEndTests() {
     const nfpParts: Part[] = [];
     for (const f of nfpFiles) {
       const content = fs.readFileSync(path.join(FIXTURES_DIR, f), 'utf-8');
-      const { parts } = parseDXF(content);
+      const { parts } = parseDXF(content, f);
       for (const p of parts) {
         const part = { ...p, quantity: 1, rotationAllowed: [0, 90, 180, 270] };
         populatePartCaches(part);
@@ -1138,7 +1139,7 @@ async function runEndToEndTests() {
 
     const suite13Parts: Part[] = suite13Files.map((f, i) => {
       const content = fs.readFileSync(path.join(FIXTURES_DIR, f), 'utf-8');
-      const part = { ...parseDXF(content).parts[0], id: `suite13-${i}`, quantity: 1 };
+      const part = { ...parseDXF(content, f).parts[0], id: `suite13-${i}`, quantity: 1 };
       populatePartCaches(part);
       return part;
     });
@@ -1292,8 +1293,8 @@ async function runEndToEndTests() {
     // the same, by design (see nestBLF.ts's own header).
     const stageContent = fs.readFileSync(path.join(FIXTURES_DIR, 'XY_Stage_Sheetmetal_T_1.2mm.dxf'), 'utf-8');
     const motorContent = fs.readFileSync(path.join(FIXTURES_DIR, 'XYZ_Motor_Separation_T_1.2mm.dxf'), 'utf-8');
-    const stagePart = { ...parseDXF(stageContent).parts[0], id: 'suite15-stage', quantity: 1 };
-    const motorPart = { ...parseDXF(motorContent).parts[0], id: 'suite15-motor', quantity: 1 };
+    const stagePart = { ...parseDXF(stageContent, 'XY_Stage_Sheetmetal_T_1.2mm.dxf').parts[0], id: 'suite15-stage', quantity: 1 };
+    const motorPart = { ...parseDXF(motorContent, 'XYZ_Motor_Separation_T_1.2mm.dxf').parts[0], id: 'suite15-motor', quantity: 1 };
     populatePartCaches(stagePart);
     populatePartCaches(motorPart);
     assert((stagePart.holes?.length ?? 0) > 0, `Sanity check: the stage part has real holes catalogued (got ${stagePart.holes?.length ?? 0})`);
@@ -1858,7 +1859,7 @@ async function runEndToEndTests() {
     function loadAxisParts(): Part[] {
       return axisFiles.map((f, i) => {
         const content = fs.readFileSync(path.join(FIXTURES_DIR, f), 'utf-8');
-        const part = { ...parseDXF(content).parts[0], id: `suite22-${i}`, quantity: 1 };
+        const part = { ...parseDXF(content, f).parts[0], id: `suite22-${i}`, quantity: 1 };
         populatePartCaches(part);
         return part;
       });
