@@ -102,12 +102,18 @@ import { ensureClipper2ModuleLoaded, differencePolygons2, unionPolygons2, offset
 import { getCollinearOverlap } from '../common-cut/commonCut';
 import { compactStrip, type CompactionItem, type CompactionShape } from './overlapCompaction';
 import { fillRegion, type FillCandidate, type FillObstacle } from './containerFill';
+import { remnantAreaOfBoxes, stairArea, type RemnantBox } from '../remnant/remnant';
+import { OFFCUT_TIE_MM2 } from '../algorithms/resultCost';
 
 interface Bbox {
   minX: number;
   minY: number;
   maxX: number;
   maxY: number;
+}
+
+function offsetBbox(b: Bbox, dx: number, dy: number): Bbox {
+  return { minX: b.minX + dx, minY: b.minY + dy, maxX: b.maxX + dx, maxY: b.maxY + dy };
 }
 
 function outlineBbox(outline: Polygon): Bbox {
@@ -657,6 +663,12 @@ function findBestFit(
   nfpCache: NfpCache,
   usePocketScoring: boolean,
   axisIsWidth: boolean,
+  /**
+   * Ranks the candidates by the offcut a position leaves (given its true
+   * world bounding box) right after the used length — ahead of the lowest
+   * spot, which can lie further out. For moving a part on a finished sheet.
+   */
+  preferBy?: (trueBox: Bbox) => OffcutCost,
 ): Fit | null {
   const baseSimplified = getBaseSimplifiedOutline(part, epsilon, baseSimplifiedCache);
   const sheetWorldBbox: Bbox = { minX: 0, minY: 0, maxX: sheet.width, maxY: sheet.height };
@@ -851,8 +863,10 @@ function findBestFit(
     primaryMin: number;
     secondaryMin: number;
     score: number;
+    offcut: OffcutCost | null;
   }
   const candidates: ScoredCandidate[] = [];
+  const trueBoxes = preferBy ? new Map(rotationSets.map((rs) => [rs, outlineBbox(rs.rotatedTrueOutline)])) : null;
   const bandLimit = globalMinFeasiblePrimary + maxRotationPrimaryExtent;
 
   for (const rs of rotationSets) {
@@ -889,6 +903,7 @@ function findBestFit(
         primaryMin,
         secondaryMin,
         score,
+        offcut: preferBy && trueBoxes ? preferBy(offsetBbox(trueBoxes.get(rs)!, v.x, v.y)) : null,
       });
     }
   }
@@ -926,6 +941,8 @@ function findBestFit(
   // blocks this fallthrough).
   candidates.sort((a, b) => {
     if (Math.abs(a.usedPrimaryAfter - b.usedPrimaryAfter) > HEIGHT_TIE_EPSILON_MM) return a.usedPrimaryAfter - b.usedPrimaryAfter;
+    const byOffcut = a.offcut && b.offcut ? compareOffcut(a.offcut, b.offcut) : 0;
+    if (byOffcut !== 0) return byOffcut;
     if (usePocketScoring && Math.abs(a.score - b.score) > FLOAT_EPSILON_MM) return a.score - b.score;
     if (Math.abs(a.primaryMax - b.primaryMax) > HEIGHT_TIE_EPSILON_MM) return a.primaryMax - b.primaryMax;
     if (a.primaryMin !== b.primaryMin) return a.primaryMin - b.primaryMin;
@@ -1624,6 +1641,198 @@ function compactSkylinePeaks(
   }
 }
 
+/**
+ * Offcut the last sheet leaves: the reusable remnant (what the shop keeps)
+ * and, to tell apart layouts the two remnant pieces rank equal, the area
+ * no staircase cut from the far corner reaches.
+ */
+interface OffcutCost {
+  remnant: number;
+  stair: number;
+}
+
+
+const placedBoxCache = new WeakMap<NfpPlacedInstance, RemnantBox>();
+
+/** True-outline bounding box in sheet coordinates (the search works inside the border gap). */
+function placedBox(p: NfpPlacedInstance, borderGap: number): RemnantBox {
+  let box = placedBoxCache.get(p);
+  if (!box) {
+    const { width, height } = boundingBox(p.trueOutline);
+    const min = boundingBoxMin(p.trueOutline);
+    box = { minX: min.x, minY: min.y, maxX: min.x + width, maxY: min.y + height };
+    placedBoxCache.set(p, box);
+  }
+  return { minX: box.minX + borderGap, minY: box.minY + borderGap, maxX: box.maxX + borderGap, maxY: box.maxY + borderGap };
+}
+
+function offcutCost(state: NfpSheetState, sheet: SheetConfig): OffcutCost {
+  const boxes = state.placed.map((p) => placedBox(p, sheet.borderGap));
+  return { remnant: remnantAreaOfBoxes(boxes, sheet), stair: stairArea(boxes) };
+}
+
+/** Negative when `a` leaves the better offcut. */
+function compareOffcut(a: OffcutCost, b: OffcutCost): number {
+  if (Math.abs(a.remnant - b.remnant) > OFFCUT_TIE_MM2) return b.remnant - a.remnant;
+  if (Math.abs(a.stair - b.stair) > OFFCUT_TIE_MM2) return a.stair - b.stair;
+  return 0;
+}
+
+const SETTLE_MAX_SWEEPS = 4;
+
+/**
+ * Re-places parts on the last sheet when that leaves a better offcut
+ * (`compareOffcut`). Once one part fixes the used length (a tall part, say),
+ * compaction stops at that length and the parts beside it stay where the
+ * search left them, strung out and floating; settling them frees the
+ * stepped remnant beside it.
+ *
+ * Moves, smallest first, each kept only if the sheet gets shorter, or stays
+ * as long (within the 1 mm band of where settling started) and its offcut
+ * improves:
+ * - a part on the staircase alone (a part under the stair can't lower it);
+ * - that part with its shadow (the parts beneath it, overlapping it across),
+ *   which hold it up and gain nothing moving alone;
+ * - once a sweep moves nothing, the band: every part the parts fixing the
+ *   length don't cover, re-packed whole.
+ * A group is re-placed largest first, each part at the spot leaving the best
+ * offcut, or else at the lowest spot. Hole-nested parts and the hosts
+ * carrying them stay put. Repeats while a sweep moves something, up to
+ * `SETTLE_MAX_SWEEPS`; every part is re-placed by `findBestFit`, so it has
+ * passed the true-outline check.
+ */
+function settleLastSheet(
+  state: NfpSheetState,
+  partsById: Map<string, Part>,
+  usableSheet: SheetConfig,
+  sheet: SheetConfig,
+  epsilon: number,
+  baseSimplifiedCache: Map<string, Polygon>,
+  nfpCache: NfpCache,
+  axisIsWidth: boolean,
+  now: () => number,
+  stopAt: number,
+): void {
+  // Ranked as `compareCost` ranks the last sheet: used length (within its band), then offcut.
+  const usedLength = () => totalUsedExtent([state], axisIsWidth);
+  let current = offcutCost(state, sheet);
+  let currentLength = usedLength();
+  // Accepted moves are judged against the length settling started from, so
+  // ties within the band can't add up to a longer sheet.
+  const startLength = currentLength;
+  const primaryMin = (b: RemnantBox) => (axisIsWidth ? b.minX : b.minY);
+  const primaryMax = (b: RemnantBox) => (axisIsWidth ? b.maxX : b.maxY);
+  const acrossMin = (b: RemnantBox) => (axisIsWidth ? b.minY : b.minX);
+  const acrossMax = (b: RemnantBox) => (axisIsWidth ? b.maxY : b.maxX);
+
+  /**
+   * Re-places `group` (largest first) against the rest, each part at the
+   * spot leaving the best offcut or at the lowest spot; keeps it when the
+   * sheet gets shorter, or stays as long and leaves a better offcut.
+   */
+  const tryGroup = (group: Placement[], byOffcut: boolean): boolean => {
+    const savedPlacements = state.placements.slice();
+    const savedPlaced = state.placed.slice();
+    const restore = () => {
+      state.placements = savedPlacements;
+      state.placed = savedPlaced;
+    };
+    const members = group
+      .map((placement) => ({ placement, part: partsById.get(placement.partId) }))
+      .filter((m): m is { placement: Placement; part: Part } => m.part !== undefined)
+      .sort((a, b) => Math.abs(area(b.part.outline)) - Math.abs(area(a.part.outline)));
+    const keep = state.placements.map((p) => !members.some((m) => m.placement === p));
+    state.placements = state.placements.filter((_, i) => keep[i]);
+    state.placed = state.placed.filter((_, i) => keep[i]);
+    for (const { part } of members) {
+      if (now() >= stopAt) {
+        restore();
+        return false;
+      }
+      const instance: Instance = { partId: part.id, outline: part.outline, ...instanceTemplateForPart(part) };
+      const others = state.placed.map((p) => placedBox(p, sheet.borderGap));
+      // Past the time limit every candidate ranks equal, so findBestFit falls
+      // back to its own cheap order instead of scoring each one.
+      const leaves = (b: Bbox): OffcutCost => {
+        if (now() >= stopAt) return { remnant: 0, stair: 0 };
+        const boxes = [...others, offsetBbox(b, sheet.borderGap, sheet.borderGap)];
+        return { remnant: remnantAreaOfBoxes(boxes, sheet), stair: stairArea(boxes) };
+      };
+      const fit = findBestFit(state, instance, part, usableSheet, epsilon, baseSimplifiedCache, nfpCache, false, axisIsWidth, byOffcut ? leaves : undefined);
+      if (!fit) {
+        restore();
+        return false;
+      }
+      const baseSimplified = getBaseSimplifiedOutline(part, epsilon, baseSimplifiedCache);
+      state.placements.push({ partId: part.id, x: fit.x, y: fit.y, rotationDeg: fit.rotationDeg });
+      state.placed.push(buildNfpPlacedInstance(part.id, fit.rotationDeg, fit.x, fit.y, part.outline, baseSimplified, instance.hasBendLines, instance.collisionIsConcave));
+    }
+    const cost = offcutCost(state, sheet);
+    const length = usedLength();
+    const shorter = length < currentLength - HEIGHT_TIE_EPSILON_MM;
+    const asLong = length <= Math.min(currentLength, startLength) + HEIGHT_TIE_EPSILON_MM;
+    if (shorter || (asLong && compareOffcut(cost, current) < 0)) {
+      current = cost;
+      currentLength = length;
+      return true;
+    }
+    restore();
+    return false;
+  };
+  // Neither rule wins everywhere: the best-offcut spot for one part can block
+  // the next, and the lowest spot can lie further out. A move is kept only
+  // when it improves, so trying both never loses one.
+  const relocate = (group: Placement[]) => tryGroup(group, true) || tryGroup(group, false);
+
+  let bandTried = false;
+  for (let sweep = 0; sweep < SETTLE_MAX_SWEEPS; sweep++) {
+    const carriers = hostsCarryingChildren(state);
+    const movable = new Set(state.placements.filter((p) => !p.nestedInHoleOfPartId && !carriers.has(p)));
+    const boxes = state.placed.map((p) => placedBox(p, sheet.borderGap));
+    const onStair = state.placements
+      .map((placement, i) => ({ placement, box: boxes[i], i }))
+      .filter(({ placement, i }) => movable.has(placement) && stairArea(boxes.filter((_, j) => j !== i)) < current.stair - OFFCUT_TIE_MM2)
+      .sort((a, b) => primaryMax(b.box) - primaryMax(a.box))
+      .map(({ placement }) => placement);
+
+    const shadowOf = (placement: Placement): Placement[] => {
+      const box = placedBox(state.placed[state.placements.indexOf(placement)], sheet.borderGap);
+      return state.placements.filter((other, j) => {
+        if (other === placement || !movable.has(other)) return false;
+        const b = placedBox(state.placed[j], sheet.borderGap);
+        return primaryMax(b) <= primaryMin(box) + CONTACT_TOLERANCE_MM
+          && acrossMin(b) < acrossMax(box) - CONTACT_TOLERANCE_MM
+          && acrossMax(b) > acrossMin(box) + CONTACT_TOLERANCE_MM;
+      });
+    };
+
+    let moved = false;
+    for (const placement of onStair) {
+      if (now() >= stopAt) return;
+      if (!state.placements.includes(placement)) continue;
+      if (relocate([placement])) {
+        moved = true;
+        continue;
+      }
+      const shadow = shadowOf(placement);
+      if (shadow.length > 0 && relocate([placement, ...shadow])) moved = true;
+    }
+    if (moved) continue;
+    if (bandTried) return;
+    // Moves of one part and what it rests on are local: two parts can block
+    // each other by a millimetre. The band is every part the parts fixing
+    // the used length don't cover (beyond their far corners): what lies
+    // beside them. Re-packing it whole is what a person does with parts
+    // strung out beside a tall one; parts in a pocket stay covered.
+    bandTried = true;
+    const currentBoxes = state.placed.map((p) => placedBox(p, sheet.borderGap));
+    const usedPrimary = Math.max(...currentBoxes.map(primaryMax));
+    const setters = currentBoxes.filter((b) => primaryMax(b) >= usedPrimary - HEIGHT_TIE_EPSILON_MM);
+    const band = state.placements.filter((p, i) => movable.has(p) && !setters.some((s) => currentBoxes[i].maxX <= s.maxX + CONTACT_TOLERANCE_MM && currentBoxes[i].maxY <= s.maxY + CONTACT_TOLERANCE_MM));
+    if (band.length < 2 || !relocate(band)) return;
+  }
+}
+
 /** A part's regions other parts can sit in, in its own frame. */
 interface FillRegions {
   holes: Polygon[];
@@ -1649,8 +1858,14 @@ function hostsCarryingChildren(state: NfpSheetState): Set<Placement> {
   return carrying;
 }
 
-/** Time the hole-and-pocket fill may run past the search's deadline, so a job whose budget is already spent still gets it. */
-const FILL_GRACE_MS = 1000;
+/**
+ * Time each end pass (hole-and-pocket fill, settling the last sheet) may run
+ * past the search's deadline, so a job whose budget is already spent still
+ * gets it — each its own, since compaction can use the budget up between
+ * them. Measured on a 680-part job with no budget: the run ends 3.7 s after
+ * its first layout.
+ */
+const END_PASS_GRACE_MS = 1000;
 
 /**
  * Moves placed parts into the holes and pockets of other placed parts, by
@@ -1679,7 +1894,7 @@ function fillHolesAndPockets(
   now: () => number,
   deadline: number,
 ): void {
-  const stopAt = Math.max(deadline, now() + FILL_GRACE_MS);
+  const stopAt = Math.max(deadline, now() + END_PASS_GRACE_MS);
   const areas = parts.filter((p) => p.quantity > 0).map((p) => Math.abs(area(p.outline)));
   if (areas.length === 0) return;
   // A region smaller than the job's smallest part can never take anything.
@@ -1869,6 +2084,8 @@ function compactSheet(
   now: () => number,
   maxAttempts?: number,
   onProgress?: (pass: NfpPassResult) => void,
+  /** The whole sheet, given when this is the last sheet: its layouts then rank by the offcut they leave. */
+  offcutSheet?: SheetConfig,
 ): NfpPassResult {
   if (sheetIdx < 0 || sheetIdx >= pass.sheetsState.length || now() >= deadline) return pass;
   const sheetState = pass.sheetsState[sheetIdx];
@@ -2073,6 +2290,7 @@ function compactSheet(
   const rankOf = (p: NfpPassResult) => ({
     primary: totalUsedExtent([p.sheetsState[sheetIdx]], axisIsWidth),
     secondary: totalUsedExtent([p.sheetsState[sheetIdx]], !axisIsWidth),
+    offcut: offcutSheet ? offcutCost(p.sheetsState[sheetIdx], offcutSheet) : null,
   });
   let kept = pass;
   let keptRank = rankOf(pass);
@@ -2126,7 +2344,8 @@ function compactSheet(
       const rank = rankOf(built);
       const shorter = rank.primary < keptRank.primary - HEIGHT_TIE_EPSILON_MM;
       const tied = Math.abs(rank.primary - keptRank.primary) <= HEIGHT_TIE_EPSILON_MM;
-      if (shorter || (tied && rank.secondary < keptRank.secondary)) {
+      const byOffcut = tied && rank.offcut && keptRank.offcut ? compareOffcut(rank.offcut, keptRank.offcut) : 0;
+      if (shorter || (tied && (byOffcut < 0 || (byOffcut === 0 && rank.secondary < keptRank.secondary)))) {
         kept = built;
         keptRank = rank;
         // Throttled by real time — it paces the UI, not the search budget.
@@ -2292,6 +2511,8 @@ interface PassCost {
   secondaryExtent: number;
   /** Area-weighted mean bbox-centre position along the primary axis, on the last sheet — see `searchCompare`. */
   gravity: number;
+  /** The last sheet's offcut — see `compareCost`. */
+  offcut: OffcutCost;
 }
 
 /** Same tolerance philosophy as `HEIGHT_TIE_EPSILON_MM`, scaled to an area (mm²) instead of a length — absorbs float noise between two passes over the exact same unplaced set without masking a real difference. */
@@ -2308,7 +2529,7 @@ function lastUsedSheet(sheetsState: NfpSheetState[]): NfpSheetState[] {
   return last ? [last] : [];
 }
 
-function passCost(result: NfpPassResult, requested: number, axisIsWidth: boolean): PassCost {
+function passCost(result: NfpPassResult, requested: number, axisIsWidth: boolean, sheet: SheetConfig): PassCost {
   const last = lastUsedSheet(result.sheetsState);
   return {
     unplaced: requested - result.placedCount,
@@ -2318,6 +2539,7 @@ function passCost(result: NfpPassResult, requested: number, axisIsWidth: boolean
     primaryExtent: totalUsedExtent(last, axisIsWidth),
     secondaryExtent: totalUsedExtent(last, !axisIsWidth),
     gravity: areaWeightedMeanPrimary(result.sheetsState, axisIsWidth),
+    offcut: last.length > 0 ? offcutCost(last[0], sheet) : { remnant: sheet.width * sheet.height, stair: 0 },
   };
 }
 
@@ -2344,7 +2566,9 @@ function areaWeightedMeanPrimary(sheetsState: NfpSheetState[], axisIsWidth: bool
  * axis (`gravity`) rewards layouts that pack material toward the sheet's
  * start, which is what eventually pulls the extent down. Measured on a real 34-part job (1250×2500): used length
  * 2026.3 → 1963.9 mm in the default budget. Weighting `gravity` ×0.5 tied
- * ×1; ×2 lost most of the gain.
+ * ×1; ×2 lost most of the gain. Steering by the offcut `compareCost` ranks
+ * by was tried and dropped: its plateaus take the gradient away (fixtures ×9
+ * at equal work: two of four seeds left a smaller offcut).
  */
 function searchCompare(a: PassCost, b: PassCost): number {
   if (a.unplaced !== b.unplaced) return a.unplaced - b.unplaced;
@@ -2373,13 +2597,21 @@ function searchCompare(a: PassCost, b: PassCost): number {
  * correctly: a part parked outside its neighbor's footprint always pushes
  * the sheet's own extent along that OTHER axis out further than one nested
  * inside it.
+ *
+ * Within the length band, the offcut the last sheet leaves (`compareOffcut`)
+ * decides before the extent across: where one part fixes the length, it
+ * tells a layout whose other parts sit low beside that part from one that
+ * strings them out. Ranking the offcut ahead of the length was tried and
+ * dropped: it kept a layout 29 mm longer for a 0.001 m² larger offcut, which
+ * `settleLastSheet` then did less with (27-part acrylic job, default seed:
+ * 2.855 m² against 2.872 with the length first).
  */
 function compareCost(a: PassCost, b: PassCost): number {
   if (a.unplaced !== b.unplaced) return a.unplaced - b.unplaced;
   if (Math.abs(a.unplacedArea - b.unplacedArea) > UNPLACED_AREA_TIE_EPSILON_MM2) return a.unplacedArea - b.unplacedArea;
   if (a.sheets !== b.sheets) return a.sheets - b.sheets;
   if (Math.abs(a.primaryExtent - b.primaryExtent) > HEIGHT_TIE_EPSILON_MM) return a.primaryExtent - b.primaryExtent;
-  return a.secondaryExtent - b.secondaryExtent;
+  return compareOffcut(a.offcut, b.offcut) || a.secondaryExtent - b.secondaryExtent;
 }
 
 function promoteToFront(ordering: Instance[], toPromote: Instance[]): Instance[] {
@@ -2619,6 +2851,7 @@ function optimizeSequence(
   deadline: number,
   runPass: (label: string, instances: Instance[]) => NfpPassResult,
   axisIsWidth: boolean,
+  sheet: SheetConfig,
   seeds: Instance[][] = [],
   rngSeed = 42,
   now: () => number = Date.now,
@@ -2627,7 +2860,7 @@ function optimizeSequence(
 ): NfpPassResult {
   const rand = mulberry32(rngSeed);
   let best = initialPass;
-  let bestCost = passCost(best, requested, axisIsWidth);
+  let bestCost = passCost(best, requested, axisIsWidth, sheet);
   let current = initialPass;
   let currentCost = bestCost;
   let currentSequence = initialSequence;
@@ -2645,7 +2878,7 @@ function optimizeSequence(
     // point instead of a mutation of `currentSequence`.
     const candidateSequence = iter < seeds.length ? seeds[iter] : mutateSequence(currentSequence, current, rand, axisIsWidth);
     const candidatePass = runPass(iter < seeds.length ? `lahc-seed-${iter}` : `lahc-iter-${iter}`, candidateSequence);
-    const candidateCost = passCost(candidatePass, requested, axisIsWidth);
+    const candidateCost = passCost(candidatePass, requested, axisIsWidth, sheet);
 
     // Progress on either measure keeps the search alive — the stall rule
     // must not end a search that is still lowering `gravity`.
@@ -2675,7 +2908,7 @@ function optimizeSequence(
   // `compareCost`'s tie bands make it non-transitive: a chain of "better
   // within 1 mm" steps can drift past the starting layout. Enforce the
   // never-worse-than-the-anchor guarantee directly.
-  return compareCost(bestCost, passCost(initialPass, requested, axisIsWidth)) > 0 ? initialPass : best;
+  return compareCost(bestCost, passCost(initialPass, requested, axisIsWidth, sheet)) > 0 ? initialPass : best;
 }
 
 /** Share of the post-anchor budget the sequence search gets; `compactSheet` gets whatever it leaves (it stops early on a stall). */
@@ -2793,7 +3026,7 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
   let reportedCost: PassCost | null = null;
   const report = (pass: NfpPassResult) => {
     if (!options?.onImprovement || pass.placedCount === 0) return;
-    const cost = passCost(pass, requested, axisIsWidth);
+    const cost = passCost(pass, requested, axisIsWidth, sheet);
     if (reportedCost && compareCost(cost, reportedCost) >= 0) return;
     reportedCost = cost;
     options.onImprovement({
@@ -2817,7 +3050,7 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
     const concaveHostSeeds = buildConcaveHostSeeds(areaDescOrdering);
     const searchStart = now();
     const sequenceDeadline = searchStart + (deadline - searchStart) * SEQUENCE_SEARCH_BUDGET_SHARE;
-    best = optimizeSequence(areaDescOrdering, anchorPass, requested, sequenceDeadline, (label, instances) => runPass(label, instances, true), axisIsWidth, concaveHostSeeds, options?.seed === undefined ? 42 : options.seed, now, options?.workLimits?.layouts, report);
+    best = optimizeSequence(areaDescOrdering, anchorPass, requested, sequenceDeadline, (label, instances) => runPass(label, instances, true), axisIsWidth, sheet, concaveHostSeeds, options?.seed === undefined ? 42 : options.seed, now, options?.workLimits?.layouts, report);
     if (best.sheetsState.length > 1) {
       const compactionStart = now();
       const earlierDeadline = compactionStart + (deadline - compactionStart) * EARLIER_SHEETS_COMPACTION_SHARE;
@@ -2825,12 +3058,12 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
       best = { ...best, sheetsState: best.sheetsState.filter((state) => state.placements.length > 0) };
     }
   }
-  // Runs even when the budget is spent (up to FILL_GRACE_MS past it): it runs once and can only help.
+  // Runs even when the budget is spent (up to END_PASS_GRACE_MS past it): it runs once and can only help.
   fillHolesAndPockets(best, parts, partsById, usableSheet, epsilon, baseSimplifiedCache, nfpCache, axisIsWidth, now, deadline);
   best = { ...best, sheetsState: best.sheetsState.filter((state) => state.placements.length > 0) };
   report(best);
   if (now() < deadline) {
-    best = compactSheet(best, best.sheetsState.length - 1, partsById, usableSheet, epsilon, baseSimplifiedCache, nfpCache, axisIsWidth, deadline, compactionSeed, now, options?.workLimits?.compactionAttempts, onCompacted);
+    best = compactSheet(best, best.sheetsState.length - 1, partsById, usableSheet, epsilon, baseSimplifiedCache, nfpCache, axisIsWidth, deadline, compactionSeed, now, options?.workLimits?.compactionAttempts, onCompacted, sheet);
   }
 
   // Applied once, to the final winning pass only — see
@@ -2842,6 +3075,9 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
   // which placement is actually the tallest, so this must see the up-to-date
   // picture, not a stale pre-backfill one.
   compactSkylinePeaks(nonEmptySheets, parts, usableSheet, epsilon, baseSimplifiedCache, nfpCache, axisIsWidth);
+  if (nonEmptySheets.length > 0) {
+    settleLastSheet(nonEmptySheets[nonEmptySheets.length - 1], partsById, usableSheet, sheet, epsilon, baseSimplifiedCache, nfpCache, axisIsWidth, now, Math.max(deadline, now() + END_PASS_GRACE_MS));
+  }
 
   const sheets: NestSheet[] = nonEmptySheets.map((state) => ({
     placements: state.placements.map((p) => ({ ...p, x: p.x + borderGap, y: p.y + borderGap })),

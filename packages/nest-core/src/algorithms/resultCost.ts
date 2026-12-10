@@ -1,5 +1,6 @@
 import type { NestResult, Part, SheetConfig } from '../types';
 import { centroid, rotateAbout } from '../geometry/polygon';
+import { remnantAreaOfBoxes, stairArea, type RemnantBox } from '../remnant/remnant';
 
 /**
  * Used lengths closer than this rank as equal and the extent across decides
@@ -9,6 +10,9 @@ import { centroid, rotateAbout } from '../geometry/polygon';
  * strung over the whole sheet.
  */
 export const USED_LENGTH_TIE_MM = 1;
+
+/** Offcut areas closer than this (1 mm along the smallest reusable remnant side) rank as equal — the band `nestNFP` uses. */
+export const OFFCUT_TIE_MM2 = 100;
 
 /** What ranks two layouts of the same job — the same priorities `nestNFP` uses internally. */
 export interface NestResultCost {
@@ -20,6 +24,10 @@ export interface NestResultCost {
    * last sheet's offcut is where layouts of the same sheet count differ.
    */
   usedLength: number;
+  /** Reusable remnant area the last sheet leaves (`calculateSheetRemnant`'s pieces, machine-cut), mm². */
+  offcutArea: number;
+  /** Area on the last sheet no staircase cut from its far corner reaches (`stairArea`), mm² — decides between equal offcuts. */
+  stairArea: number;
   /** Furthest extent across the other axis on the last sheet. */
   usedAcross: number;
 }
@@ -34,32 +42,47 @@ export interface NestResultCost {
 export function nestResultCost(result: NestResult, parts: Part[], sheet: SheetConfig): NestResultCost {
   const axisIsWidth = sheet.width > sheet.height;
   const byId = new Map(parts.map((p) => [p.id, p]));
-  let usedLength = 0;
-  let usedAcross = 0;
+  const boxes: RemnantBox[] = [];
   const last = result.sheets[result.sheets.length - 1];
   for (const pl of last?.placements ?? []) {
     const part = byId.get(pl.partId);
     if (!part) continue;
     const pivot = centroid(part.outline);
+    const box: RemnantBox = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
     for (const p of rotateAbout(part.outline, pl.rotationDeg, pivot)) {
-      const x = p.x + pl.x;
-      const y = p.y + pl.y;
-      usedLength = Math.max(usedLength, axisIsWidth ? x : y);
-      usedAcross = Math.max(usedAcross, axisIsWidth ? y : x);
+      box.minX = Math.min(box.minX, p.x + pl.x);
+      box.minY = Math.min(box.minY, p.y + pl.y);
+      box.maxX = Math.max(box.maxX, p.x + pl.x);
+      box.maxY = Math.max(box.maxY, p.y + pl.y);
     }
+    boxes.push(box);
   }
-  return { placed: result.placed, sheets: result.sheets.length, usedLength, usedAcross };
+  const usedLength = Math.max(0, ...boxes.map((b) => (axisIsWidth ? b.maxX : b.maxY)));
+  const usedAcross = Math.max(0, ...boxes.map((b) => (axisIsWidth ? b.maxY : b.maxX)));
+  return {
+    placed: result.placed,
+    sheets: result.sheets.length,
+    offcutArea: remnantAreaOfBoxes(boxes, sheet),
+    stairArea: stairArea(boxes),
+    usedLength,
+    usedAcross,
+  };
 }
 
 /**
  * Negative when `a` is the better layout, positive when `b` is, 0 on a tie:
  * more placed, then fewer sheets, then a shorter last sheet, then — within
- * `USED_LENGTH_TIE_MM` — a narrower one, then the shorter.
+ * `USED_LENGTH_TIE_MM` — the larger offcut, the smaller stair area and the
+ * narrower layout. Length stays first: a shorter sheet frees a full-width
+ * strip, and ranking a longer layout first on a slightly larger offcut
+ * picked layouts the engine's last-sheet settling then did less with.
  */
 export function compareNestResultCosts(a: NestResultCost, b: NestResultCost): number {
   if (a.placed !== b.placed) return b.placed - a.placed;
   if (a.sheets !== b.sheets) return a.sheets - b.sheets;
   const length = a.usedLength - b.usedLength;
   if (Math.abs(length) > USED_LENGTH_TIE_MM) return length;
+  if (Math.abs(a.offcutArea - b.offcutArea) > OFFCUT_TIE_MM2) return b.offcutArea - a.offcutArea;
+  if (Math.abs(a.stairArea - b.stairArea) > OFFCUT_TIE_MM2) return a.stairArea - b.stairArea;
   return a.usedAcross - b.usedAcross || length;
 }

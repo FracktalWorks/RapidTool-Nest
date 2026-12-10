@@ -77,12 +77,14 @@ export const MIN_REMNANT_AREA_MM2 = 20_000;
 const MIN_GUILLOTINE_SAFETY_MARGIN_MM = 5;
 const EDGE_EPSILON_MM = 1e-6;
 
-interface Box {
+/** A placed part's bounding box, sheet coordinates. */
+export interface RemnantBox {
   minX: number;
   minY: number;
   maxX: number;
   maxY: number;
 }
+type Box = RemnantBox;
 
 interface RemnantLayout {
   pieces: RemnantRect[];
@@ -94,6 +96,30 @@ interface RemnantLayout {
 
 function rect(x: number, y: number, width: number, height: number): RemnantRect {
   return { x, y, width, height, areaMM2: width * height };
+}
+
+/** How many of `sorted` (ascending by `key`) have a key below `limit`. */
+function countBelow<T>(sorted: T[], key: (t: T) => number, limit: number): number {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (key(sorted[mid]) < limit) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** How many of `sorted` (ascending by `key`) have a key at or below `limit`. */
+function countAtMost<T>(sorted: T[], key: (t: T) => number, limit: number): number {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (key(sorted[mid]) <= limit) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 function isReusable(r: RemnantRect): boolean {
@@ -120,11 +146,19 @@ function acrossFirst(boxes: Box[], width: number, height: number, guillotineOnly
   const steps = [...new Set(boxes.flatMap((b) => [b.minX, b.maxX]))]
     .filter((s) => s > 0 && s < width)
     .filter((s) => !guillotineOnly || !straddles(s));
+  // The piece sits above every part reaching into its side of the step:
+  // suffix maxima by right edge, prefix maxima by left edge, so the engine
+  // can rank a layout by its offcut on every move.
+  const byMaxX = [...boxes].sort((a, b) => a.maxX - b.maxX);
+  const suffixTop = new Array<number>(byMaxX.length + 1).fill(0);
+  for (let i = byMaxX.length - 1; i >= 0; i--) suffixTop[i] = Math.max(suffixTop[i + 1], byMaxX[i].maxY);
+  const byMinX = [...boxes].sort((a, b) => a.minX - b.minX);
+  const prefixTop = new Array<number>(byMinX.length + 1).fill(0);
+  for (let i = 0; i < byMinX.length; i++) prefixTop[i + 1] = Math.max(prefixTop[i], byMinX[i].maxY);
   let second: { piece: RemnantRect; cuts: RemnantCut[] } | null = null;
   for (const s of steps) {
-    // The piece sits above every part reaching into its side of the step.
-    const rightFloor = Math.max(0, ...boxes.filter((b) => b.maxX > s + EDGE_EPSILON_MM).map((b) => b.maxY));
-    const leftFloor = Math.max(0, ...boxes.filter((b) => b.minX < s - EDGE_EPSILON_MM).map((b) => b.maxY));
+    const rightFloor = suffixTop[countAtMost(byMaxX, (b) => b.maxX, s + EDGE_EPSILON_MM)];
+    const leftFloor = prefixTop[countBelow(byMinX, (b) => b.minX, s - EDGE_EPSILON_MM)];
     const options = [
       { piece: rect(s, rightFloor, width - s, topCut - rightFloor), x1: s, x2: width, floor: rightFloor },
       { piece: rect(0, leftFloor, s, topCut - leftFloor), x1: 0, x2: s, floor: leftFloor },
@@ -204,6 +238,46 @@ function bestRemnantLayout(boxes: Box[], width: number, height: number, guilloti
   return best!;
 }
 
+function remnantLayoutOfBoxes(boxes: Box[], sheetConfig: SheetConfig, guillotineOnly: boolean): RemnantLayout {
+  const safetyMargin = Math.max(sheetConfig.borderGap, sheetConfig.spacing, MIN_GUILLOTINE_SAFETY_MARGIN_MM);
+  const grown = boxes.map((b) => ({
+    minX: Math.max(0, b.minX - safetyMargin),
+    minY: Math.max(0, b.minY - safetyMargin),
+    maxX: Math.min(sheetConfig.width, b.maxX + safetyMargin),
+    maxY: Math.min(sheetConfig.height, b.maxY + safetyMargin),
+  }));
+  return bestRemnantLayout(grown, sheetConfig.width, sheetConfig.height, guillotineOnly);
+}
+
+/**
+ * Reusable remnant area (mm²) a sheet holding parts with these true-outline
+ * bounding boxes leaves — the same pieces `calculateSheetRemnant` cuts.
+ * An empty sheet is reusable whole.
+ */
+export function remnantAreaOfBoxes(boxes: RemnantBox[], sheetConfig: SheetConfig, guillotineOnly = false): number {
+  if (boxes.length === 0) return sheetConfig.width * sheetConfig.height;
+  return remnantLayoutOfBoxes(boxes, sheetConfig, guillotineOnly).area;
+}
+
+/**
+ * Area (mm²) no staircase cut in from the sheet's far corner can reach: the
+ * union of the rectangles from the origin to each part's far corner. The
+ * remnant is two of that staircase's steps; this counts every step, so it
+ * also changes when a part leaves a step the two pieces don't use — the
+ * gradient a layout search needs where remnant area alone is flat.
+ */
+export function stairArea(boxes: RemnantBox[]): number {
+  const byFarX = [...boxes].sort((a, b) => b.maxX - a.maxX);
+  let area = 0;
+  let top = 0;
+  for (let i = 0; i < byFarX.length; i++) {
+    top = Math.max(top, byFarX[i].maxY);
+    const nextX = i + 1 < byFarX.length ? Math.max(0, byFarX[i + 1].maxX) : 0;
+    area += Math.max(0, byFarX[i].maxX - nextX) * top;
+  }
+  return area;
+}
+
 /**
  * Calculates the reusable guillotine remnants for a single nested sheet.
  */
@@ -234,7 +308,6 @@ export function calculateSheetRemnant(
 
   // The cuts have to clear every placed part's real outline, not just its
   // nominal position — an irregular or rotated part can reach past it.
-  const safetyMargin = Math.max(sheetConfig.borderGap, sheetConfig.spacing, MIN_GUILLOTINE_SAFETY_MARGIN_MM);
   const boxes: Box[] = [];
   for (const placement of sheet.placements) {
     const rawOutline = getPartOutline(placement.partId);
@@ -255,13 +328,7 @@ export function calculateSheetRemnant(
   const minY = Math.min(...boxes.map((b) => b.minY));
   const maxX = Math.max(...boxes.map((b) => b.maxX));
   const maxY = Math.max(...boxes.map((b) => b.maxY));
-  const grown = boxes.map((b) => ({
-    minX: Math.max(0, b.minX - safetyMargin),
-    minY: Math.max(0, b.minY - safetyMargin),
-    maxX: Math.min(sheetConfig.width, b.maxX + safetyMargin),
-    maxY: Math.min(sheetConfig.height, b.maxY + safetyMargin),
-  }));
-  const layout = bestRemnantLayout(grown, sheetConfig.width, sheetConfig.height, guillotineOnly);
+  const layout = remnantLayoutOfBoxes(boxes, sheetConfig, guillotineOnly);
   const [primary, secondary] = [...layout.pieces].sort((a, b) => b.areaMM2 - a.areaMM2);
 
   const totalSheetAreaMM2 = sheetConfig.width * sheetConfig.height;
