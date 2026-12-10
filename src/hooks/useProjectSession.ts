@@ -28,6 +28,7 @@ import {
   RAPIDTOOL_NEST_MIME_TYPE,
 } from '@rapidtool/storage';
 import type { RapidToolNestFile, SerializedPoint } from '@rapidtool/storage';
+import type { BendDirection } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
 import type { PartMeta } from '@/stores/nestStore';
 import { useSheetStore, stockSheetSize } from '@/stores/sheetStore';
@@ -46,7 +47,7 @@ interface Snapshot {
   /** Only present for parts that actually have holes — mirrors holesCache's own sparse Map. */
   holes: Record<string, SerializedPoint[][]>;
   /** Only present for parts that actually have bend lines — mirrors bendLinesCache's own sparse Map. */
-  bendLines: Record<string, { start: SerializedPoint; end: SerializedPoint }[]>;
+  bendLines: Record<string, { start: SerializedPoint; end: SerializedPoint; direction?: BendDirection }[]>;
   sheet: SheetState;
 }
 
@@ -59,7 +60,7 @@ function takeSnapshot(): Snapshot {
   const parts = useNestStore.getState().parts;
   const outlines: Record<string, SerializedPoint[]> = {};
   const holes: Record<string, SerializedPoint[][]> = {};
-  const bendLines: Record<string, { start: SerializedPoint; end: SerializedPoint }[]> = {};
+  const bendLines: Record<string, { start: SerializedPoint; end: SerializedPoint; direction?: BendDirection }[]> = {};
   for (const part of parts) {
     outlines[part.id] = geometryCache.get(part.id) ?? [];
     const partHoles = holesCache.get(part.id);
@@ -122,7 +123,7 @@ function fileToSnapshot(file: RapidToolNestFile): Snapshot {
   const parts: PartMeta[] = [];
   const outlines: Record<string, SerializedPoint[]> = {};
   const holes: Record<string, SerializedPoint[][]> = {};
-  const bendLines: Record<string, { start: SerializedPoint; end: SerializedPoint }[]> = {};
+  const bendLines: Record<string, { start: SerializedPoint; end: SerializedPoint; direction?: BendDirection }[]> = {};
   for (const part of file.parts) {
     parts.push({
       id: part.id,

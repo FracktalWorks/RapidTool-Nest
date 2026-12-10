@@ -3,7 +3,7 @@ import type { PartMeta } from '../stores/nestStore';
 import { geometryCache } from '../stores/geometryCache';
 import { holesCache } from '../stores/holesCache';
 import { bendLinesCache } from '../stores/bendLinesCache';
-import type { Point, Polygon } from '@rapidtool/nest-core';
+import type { BendLine, Polygon } from '@rapidtool/nest-core';
 
 /**
  * What the nesting engine actually places: ordinary parts as-is, and each
@@ -39,7 +39,7 @@ export function nestUnits(parts: PartMeta[]): PartMeta[] {
 }
 
 /** Every member of a rigid group, drawn where the export placed it. */
-export function groupShapes(parts: PartMeta[], groupId: string): { outline: Polygon; holes?: Polygon[]; bendLines?: { start: Point; end: Point }[] }[] {
+export function groupShapes(parts: PartMeta[], groupId: string): { outline: Polygon; holes?: Polygon[]; bendLines?: BendLine[] }[] {
   return parts
     .filter((p) => p.groupId === groupId)
     .map((p) => ({ outline: geometryCache.get(p.id) ?? [], holes: holesCache.get(p.id), bendLines: bendLinesCache.get(p.id) }));

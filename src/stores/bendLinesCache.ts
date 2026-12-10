@@ -7,6 +7,6 @@
  * nestStore.addPart with bend lines pairs with a bendLinesCache.set here;
  * every removePart/reset clears it alongside geometryCache/holesCache.
  */
-import type { Point } from '@rapidtool/nest-core';
+import type { BendLine } from '@rapidtool/nest-core';
 
-export const bendLinesCache = new Map<string, { start: Point; end: Point }[]>();
+export const bendLinesCache = new Map<string, BendLine[]>();

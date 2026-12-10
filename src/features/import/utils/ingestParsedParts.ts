@@ -16,14 +16,14 @@
  * entries here lets every caller accumulate across the whole file batch and
  * commit via `nestStore.addParts` exactly once.
  */
-import type { Part, Point, Polygon } from '@rapidtool/nest-core';
+import type { BendLine, Part, Polygon } from '@rapidtool/nest-core';
 import type { PartMeta } from '@/stores/nestStore';
 
 export interface PartEntry {
   meta: PartMeta;
   outline: Polygon;
   holes?: Polygon[];
-  bendLines?: { start: Point; end: Point }[];
+  bendLines?: BendLine[];
 }
 
 export interface IngestResult {

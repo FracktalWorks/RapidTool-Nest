@@ -6,7 +6,8 @@
  * - `sheet-boundary`: reference stock frame and margin
  * - `cut-interior`: internal holes and cutouts (cut first in shop sequence)
  * - `cut-outer`: external part boundary contours (cut second)
- * - `bend-lines`: fold axis / score marks (scored/etched, dashed)
+ * - `bend-lines`: fold axis / score marks, dashed like the DXF's ACAD_ISO03W100 (12 mm dash,
+ *   18 mm space): up bends red, down bends yellow, a bend with no marked direction as up
  *
  * Honors the exact same Placement transform contract:
  * `translate(rotateAbout(outline, placement.rotationDeg, centroid), placement.x, placement.y)`.
@@ -143,7 +144,7 @@ export function writeSVG(
       const [rotStart, rotEnd] = rotateAbout([bend.start, bend.end], placement.rotationDeg, pivot);
       const [start, end] = translate([rotStart, rotEnd], placement.x, placement.y);
       bendLineElements.push(
-        `    <line x1="${formatNum(start.x)}" y1="${formatNum(start.y)}" x2="${formatNum(end.x)}" y2="${formatNum(end.y)}" stroke="#f59e0b" stroke-width="0.3" stroke-dasharray="2,1" />`,
+        `    <line class="${bend.direction === 'down' ? 'bend-down' : 'bend-up'}" x1="${formatNum(start.x)}" y1="${formatNum(start.y)}" x2="${formatNum(end.x)}" y2="${formatNum(end.y)}" />`,
       );
     }
   }
@@ -159,7 +160,8 @@ export function writeSVG(
     `      .cut-interior { stroke: #2563eb; stroke-width: 0.35; fill: none; stroke-linecap: round; stroke-linejoin: round; }`,
     `      .cut-outer { stroke: #e11d48; stroke-width: 0.35; fill: none; stroke-linecap: round; stroke-linejoin: round; }`,
     `      .common-cut { stroke: #06b6d4; stroke-width: 0.4; fill: none; stroke-linecap: round; stroke-linejoin: round; }`,
-    `      .bend-line { stroke: #f59e0b; stroke-width: 0.3; stroke-dasharray: 2,1; }`,
+    `      .bend-up { stroke: #dc2626; stroke-width: 0.3; stroke-dasharray: 12,18; }`,
+    `      .bend-down { stroke: #ca8a04; stroke-width: 0.3; stroke-dasharray: 12,18; }`,
     `    </style>`,
     `  </defs>`,
   ];
