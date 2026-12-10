@@ -66,8 +66,14 @@ export function compactSheet(
   onProgress?: (pass: NfpPassResult) => void,
   /** The whole sheet, given when this is the last sheet: its layouts then rank by the offcut they leave. */
   offcutSheet?: SheetConfig,
+  /** Called when the deadline or `maxAttempts` cut the compaction short. */
+  onLimit?: () => void,
 ): NfpPassResult {
-  if (sheetIdx < 0 || sheetIdx >= pass.sheetsState.length || now() >= deadline) return pass;
+  if (sheetIdx < 0 || sheetIdx >= pass.sheetsState.length) return pass;
+  if (now() >= deadline) {
+    onLimit?.();
+    return pass;
+  }
   const sheetState = pass.sheetsState[sheetIdx];
 
   // Index of the host each hole-nested child belongs to (the next non-child).
@@ -318,6 +324,7 @@ export function compactSheet(
     now,
     maxAttempts,
     stall: COMPACTION_STALL,
+    onLimit,
     accept: (candidate) => {
       const built = materialize(candidate);
       if (!built) return false;
@@ -434,6 +441,7 @@ export function compactEarlierSheets(
   now: () => number,
   maxAttempts?: number,
   onProgress?: (pass: NfpPassResult) => void,
+  onLimit?: () => void,
 ): NfpPassResult {
   const earlierCount = pass.sheetsState.length - 1;
   const crossWidth = axisIsWidth ? usableSheet.height : usableSheet.width;
@@ -445,9 +453,12 @@ export function compactEarlierSheets(
   let current = pass;
   for (let k = 0; k < earlierCount; k++) {
     const start = now();
-    if (start >= deadline) break;
+    if (start >= deadline) {
+      onLimit?.();
+      break;
+    }
     const sheetDeadline = k === earlierCount - 1 ? deadline : start + (deadline - start) * (waste[k] / waste.slice(k).reduce((sum, w) => sum + w, 0));
-    current = compactSheet(current, k, partsById, usableSheet, epsilon, baseSimplifiedCache, nfpCache, axisIsWidth, sheetDeadline, rngSeed + k, now, maxAttempts, onProgress);
+    current = compactSheet(current, k, partsById, usableSheet, epsilon, baseSimplifiedCache, nfpCache, axisIsWidth, sheetDeadline, rngSeed + k, now, maxAttempts, onProgress, undefined, onLimit);
     pullForwardOntoSheet(current, k, partsById, parts, usableSheet, epsilon, baseSimplifiedCache, nfpCache, axisIsWidth, deadline, now);
   }
   return current;

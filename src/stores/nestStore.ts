@@ -5,7 +5,7 @@
 import { create } from 'zustand';
 import { devtools, subscribeWithSelector } from 'zustand/middleware';
 import { immer } from 'zustand/middleware/immer';
-import type { BendLine, NestResult, Polygon } from '@rapidtool/nest-core';
+import type { BendLine, NestResult, NestStopReason, Polygon } from '@rapidtool/nest-core';
 import { geometryCache } from './geometryCache';
 import { holesCache } from './holesCache';
 import { bendLinesCache } from './bendLinesCache';
@@ -33,6 +33,8 @@ interface NestState {
   isNesting: boolean;
   /** The "Fast Nest" checkbox: forces `nestBLF` for every full nest run, from any button (src/utils/nestRouting.ts). */
   fastNest: boolean;
+  /** How the last full run that finished ended, and how long it took; `null` while one runs, or after Stop. */
+  runFinish: { reason: NestStopReason; seconds: number } | null;
 }
 
 interface NestActions {
@@ -47,6 +49,7 @@ interface NestActions {
   setResult: (result: NestResult | null) => void;
   setIsNesting: (isNesting: boolean) => void;
   setFastNest: (fastNest: boolean) => void;
+  setRunFinish: (runFinish: NestState['runFinish']) => void;
   /**
    * Bulk-replace all part metadata — for undo/redo and project-file load
    * (src/hooks/useProjectSession.ts). Metadata only, same as every other
@@ -64,6 +67,7 @@ const initialState: NestState = {
   result: null,
   isNesting: false,
   fastNest: false,
+  runFinish: null,
 };
 
 // Non-reactive, module-level — mirrors the geometryCache pattern (Invariant
@@ -152,6 +156,8 @@ export const useNestStore = create<NestState & NestActions>()(
         setResult: (result) =>
           set((state) => {
             state.result = result;
+            // The finish message describes the run that produced the layout; any new layout replaces it.
+            state.runFinish = null;
           }),
 
         setIsNesting: (isNesting) =>
@@ -162,6 +168,11 @@ export const useNestStore = create<NestState & NestActions>()(
         setFastNest: (fastNest) =>
           set((state) => {
             state.fastNest = fastNest;
+          }),
+
+        setRunFinish: (runFinish) =>
+          set((state) => {
+            state.runFinish = runFinish;
           }),
 
         restoreParts: (parts) =>

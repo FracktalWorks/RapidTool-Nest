@@ -310,3 +310,43 @@ Equal work (20 layouts / 150 attempts, seeds 1–4), same placed and sheets ever
 | fixtures ×9 | 608.2 × 1101.1 all seeds — 2.3071 / 2.3071 / 2.2937 / 2.3071 | identical |
 
 Fixtures benchmark: 839.9 (837.8–842.7) at 5/20 vs 842.5, 827.5 (827.0–828.4) at 20/150 vs 828.0. CPU unchanged. A 680-part job with no budget left: the run ends 3.7 s after the first layout (2.8 s before; each end pass may run 1 s past the deadline).
+
+## When a run ends, and why (#1491, 2026-12-10)
+
+App conditions (real clock, default 72 s budget, one search per seed; seconds from the start):
+
+| Job | Parts | First layout | Last improvement | Run ends |
+|---|---|---|---|---|
+| Acrylic | 27 | 0.9 | 4.4 | 5.1 |
+| Real 34-part | 34 | ~7 | 22–41 | 34–49 |
+| Real ×3 | 102 | ~7.6 | 49–58 | 58–68 |
+| Fixtures ×3 | 51 | ~2 | 7–42 | 27–52 |
+| Fixtures ×9 | 153 | ~3.2 | 49–53 | 60–63 |
+
+Every run already ends on its own inside the budget. The time after the last improvement (≈10 s, up to 20 s) is the compaction stall rule (`COMPACTION_STALL`: 10 s gaining under 0.5%), which can only fire after a full window, once per compaction call and per earlier sheet on multi-sheet jobs. Phase timing on one seed each: fixtures ×3 sequence search 13.2 s, earlier-sheet compaction 15.7 s (last visible gain at 8.7 s — earlier sheets don't count in the last-sheet ranking, but compacting them is what lets parts be pulled forward); real 34-part last-sheet compaction 29 s. The window was chosen in #1484 against late gains; it is left as is.
+
+A provable floor to end the search early was tried and dropped. On sheet count and last-sheet length alone, the acrylic job (its U fixes the length) stopped after its first layout: 2.4 s instead of 5–8 s, but offcut 2.850 m² against 2.871–2.877 — the search's later reshuffles beside the U were lost. Adding a stair bound (stair area no more than the parts' area) made it fire only on exact tilings, and review showed it still wasn't a bound on everything `compareCost` ranks (two layouts at the same length and stair area can leave different remnant pieces), so it could end a search that would still improve. A true floor needs the best reachable remnant, which isn't known; every stage keeps its stall rule.
+
+`nestNFP` now reports why it ended (`onFinish`: `converged` when every stage stopped on its own rule, `time_limit` when a deadline or work limit cut one short). On the jobs above: acrylic, real 34-part and fixtures ×3 converged; real ×3 and fixtures ×9 hit the sequence search's 30% time share while still improving.
+
+### Compaction stall window: 10 s vs 5 s vs 3 s (2026-12-10)
+
+Shop jobs, app conditions (real clock, 72 s budget, 4 parallel searches; "app waits" = slowest search; best of 4 as the app picks it):
+
+| Job | 10 s | 5 s | 3 s |
+|---|---|---|---|
+| Acrylic (27) | 12.7 s, 414 mm / 2.877 m² | 7.9 s, same | 6.2 s, same |
+| Real 34-part | 46 s, 1859 mm | 30 s, 1878 mm | 32 s, 1878 mm |
+| Real ×3 (102) | 71 s, 811.4 mm | 61 s, 811.4 mm | 48 s, 810.5 mm |
+| Fixtures ×3 (51) | 58 s, 125 mm | 37 s, 249 mm | 29 s, 249 mm |
+| Fixtures ×9 (153) | 70 s, 731 mm | 56 s, 608 mm | 47 s, 608 mm |
+
+Single wall-clock samples per seed swing widely (fixtures ×3's 125 mm at 10 s is one seed), so ESICUP at 72 s CPU, 2 seeds (reproducible budget):
+
+| Window | Mean density | albano | jakobs2 | shapes0 | Mean CPU per run |
+|---|---|---|---|---|---|
+| 10 s | 78.03% | 87.40% | 79.97% | 64.18% | 20.9 s |
+| 5 s | 77.60% | 86.10% | 79.13% | 64.18% | 13.6 s |
+| 3 s | 76.59% | 85.93% | 75.47% | 62.94% | 9.3 s |
+
+(jakobs1 89.03% and shapes1 69.57% at all three.) 3 s loses clearly; 5 s saves about a third of the time for ≈0.4 points of density. Kept at 10 s — waste comes first.

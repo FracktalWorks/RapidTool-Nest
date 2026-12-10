@@ -124,3 +124,11 @@ export interface NestResult {
   placed: number;
   failureReason?: 'plate_too_small' | 'no_solution' | null;
 }
+
+/**
+ * Why a nesting run ended. `converged`: every stage stopped on its own rule —
+ * it stopped improving, or compaction reached the length its longest part
+ * allows. `time_limit`: the time budget (or, in benchmarks, the work limit)
+ * cut a stage short while it might still have improved.
+ */
+export type NestStopReason = 'converged' | 'time_limit';

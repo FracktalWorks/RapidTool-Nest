@@ -82,7 +82,7 @@
  * list the old way — completeness (parts placed) must never regress for a
  * quality improvement, even in that edge case.
  */
-import type { NestResult, NestSheet, Part, Polygon, SheetConfig } from '../types';
+import type { NestResult, NestSheet, NestStopReason, Part, Polygon, SheetConfig } from '../types';
 import { buildInstanceOrderings, usableSheetConfig, expandInstancesRaw, ORDERING_STRATEGIES, type Instance } from '../algorithms/placementUtils';
 import { nfpEpsilonForSpacing } from './safeSimplify';
 import { NfpCache } from './nfpConstruct';
@@ -163,7 +163,10 @@ export interface NestNFPOptions {
   onImprovement?: (result: NestResult) => void;
   /** Seeds the sequence search and compaction. Omitted gives the fixed default streams, so the same job and budget reproduce the same layout; different seeds give independent searches whose best result can be kept. */
   seed?: number;
+  /** Called once, just before the result is returned, with why the run ended — see `NestStopReason`. */
+  onFinish?: (reason: NestStopReason) => void;
 }
+
 
 /**
  * Async — unlike `nestBLF` — because `nfpConstruct.ts`'s Minkowski-sum/
@@ -177,6 +180,7 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
   await ensureClipper2ModuleLoaded();
   const requested = parts.reduce((sum, p) => sum + Math.max(0, p.quantity), 0);
   if (requested === 0) {
+    options?.onFinish?.('converged');
     return { sheets: [], requested: 0, placed: 0, failureReason: 'no_solution' };
   }
 
@@ -210,6 +214,11 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
   // LAHC loop below mutates away from this starting sequence, it doesn't
   // need alternate starting orderings the old design tried separately.
   const areaDescOrdering = expandInstancesRaw(parts).sort(ORDERING_STRATEGIES[0]);
+  // Set when a deadline or work limit, not a stage's own stopping rule, ended a stage.
+  let limited = false;
+  const onLimit = () => {
+    limited = true;
+  };
 
   function runPass(label: string, instances: Instance[], usePocketScoring: boolean): NfpPassResult {
     const t0 = performance.now();
@@ -260,15 +269,16 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
   let best = anchorPass;
   const compactionSeed = options?.seed === undefined ? 1439 : options.seed ^ 0x5bd1e995;
   const onCompacted = options?.onImprovement ? report : undefined;
+  if (now() >= deadline) limited = true;
   if (now() < deadline) {
     const concaveHostSeeds = buildConcaveHostSeeds(areaDescOrdering);
     const searchStart = now();
     const sequenceDeadline = searchStart + (deadline - searchStart) * SEQUENCE_SEARCH_BUDGET_SHARE;
-    best = optimizeSequence(areaDescOrdering, anchorPass, requested, sequenceDeadline, (label, instances) => runPass(label, instances, true), axisIsWidth, sheet, concaveHostSeeds, options?.seed === undefined ? 42 : options.seed, now, options?.workLimits?.layouts, report);
+    best = optimizeSequence(areaDescOrdering, anchorPass, requested, sequenceDeadline, (label, instances) => runPass(label, instances, true), axisIsWidth, sheet, concaveHostSeeds, options?.seed === undefined ? 42 : options.seed, now, options?.workLimits?.layouts, report, onLimit);
     if (best.sheetsState.length > 1) {
       const compactionStart = now();
       const earlierDeadline = compactionStart + (deadline - compactionStart) * EARLIER_SHEETS_COMPACTION_SHARE;
-      best = compactEarlierSheets(best, partsById, parts, usableSheet, epsilon, baseSimplifiedCache, nfpCache, axisIsWidth, earlierDeadline, compactionSeed, now, options?.workLimits?.compactionAttempts, onCompacted);
+      best = compactEarlierSheets(best, partsById, parts, usableSheet, epsilon, baseSimplifiedCache, nfpCache, axisIsWidth, earlierDeadline, compactionSeed, now, options?.workLimits?.compactionAttempts, onCompacted, onLimit);
       best = { ...best, sheetsState: best.sheetsState.filter((state) => state.placements.length > 0) };
     }
   }
@@ -277,7 +287,9 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
   best = { ...best, sheetsState: best.sheetsState.filter((state) => state.placements.length > 0) };
   report(best);
   if (now() < deadline) {
-    best = compactSheet(best, best.sheetsState.length - 1, partsById, usableSheet, epsilon, baseSimplifiedCache, nfpCache, axisIsWidth, deadline, compactionSeed, now, options?.workLimits?.compactionAttempts, onCompacted, sheet);
+    best = compactSheet(best, best.sheetsState.length - 1, partsById, usableSheet, epsilon, baseSimplifiedCache, nfpCache, axisIsWidth, deadline, compactionSeed, now, options?.workLimits?.compactionAttempts, onCompacted, sheet, onLimit);
+  } else {
+    limited = true;
   }
 
   // Applied once, to the final winning pass only — see
@@ -308,5 +320,6 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
     failureReason = anyPartFits ? 'no_solution' : 'plate_too_small';
   }
 
+  options?.onFinish?.(limited ? 'time_limit' : 'converged');
   return { sheets, requested, placed: placedCount, failureReason };
 }

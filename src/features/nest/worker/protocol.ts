@@ -3,7 +3,7 @@
  * from the worker/client files themselves so both sides import the same
  * types without importing each other.
  */
-import type { NestResult, NestResultCost, Part, SheetConfig } from '@rapidtool/nest-core';
+import type { NestResult, NestResultCost, NestStopReason, Part, SheetConfig } from '@rapidtool/nest-core';
 
 export interface NestRequest {
   parts: Part[];
@@ -15,7 +15,8 @@ export interface NestRequest {
 }
 
 export type NestWorkerResponse =
-  | { type: 'success'; result: NestResult; cost: NestResultCost }
+  /** `stopReason`: why the search ended (`nestBLF` always runs to completion: `converged`). */
+  | { type: 'success'; result: NestResult; cost: NestResultCost; stopReason: NestStopReason }
   /** A better layout found mid-search (`nestNFP` only); more messages follow, ending in `success` or `error`. */
   | { type: 'progress'; result: NestResult; cost: NestResultCost }
   | { type: 'error'; message: string };

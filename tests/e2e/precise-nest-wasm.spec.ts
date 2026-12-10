@@ -28,6 +28,8 @@ test('nestNFP auto-routes in by default and completes with clipper2-wasm loaded 
   await page.locator('button.w-full', { hasText: 'Nest' }).click();
 
   await expect(page.getByText('All Parts Placed', { exact: true })).toBeVisible({ timeout: 30000 });
+  // The run says how it ended: on its own, or on the time budget.
+  await expect(page.getByText(/^Finished in [\d.]+ s/)).toBeVisible();
 
   expect(consoleErrors, `Console/page errors during a real nestNFP run: ${consoleErrors.join('; ')}`).toEqual([]);
 });

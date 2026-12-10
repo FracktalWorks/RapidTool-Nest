@@ -333,6 +333,8 @@ export function optimizeSequence(
   now: () => number = Date.now,
   maxLayouts = Infinity,
   onBest?: (pass: NfpPassResult) => void,
+  /** Called when the deadline or `maxLayouts` ended the search, not a stall. */
+  onLimit?: () => void,
 ): NfpPassResult {
   const rand = mulberry32(rngSeed);
   let best = initialPass;
@@ -380,6 +382,8 @@ export function optimizeSequence(
     history[historySlot] = currentCost;
     iter++;
   }
+
+  if (sinceImprovement < stagnationLimit) onLimit?.();
 
   // `compareCost`'s tie bands make it non-transitive: a chain of "better
   // within 1 mm" steps can drift past the starting layout. Enforce the
