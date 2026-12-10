@@ -6,7 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { parseDXF, nestBLF, writeDXF, inspectDXFLayers, type Part } from '@rapidtool/nest-core';
+import { parseDXF, nestBLF, writeDXF, inspectDXFLayers, calculateSheetRemnant, REMNANT_CUT_LAYER_NAME, type Part } from '@rapidtool/nest-core';
 
 const FIXTURE = join(__dirname, '..', 'fixtures', 'Top_Plate_Sheet_Metal_Section_T_1.2mm.dxf');
 
@@ -32,6 +32,27 @@ describe('RTK_SOURCE_* lossless round-trip layers', () => {
     for (const p of reparsed.parts) {
       expect((p.holes ?? []).length).toBe(expectedHoleCount);
     }
+  });
+
+  it('writes the remnant cuts on their own layer after every part, and re-imports only the parts', () => {
+    const parts = loadQuantifiedParts();
+    const sheet = { width: 1219, height: 2438, spacing: 3, borderGap: 5, sheetCount: 1 };
+    const result = nestBLF(parts, sheet);
+    const byId = new Map(parts.map((p) => [p.id, p.outline]));
+    const remnant = calculateSheetRemnant(result.sheets[0], 0, sheet, (id) => byId.get(id), 0)!;
+    expect(remnant.cuts.length).toBeGreaterThan(0);
+    const dxf = writeDXF(result, parts, 0, { sheetWidth: sheet.width, sheetHeight: sheet.height, remnantCuts: remnant.cuts });
+
+    const lines = dxf.split(/\r?\n/);
+    const layerOf = lines.flatMap((line, i) => (line.trim() === '8' ? [lines[i + 1].trim()] : []));
+    expect(layerOf.filter((l) => l === REMNANT_CUT_LAYER_NAME).length).toBeGreaterThanOrEqual(remnant.cuts.length);
+    // Cut last: no part entity follows the first remnant cut.
+    const firstCut = layerOf.indexOf(REMNANT_CUT_LAYER_NAME);
+    expect(layerOf.slice(firstCut).every((l) => l === REMNANT_CUT_LAYER_NAME)).toBe(true);
+
+    const reparsed = parseDXF(dxf, 'nest-sheet.dxf');
+    expect(reparsed.warnings).toHaveLength(0);
+    expect(reparsed.parts).toHaveLength(result.sheets[0].placements.length);
   });
 
   it('parses a genuine third-party DXF (no reserved layers) via the normal reconstruction path, unaffected', () => {
