@@ -24,6 +24,7 @@ export * from './algorithms/holeSubNest';
 export { nestNFP } from './nfp/nestNFP';
 export * from './algorithms/resultCost';
 export { longerSideAxis, resultSqueezeAxis } from './algorithms/squeezeAxis';
+export { rotationBoxes } from './algorithms/placementUtils';
 export * from './remnant/remnant';
 export * from './common-cut/commonCut';
 export * from './common-cut/commonCutWriter';

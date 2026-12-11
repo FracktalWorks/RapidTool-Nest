@@ -55,7 +55,26 @@ export function useQuantities() {
   return { parts, storeParts, setQuantity, setRotationAllowed, setAllQuantities, setAllRotationAllowed, allCanRotate };
 }
 
-/** Per-part rotation-enabled check — same expression `allCanRotate` uses per-part, exposed so both step surfaces render the per-card checkbox state identically. */
-export function isRotationEnabled(rotationAllowed: number[] | 'free'): boolean {
-  return rotationAllowed === 'free' || rotationAllowed.length > 1;
+export type RotationMode = 'fixed' | 'right' | 'free';
+
+/** What each choice actually makes the engines try — `candidateRotations` in nest-core is the source of truth. */
+export const ROTATION_MODES: { value: RotationMode; label: string; detail: string }[] = [
+  { value: 'fixed', label: 'No rotation', detail: 'Nested exactly as drawn.' },
+  { value: 'right', label: '90° turns', detail: 'Tries 0°, 90°, 180° and 270°.' },
+  {
+    value: 'free',
+    label: '90° + square-up',
+    detail:
+      'Tries 0°, 90°, 180° and 270°, and — for a part drawn at a tilt — the same four turns of the angle that squares it up (its tightest bounding rectangle). Finer angle steps packed worse when measured, so they are not tried.',
+  },
+];
+
+export function rotationMode(rotationAllowed: number[] | 'free'): RotationMode {
+  if (rotationAllowed === 'free') return 'free';
+  return rotationAllowed.length > 1 ? 'right' : 'fixed';
+}
+
+export function rotationAllowedFor(mode: RotationMode): number[] | 'free' {
+  if (mode === 'free') return 'free';
+  return mode === 'right' ? ALL_RIGHT_ANGLES : [0];
 }

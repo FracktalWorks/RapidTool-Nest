@@ -17,7 +17,7 @@ interface FileDetailModalProps {
 }
 
 function formatRotation(rotationAllowed: number[] | 'free'): string {
-  if (rotationAllowed === 'free') return 'Free';
+  if (rotationAllowed === 'free') return '90° + square-up';
   if (rotationAllowed.length <= 1) return 'None (0°)';
   return rotationAllowed.map((d) => `${d}°`).join(' / ');
 }

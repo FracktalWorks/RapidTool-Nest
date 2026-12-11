@@ -11,7 +11,7 @@ import type { PartMeta } from '@/stores/nestStore';
 import { useNestStore, registerActiveNestCancel, cancelActiveNestRun } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
 import { buildFullParts } from '@/stores/buildFullParts';
-import { fitsSheetInSomeRotation, largestByMaxDimension } from '@/utils/sheetFit';
+import { largestByMaxDimension, partTooBigForSheet } from '@/utils/sheetFit';
 import { nestUnits } from '@/utils/nestUnits';
 import { resolveNestAlgorithm } from '@/utils/nestRouting';
 import { runNestInWorker } from '../worker/runNestInWorker';
@@ -71,9 +71,10 @@ export function useNest() {
     const largest = largestByMaxDimension(nestUnits(requestedParts))!;
     const usableWidth = Math.max(0, currentSheet.width - 2 * currentSheet.borderGap);
     const usableHeight = Math.max(0, currentSheet.height - 2 * currentSheet.borderGap);
-    if (!fitsSheetInSomeRotation(largest.bbox, usableWidth, usableHeight)) {
+    const tooBig = partTooBigForSheet(nestUnits(requestedParts), usableWidth, usableHeight);
+    if (tooBig) {
       setStatus('error');
-      setError(plateTooSmallMessage(largest, usableWidth, usableHeight));
+      setError(plateTooSmallMessage(tooBig, usableWidth, usableHeight));
       return false;
     }
 

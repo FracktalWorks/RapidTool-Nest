@@ -77,9 +77,9 @@ export function runOneNfpPass(
       // heuristic, not exact: checks only the single largest-by-area hole
       // (not every hole), only the smallest-by-area candidate (an oddly
       // elongated small-area part could in theory have a bigger bbox than a
-      // compact larger-area one), and only 0°/90° (a free-rotation part can
-      // use any of 8 angles — see `FREE_ROTATIONS` — so a non-axis-aligned
-      // orientation this gate never checks could occasionally still fit).
+      // compact larger-area one), and only 0°/90° (a free-rotation part may also
+      // be tried squared up — see `candidateRotations` — an orientation this
+      // gate never checks, which could occasionally still fit).
       // Safe to be this approximate specifically because a FALSE skip here
       // never loses an instance: it just falls through to ordinary main-sheet
       // placement, then `rescueIntoHoles` (end of this same pass) and

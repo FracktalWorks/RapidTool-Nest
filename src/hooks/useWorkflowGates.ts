@@ -11,7 +11,7 @@ import { NEST_WORKFLOW_STEPS, getStepGate } from '@/workflow';
 import type { NestWorkflowStep } from '@/workflow';
 import { useNestStore } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
-import { fitsSheetInSomeRotation, largestByMaxDimension } from '@/utils/sheetFit';
+import { partTooBigForSheet } from '@/utils/sheetFit';
 import { nestUnits } from '@/utils/nestUnits';
 
 export function useWorkflowGates() {
@@ -28,10 +28,9 @@ export function useWorkflowGates() {
   // disagree about what "too small" means. Checked against the usable area
   // (inside the border gap), matching what nestBLF itself places into.
   const sheetFitsLargestPart = useMemo(() => {
-    const largest = largestByMaxDimension(nestUnits(requestedParts));
     const usableWidth = Math.max(0, sheet.width - 2 * sheet.borderGap);
     const usableHeight = Math.max(0, sheet.height - 2 * sheet.borderGap);
-    return largest ? fitsSheetInSomeRotation(largest.bbox, usableWidth, usableHeight) : true;
+    return !partTooBigForSheet(nestUnits(requestedParts), usableWidth, usableHeight);
   }, [requestedParts, sheet.width, sheet.height, sheet.borderGap]);
 
   const gateInputs = { partCount, anyQuantityPositive, sheetFitsLargestPart, nestResultAvailable };

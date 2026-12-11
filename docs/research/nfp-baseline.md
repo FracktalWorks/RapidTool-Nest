@@ -382,3 +382,38 @@ The direction decides whole sheets for `nestBLF`, and both runs take the same ti
 | MS 1.2 ×4 (52) | 2 sheets, 2.097 → **2.472** | 1.835 → **2.472** |
 
 No job lost a sheet. The one loss is fixtures with two searches, 0.002 m², the second seed's gain given up. A single search (jobs over 300 instances, or a 2–3-thread machine) still packs along the longer side only. The ESICUP benchmark now pins `squeezeAxis` to the longer side, so its density numbers stay comparable with the tables above.
+
+## Free rotation: right angles plus the square-up turn (#1486, 2026-12-11)
+
+`rotationAllowed: 'free'` used to mean 45° steps (8 angles). The Quantities step never set it — its checkbox gave 0/90/180/270 or 0° only — so no real job had ever tried an off-axis angle.
+
+**Angle grids pack worse.** `nestNFP` on the 9 real jobs with every part given an angle grid, real clock and the default 72 s budget, two seeds (used length on the last sheet, mm, mean of the seeds):
+
+| Job (1250 × 2500) | 90° | 45° | 30° | 15° |
+|---|---|---|---|---|
+| Fixtures (17) | 812 | 818 | 812 | 820 |
+| Real 34-part | 1,900 | 1,905 | 1,939 | 2,130 |
+| MS 1.2 (13) | 1,994 | 1,994 | 2,341 | 2,341 |
+| MS 1.2 ×4 (52) | 1,027 | 1,245 | 1,754 | 2,150 |
+| MS 1.5 (10) | 2,313 | 2,287 | 2,313 | 2,313 |
+| Fixtures ×3, MS 2, acrylic, MS 1.5 ×3 | — | same | same | same |
+
+No grid beat right angles except one seed of MS 1.5 at 45°. MS 1.2 converges in 12 s at 30°, so this is not the budget: the placement step minimises the used length, and a long part tilts to reach less far up the sheet — MIDDLE COVER (1,988 × 52 mm) goes in at 60°, 1,748 mm tall instead of 1,988, stranding the triangles beside it. Finer grids also cost more: an off-axis angle gets no quarter-turn NFP reuse, so 15° steps need 576 Minkowski sums per part pair, not 4 (`NfpCache`). Preferring right angles on score ties didn't change these results — the tilt wins on length itself.
+
+**The square-up turn.** `'free'` now tries the four right angles plus the four right angles of the part's minimum-area bounding rectangle (rotating calipers on the convex hull, `tightestFitAngle`), and only when that rectangle is at least 1% smaller than the square-on one. Of the 80 parts in the real jobs, one qualifies (an acrylic part, 42.8°, 2.3%); its job nests the same either way. Every other real part gets exactly the right angles, so as-drawn jobs are unchanged.
+
+What it is for is a part drawn at a tilt. The same 9 jobs with each part's drawing turned by a fixed angle between 7° and 82°, `nestNFP`, 72 s budget, two seeds:
+
+| Job, drawn tilted | Right angles only | Free | Same job drawn square, right angles |
+|---|---|---|---|
+| Fixtures (17) | 1,163 mm | 816 mm | 812 mm |
+| Fixtures ×3 (51) | 2 sheets, 968 mm | 2 sheets, 180 mm | 2 sheets, 111 mm |
+| Real 34-part | 2 sheets | **1 sheet**, 1,943 mm | 1 sheet, 1,900 mm |
+| MS 1.2 (13) | 2,407 mm | 1,994 mm | 1,994 mm |
+| MS 1.5 (10) | 4 sheets | **2 sheets** | 2 sheets |
+| MS 2 (2) | 591 mm | 535 mm | 535 mm |
+| Acrylic (8) | 513 mm | 414 mm | 414 mm |
+| MS 1.5 ×3 (30) | 11 sheets | **6 sheets** | 6 sheets |
+| MS 1.2 ×4 (52) | 3 sheets | **2 sheets**, 1,034 mm | 2 sheets, 1,027 mm |
+
+Free rotation recovers the square drawing's layout to within a few percent of length; what's left is the time the four unused drawn-frame angles take (8 angles, twice the NFPs). `nestBLF` shows the same on the tilted jobs (MS 1.5 ×3: 13 → 6 sheets; MS 1.2 ×4: 7 → 2; MS 1.2: 2 → 1) and identical layouts on the square ones.

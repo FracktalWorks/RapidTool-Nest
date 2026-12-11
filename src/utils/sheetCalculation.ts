@@ -8,6 +8,7 @@ import type { NestResult } from '@rapidtool/nest-core';
 import type { PartMeta } from '@/stores/nestStore';
 import type { SheetState } from '@/stores/sheetStore';
 import { nestUnits } from './nestUnits';
+import { fitsSheetInSomeRotation, partBoxes } from './sheetFit';
 
 /**
  * Conservative packing-efficiency assumption (shelf/BLF-style packing
@@ -19,15 +20,6 @@ import { nestUnits } from './nestUnits';
 const PACKING_EFFICIENCY = 0.65;
 
 /**
- * This app's rotation UI only ever offers axis-aligned right angles
- * (`src/features/quantities/hooks/useQuantities.ts`'s `ALL_RIGHT_ANGLES`) —
- * duplicated as a literal here rather than imported, since `src/utils/` is
- * cross-feature and importing a single feature's hook module back into it
- * would invert the dependency direction (`src/CLAUDE.md`).
- */
-const RIGHT_ANGLES = [0, 90, 180, 270];
-
-/**
  * Whether this specific part fits inside a `usableW` x `usableH` area in at
  * least one of ITS OWN allowed rotations — not just "some rotation" in the
  * generic, part-agnostic sense `fitsSheetInSomeRotation` checks. A part
@@ -35,12 +27,11 @@ const RIGHT_ANGLES = [0, 90, 180, 270];
  * as fitting just because *some* rotation of its bbox would.
  */
 function partFitsInOwnAllowedRotation(part: PartMeta, usableW: number, usableH: number): boolean {
-  const angles = part.rotationAllowed === 'free' ? RIGHT_ANGLES : part.rotationAllowed;
-  for (const angle of angles) {
+  // Free rotation covers every right angle, plus the square-up turn.
+  if (part.rotationAllowed === 'free') return partBoxes(part).some((b) => fitsSheetInSomeRotation(b, usableW, usableH));
+  for (const angle of part.rotationAllowed) {
     // Only 90/270 (mod 180 === 90) swap the axis-aligned bbox extents —
-    // 0/180 keep them as-is. Every angle this app offers is a right angle,
-    // so this fully covers the real rotation set without needing a general
-    // arbitrary-angle bbox-rotation calculation.
+    // 0/180 keep them as-is. A fixed rotation set is always right angles.
     const swapped = (((angle % 180) + 180) % 180) === 90;
     const w = swapped ? part.bbox.height : part.bbox.width;
     const h = swapped ? part.bbox.width : part.bbox.height;

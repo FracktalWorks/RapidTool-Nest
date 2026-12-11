@@ -38,7 +38,7 @@ import { ImportThumbnailGrid } from '@/features/import/components/ImportThumbnai
 import { QuantitiesWorkspace } from '@/features/quantities/components/QuantitiesWorkspace';
 import { calculateSheetMetrics, isMostlyRemnantSheet } from '@/utils/nestMetrics';
 import { estimateRequiredSheets } from '@/utils/sheetCalculation';
-import { fitsSheetInSomeRotation, largestByMaxDimension } from '@/utils/sheetFit';
+import { partTooBigForSheet } from '@/utils/sheetFit';
 import { nestUnits } from '@/utils/nestUnits';
 import { useNest } from '@/features/nest/hooks/useNest';
 import { useSvgPanZoom } from './useSvgPanZoom';
@@ -118,13 +118,9 @@ export function Viewport2D() {
   // alone reads as "this many parts total," which is wrong whenever any part's
   // real quantity is > 1. This total is only for the preview's own label.
   const totalRequestedInstances = useMemo(() => requestedParts.reduce((sum, p) => sum + p.quantity, 0), [requestedParts]);
-  const largestPart = useMemo(() => largestByMaxDimension(nestUnits(requestedParts)), [requestedParts]);
   const usableWidth = Math.max(0, sheet.width - 2 * sheet.borderGap);
   const usableHeight = Math.max(0, sheet.height - 2 * sheet.borderGap);
-  const largestFits = useMemo(() => {
-    if (!largestPart) return true;
-    return fitsSheetInSomeRotation(largestPart.bbox, usableWidth, usableHeight);
-  }, [largestPart, usableWidth, usableHeight]);
+  const largestFits = useMemo(() => !partTooBigForSheet(nestUnits(requestedParts), usableWidth, usableHeight), [requestedParts, usableWidth, usableHeight]);
 
   // Stable color per part across renders/sheets, keyed by import order.
   const chartColorByPartId = useMemo(() => {
