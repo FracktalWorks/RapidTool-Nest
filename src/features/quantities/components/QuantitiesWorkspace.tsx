@@ -13,7 +13,8 @@ import { bendLinesCache } from '@/stores/bendLinesCache';
 import { PartThumbnail } from '@/components/PartThumbnail';
 import { FileDrawing } from '@/components/FileDrawing';
 import { groupShapes } from '@/utils/nestUnits';
-import { ALL_RIGHT_ANGLES, isRotationEnabled, useQuantities } from '../hooks/useQuantities';
+import { ALL_RIGHT_ANGLES, useQuantities } from '../hooks/useQuantities';
+import { RotationSelect } from './RotationSelect';
 
 export function QuantitiesWorkspace() {
   const { parts, storeParts, setQuantity, setRotationAllowed, setAllQuantities, setAllRotationAllowed, allCanRotate } = useQuantities();
@@ -123,7 +124,6 @@ export function QuantitiesWorkspace() {
             const outline = geometryCache.get(part.id) ?? [];
             const holes = holesCache.get(part.id);
             const bendLines = bendLinesCache.get(part.id);
-            const rotationAllowed = isRotationEnabled(part.rotationAllowed);
 
             return (
               <Card
@@ -227,23 +227,13 @@ export function QuantitiesWorkspace() {
                   </div>
 
                   {/* Rotation Setting */}
-                  <label className="flex items-center justify-between gap-2 border-t border-border/60 pt-2 text-xs text-muted-foreground cursor-pointer select-none">
+                  <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2 text-xs text-muted-foreground">
                     <span className="flex items-center gap-1.5">
                       <RotateCw className="h-3.5 w-3.5 text-muted-foreground" />
-                      Allow 90° rotation
+                      Rotation
                     </span>
-                    <input
-                      type="checkbox"
-                      checked={rotationAllowed}
-                      onChange={(e) =>
-                        setRotationAllowed(
-                          part.id,
-                          e.target.checked ? ALL_RIGHT_ANGLES : [0],
-                        )
-                      }
-                      className="h-4 w-4 rounded accent-primary cursor-pointer"
-                    />
-                  </label>
+                    <RotationSelect value={part.rotationAllowed} onChange={(r) => setRotationAllowed(part.id, r)} />
+                  </div>
                 </div>
               </Card>
             );

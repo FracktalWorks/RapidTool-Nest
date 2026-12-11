@@ -10,7 +10,7 @@ import { useSheetStore } from '@/stores/sheetStore';
 import { useRemnantStore } from '@/stores/remnantStore';
 import { useNestStore } from '@/stores/nestStore';
 import { estimateRequiredSheets, recommendSheetSize } from '@/utils/sheetCalculation';
-import { fitsSheetInSomeRotation, largestByMaxDimension } from '@/utils/sheetFit';
+import { partTooBigForSheet } from '@/utils/sheetFit';
 import { nestUnits } from '@/utils/nestUnits';
 import {
   SHEET_SIZE_PRESETS,
@@ -95,11 +95,8 @@ export function SheetSetupStepContent() {
   const usableAreaM2 = (usableWidth * usableHeight) / 1_000_000;
 
   const requestedParts = useMemo(() => parts.filter((p) => p.quantity > 0), [parts]);
-  const largestPart = useMemo(() => largestByMaxDimension(nestUnits(requestedParts)), [requestedParts]);
-  const largestFits = useMemo(() => {
-    if (!largestPart) return true;
-    return fitsSheetInSomeRotation(largestPart.bbox, usableWidth, usableHeight);
-  }, [largestPart, usableWidth, usableHeight]);
+  const largestPart = useMemo(() => partTooBigForSheet(nestUnits(requestedParts), usableWidth, usableHeight), [requestedParts, usableWidth, usableHeight]);
+  const largestFits = !largestPart;
 
   // The inverse of "too small": nothing otherwise stops the user from
   // nesting a handful of small parts onto an oversized sheet and getting a

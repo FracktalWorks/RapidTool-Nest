@@ -5,7 +5,7 @@
  * equivalent outside a shelf-packing algorithm and stay in that file.
  */
 import type { Part, Placement, Polygon, SheetConfig } from '../types';
-import { area, boundingBox, convexHull, FLOAT_EPSILON_MM, perimeterLength } from '../geometry/polygon';
+import { area, boundingBox, convexHull, FLOAT_EPSILON_MM, perimeterLength, rotate } from '../geometry/polygon';
 
 export interface PlacedRect {
   x: number;
@@ -49,20 +49,75 @@ export function effectiveSpacing(
   return Math.max(baseSpacing, clearance);
 }
 
+const RIGHT_ANGLES = [0, 90, 180, 270];
+
 /**
- * `rotationAllowed: 'free'` means any angle, so collapsing it to the same 4
- * cardinal angles as a *fixed* 4-way part silently throws that away. True
- * continuous rotation is NFP territory (this is still a bbox/shelf-based
- * search, which only needs an axis-aligned bbox per candidate angle — it
- * doesn't require the angle itself to be cardinal), so a coarser middle
- * ground: 8 angles at 45° instead of 4 at 90°. This doubles the
- * rotation-loop cost for 'free' parts only (fixed-rotation parts are
- * untouched — `candidateRotations` still returns exactly
- * `part.rotationAllowed` for those), which is the right place to spend
- * extra search budget since those parts have no other constraint narrowing
- * their orientation.
+ * How much smaller than its square-on bounding rectangle a part's tightest
+ * one must be before `rotationAllowed: 'free'` adds the tilt. Below this the
+ * tilt only buys float noise or a tessellated circle's facet wobble, and
+ * costs a second set of NFPs per pair for it.
  */
-const FREE_ROTATIONS = Array.from({ length: 8 }, (_, i) => i * 45);
+const MIN_TILT_GAIN = 0.01;
+
+/**
+ * The counter-clockwise turn, in [0°, 90°), that lines up a polygon's
+ * minimum-area bounding rectangle with the axes — rotating calipers: that
+ * rectangle has one side on a convex-hull edge, so trying each edge's
+ * direction is exact.
+ */
+export function tightestFitAngle(polygon: Polygon): { angleDeg: number; area: number } {
+  const hull = convexHull(polygon);
+  const square = boundingBox(polygon);
+  let best = { angleDeg: 0, area: square.width * square.height };
+  for (let i = 0; i < hull.length; i++) {
+    const a = hull[i];
+    const b = hull[(i + 1) % hull.length];
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    if (len < FLOAT_EPSILON_MM) continue;
+    const ux = (b.x - a.x) / len;
+    const uy = (b.y - a.y) / len;
+    let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+    for (const p of hull) {
+      const u = p.x * ux + p.y * uy;
+      const v = -p.x * uy + p.y * ux;
+      if (u < minU) minU = u;
+      if (u > maxU) maxU = u;
+      if (v < minV) minV = v;
+      if (v > maxV) maxV = v;
+    }
+    const rectArea = (maxU - minU) * (maxV - minV);
+    if (rectArea < best.area) {
+      const edgeDeg = (Math.atan2(uy, ux) * 180) / Math.PI;
+      best = { angleDeg: (((-edgeDeg % 90) + 90) % 90), area: rectArea };
+    }
+  }
+  return best;
+}
+
+const freeRotationsByOutline = new WeakMap<Polygon, number[]>();
+
+/**
+ * `rotationAllowed: 'free'`: the four right angles, plus the four right
+ * angles of the part's tightest bounding rectangle when that is meaningfully
+ * smaller (`MIN_TILT_GAIN`). Not a grid of steps: measured on real jobs
+ * (#1486, docs/research/nfp-baseline.md), 45°/30°/15° grids never packed
+ * tighter and often far looser — the placement step minimises the used
+ * length, so a long strip tilts to reach less far up the sheet and strands
+ * the triangles beside it. The tight-rectangle turn is the one off-axis
+ * angle that doesn't trade area for reach: it straightens a part drawn at
+ * a tilt, or a triangle onto its long side.
+ */
+function freeRotations(outline: Polygon): number[] {
+  const cached = freeRotationsByOutline.get(outline);
+  if (cached) return cached;
+  const { width, height } = boundingBox(outline);
+  const fit = tightestFitAngle(outline);
+  const rotations = fit.area < (1 - MIN_TILT_GAIN) * width * height && fit.angleDeg > 0
+    ? [...RIGHT_ANGLES, ...RIGHT_ANGLES.map((r) => r + fit.angleDeg)]
+    : RIGHT_ANGLES;
+  freeRotationsByOutline.set(outline, rotations);
+  return rotations;
+}
 
 /**
  * How much bigger a part's convex hull is allowed to be than its real
@@ -96,9 +151,17 @@ export function usableSheetConfig(sheet: SheetConfig): SheetConfig {
   };
 }
 
-export function candidateRotations(part: Part): number[] {
-  if (part.rotationAllowed === 'free') return FREE_ROTATIONS;
+export function candidateRotations(part: Pick<Part, 'outline' | 'rotationAllowed'>): number[] {
+  if (part.rotationAllowed === 'free') return freeRotations(part.outline);
   return part.rotationAllowed.length > 0 ? part.rotationAllowed : [0];
+}
+
+/** The part's axis-aligned bounding box at every angle the engines try it — what a "does it fit the sheet" check outside the engines must test. */
+export function rotationBoxes(part: Pick<Part, 'outline' | 'rotationAllowed'>): { width: number; height: number }[] {
+  return candidateRotations(part).map((deg) => {
+    const { width, height } = boundingBox(rotate(part.outline, deg));
+    return { width, height };
+  });
 }
 
 export interface Instance {

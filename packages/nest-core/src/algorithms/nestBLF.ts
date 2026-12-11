@@ -1,8 +1,8 @@
 /**
  * Bottom-left-fill nesting — the v1 baseline algorithm (docs/PRD.md §9.2).
  * Shelf-based row packing, polygon-accurate collision (real outline for
- * concave parts, convex hull otherwise), 0/90/180/270deg rotation (8 angles
- * for `rotationAllowed: 'free'`), multi-start placement-order search.
+ * concave parts, convex hull otherwise), 0/90/180/270deg rotation (plus the
+ * square-up turn for `rotationAllowed: 'free'`), multi-start placement-order search.
  *
  * This is the function both the client-worker adapter and the
  * RapidTool-Backend NEST_LAYOUT job runner call — same isomorphism
@@ -147,8 +147,8 @@
  * more than `CONCAVITY_AREA_RATIO` bigger than its true area (so a
  * Z-bracket/notched part's neighbors can tuck as close as the real geometry
  * allows, not just during the downward-compaction pass), and
- * `rotationAllowed: 'free'` searches 8 angles (`FREE_ROTATIONS`,
- * `placementUtils.ts`), not 4. Multi-start ordering (`ORDERING_STRATEGIES`,
+ * `rotationAllowed: 'free'` adds the turn that squares up a part drawn at a
+ * tilt (`candidateRotations`, `placementUtils.ts`). Multi-start ordering (`ORDERING_STRATEGIES`,
  * `nestBLF` below) is the other half of this file's own improvement over
  * the original v1 — not a collision/rotation fix, but borrowed directly
  * from how SVGnest/Deepnest search placement order, bounded to a few fixed

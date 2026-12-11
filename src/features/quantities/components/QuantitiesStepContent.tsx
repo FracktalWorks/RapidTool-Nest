@@ -1,6 +1,6 @@
 /**
  * Step 2 — Quantities & Rotation. Per-part quantity (feeds nestBLF's
- * instance-expansion) and a per-part rotation-allowance toggle (feeds the
+ * instance-expansion) and a per-part rotation choice (feeds the
  * candidate-rotation set nestBLF tries per instance — see that file's
  * `candidateRotations`).
  */
@@ -11,7 +11,8 @@ import { bendLinesCache } from '@/stores/bendLinesCache';
 import { PartThumbnail } from '@/components/PartThumbnail';
 import { FileDrawing } from '@/components/FileDrawing';
 import { groupShapes } from '@/utils/nestUnits';
-import { ALL_RIGHT_ANGLES, isRotationEnabled, useQuantities } from '../hooks/useQuantities';
+import { ALL_RIGHT_ANGLES, useQuantities } from '../hooks/useQuantities';
+import { RotationSelect } from './RotationSelect';
 
 export function QuantitiesStepContent() {
   const { parts, storeParts, setQuantity, setRotationAllowed, setAllQuantities, setAllRotationAllowed, allCanRotate } = useQuantities();
@@ -76,7 +77,6 @@ export function QuantitiesStepContent() {
       {/* Part List */}
       <div className="space-y-2">
         {parts.map((part) => {
-          const rotationEnabled = isRotationEnabled(part.rotationAllowed);
           const outline = geometryCache.get(part.id) ?? [];
           const holes = holesCache.get(part.id);
           const bendLines = bendLinesCache.get(part.id);
@@ -120,20 +120,9 @@ export function QuantitiesStepContent() {
                     onChange={(v) => setQuantity(part.id, Math.max(0, Math.round(v)))}
                   />
                 </div>
-                <label className="flex items-center gap-1.5 text-xs text-muted-foreground pt-3.5 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={rotationEnabled}
-                    onChange={(e) =>
-                      setRotationAllowed(
-                        part.id,
-                        e.target.checked ? ALL_RIGHT_ANGLES : [0],
-                      )
-                    }
-                    className="accent-primary"
-                  />
-                  Allow 90°
-                </label>
+                <div className="pt-3.5">
+                  <RotationSelect value={part.rotationAllowed} onChange={(r) => setRotationAllowed(part.id, r)} />
+                </div>
               </div>
             </Card>
           );
