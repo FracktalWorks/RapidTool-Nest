@@ -71,13 +71,15 @@ describe('nestNFP compaction with hole-nested parts', () => {
     }
     expect(nested).toBeGreaterThan(0);
   }, 120000);
+  // A 230×130 hole in a 300×200 plate, corners rounded r = 12: the shelf packer, trying only the corner, fits nothing.
+  const r = 12;
+  const roundedHole: Polygon = [
+    ...arc(35 + r, 35 + r, r, 180, 270), ...arc(265 - r, 35 + r, r, 270, 360),
+    ...arc(265 - r, 165 - r, r, 0, 90), ...arc(35 + r, 165 - r, r, 90, 180),
+  ];
+
   it('fills a hole with rounded corners when nothing fits beside its host', async () => {
-    // 300×200 plate with a 230×130 hole, corners rounded r = 12; the sheet leaves no room beside it.
-    const r = 12;
-    const hole: Polygon = [
-      ...arc(35 + r, 35 + r, r, 180, 270), ...arc(265 - r, 35 + r, r, 270, 360),
-      ...arc(265 - r, 165 - r, r, 0, 90), ...arc(35 + r, 165 - r, r, 90, 180),
-    ];
+    const hole = roundedHole;
     const parts = [part('plate', rect(300, 200), 1, [hole]), part('tab', rect(60, 25), 6)];
     const sheet = { width: 310, height: 210, spacing: 3, borderGap: 5, sheetCount: 1, bendClearance: 0 } as SheetConfig;
     const result = await nestNFP(parts, sheet, { seed: 1, clock: () => 0, workLimits: { layouts: 2, compactionAttempts: 5 } });
@@ -96,6 +98,30 @@ describe('nestNFP compaction with hole-nested parts', () => {
     for (const t of all.filter((a) => a.pl.partId === 'tab')) {
       expect(polygonContainsPolygon(holeWorld, t.outline)).toBe(true);
       expect(polygonMinDistance(holeWorld, t.outline)).toBeGreaterThanOrEqual(3 - 0.01);
+    }
+  }, 60000);
+  it('fills the rounded holes of two hosts of the same part without overlap', async () => {
+    // Room for the two plates side by side and nothing else: all twelve tabs must go into the holes.
+    // 1 mm over the plates' height: a part exactly as tall as the usable sheet places only once (#1507).
+    const parts = [part('plate', rect(300, 200), 2, [roundedHole]), part('tab', rect(60, 25), 12)];
+    const sheet = { width: 620, height: 211, spacing: 3, borderGap: 5, sheetCount: 1, bendClearance: 0 } as SheetConfig;
+    const result = await nestNFP(parts, sheet, { seed: 1, clock: () => 0, workLimits: { layouts: 2, compactionAttempts: 5 } });
+
+    expect(result.placed).toBe(result.requested);
+    const all = placedOutlines(result, parts);
+    const holes = all.filter((a) => a.pl.partId === 'plate')
+      .map((a) => translate(rotateAbout(roundedHole, a.pl.rotationDeg, centroid(parts[0].outline)), a.pl.x, a.pl.y));
+    const tabs = all.filter((a) => a.pl.partId === 'tab');
+    expect(holes).toHaveLength(2);
+    expect(tabs).toHaveLength(12);
+    for (const t of tabs) {
+      expect(t.pl.nestedInHoleOfPartId).toBe('plate');
+      const hole = holes.find((h) => polygonContainsPolygon(h, t.outline));
+      expect(hole).toBeDefined();
+      expect(polygonMinDistance(hole!, t.outline)).toBeGreaterThanOrEqual(3 - 0.01);
+    }
+    for (let i = 0; i < tabs.length; i++) {
+      for (let j = i + 1; j < tabs.length; j++) expect(polygonMinDistance(tabs[i].outline, tabs[j].outline)).toBeGreaterThanOrEqual(3 - 0.01);
     }
   }, 60000);
 });

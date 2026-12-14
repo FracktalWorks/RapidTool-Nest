@@ -239,7 +239,8 @@ function fillHoleExactly(
   const holeArea = Math.abs(area(hole));
   const candidates = pool.filter((inst) => inst.areaValue <= holeArea).sort((a, b) => b.areaValue - a.areaValue);
   if (candidates.length === 0) return [];
-  const reach = sheet.spacing + (sheet.bendClearance ?? 0);
+  const spacing = (a: boolean, b: boolean) => effectiveSpacing(a, b, sheet.spacing, sheet.bendClearance);
+  const reach = spacing(true, true);
   const box = outlineBbox(hole);
   const hostPlaced = state.placed[state.placements.indexOf(host)];
   // The host's outline surrounds the hole, so only the hole's own edge (checked by `fillRegion`) bounds a part there.
@@ -255,8 +256,9 @@ function fillHoleExactly(
     hasBendLines: inst.hasBendLines,
   }));
   const packed: Array<{ partId: string; x: number; y: number; rotationDeg: number; instance: Instance }> = [];
+  const rotatedShapes = new Map<string, { outline: Polygon; hull: Polygon }>();
   fillRegion(hole, fillCandidates, obstacles, {
-    spacing: (a, b) => effectiveSpacing(a, b, sheet.spacing, sheet.bendClearance),
+    spacing,
     regionHasBendLines: hostHasBendLines,
     axisIsWidth: exact.axisIsWidth,
     innerFitCache: exact.innerFitCache,
@@ -268,8 +270,14 @@ function fillHoleExactly(
     ),
     isClear: (i, x, y, rotationDeg) => {
       const inst = candidates[i];
-      const rotated = rotateAbout(inst.outline, rotationDeg, centroid(inst.outline));
-      return verifyNoRealCollision(rotated, convexHull(rotated), inst.collisionIsConcave, inst.hasBendLines, x, y, others, sheet);
+      const shapeKey = `${inst.partId}|${rotationDeg}`;
+      let shape = rotatedShapes.get(shapeKey);
+      if (!shape) {
+        const outline = rotateAbout(inst.outline, rotationDeg, centroid(inst.outline));
+        shape = { outline, hull: convexHull(outline) };
+        rotatedShapes.set(shapeKey, shape);
+      }
+      return verifyNoRealCollision(shape.outline, shape.hull, inst.collisionIsConcave, inst.hasBendLines, x, y, others, sheet);
     },
     commit: ({ candidate, x, y, rotationDeg }) => {
       const inst = candidates[candidate];
