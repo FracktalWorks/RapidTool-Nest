@@ -213,6 +213,8 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
   // universe of `(partId, rotation)` pairs, so an NFP computed by an
   // earlier pass is reused by every later one instead of recomputed.
   const nfpCache = new NfpCache();
+  // Inner-fit regions of hosts' holes: fixed geometry per shape, rotation and gap, so every pass reuses them.
+  const holeInnerFitCache = new Map<string, Polygon[]>();
 
   // `ORDERING_STRATEGIES[0]` is area-descending, shared with `nestBLF` — the
   // LAHC loop below mutates away from this starting sequence, it doesn't
@@ -227,7 +229,7 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
   function runPass(label: string, instances: Instance[], usePocketScoring: boolean): NfpPassResult {
     const t0 = performance.now();
     const before = nfpCache.stats;
-    const result = runOneNfpPass(instances, parts, partsById, usableSheet, epsilon, baseSimplifiedCache, nfpCache, maxSheets, usePocketScoring, axisIsWidth, holeStatsByPart);
+    const result = runOneNfpPass(instances, parts, partsById, usableSheet, epsilon, baseSimplifiedCache, nfpCache, maxSheets, usePocketScoring, axisIsWidth, holeStatsByPart, holeInnerFitCache);
     const after = nfpCache.stats;
     options?.onPassComplete?.({
       label,

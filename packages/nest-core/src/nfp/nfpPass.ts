@@ -7,7 +7,7 @@ import type { Instance } from '../algorithms/placementUtils';
 import { NfpCache } from './nfpConstruct';
 import { commitPlacement, getBaseSimplifiedOutline, type NfpPassResult, type NfpSheetState } from './nfpCommon';
 import { findBestFit } from './placement';
-import { type HoleStats, packLargestIntoHostHoles, rescueIntoHoles } from './holes';
+import { type HoleStats, type ExactHoleFill, packLargestIntoHostHoles, rescueIntoHoles } from './holes';
 
 /**
  * One full placement pass over `instances` — the entire body `nestNFP` used
@@ -30,7 +30,9 @@ export function runOneNfpPass(
   usePocketScoring: boolean,
   axisIsWidth: boolean,
   holeStatsByPart: Map<string, HoleStats>,
+  holeInnerFitCache: Map<string, Polygon[]>,
 ): NfpPassResult {
+  const exactHoleFill: ExactHoleFill = { nfpCache, axisIsWidth, innerFitCache: holeInnerFitCache };
   const sheetsState: NfpSheetState[] = [];
   let placedCount = 0;
   // Instances this pass couldn't place anywhere at all — handed to
@@ -160,7 +162,7 @@ export function runOneNfpPass(
 
   for (const state of sheetsState) {
     if (unplacedInstances.length === 0) break;
-    const rescued = rescueIntoHoles(state, parts, unplacedInstances, usableSheet, epsilon, baseSimplifiedCache, hostsAlreadyTouched.get(state));
+    const rescued = rescueIntoHoles(state, parts, unplacedInstances, usableSheet, epsilon, baseSimplifiedCache, hostsAlreadyTouched.get(state), exactHoleFill);
     placedCount += rescued.placedCount;
     recordHostsTouched(state, rescued.hostsUsed);
   }

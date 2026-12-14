@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { nestNFP } from '../../packages/nest-core/src/nfp/nestNFP';
 import { centroid, polygonContainsPolygon, polygonMinDistance, rotateAbout, translate } from '../../packages/nest-core/src/geometry/polygon';
-import type { Part, Polygon, SheetConfig } from '../../packages/nest-core/src/types';
+import type { NestResult, Part, Placement, Polygon, SheetConfig } from '../../packages/nest-core/src/types';
 import { testPart } from './testParts';
 
 function rect(w: number, h: number, x = 0, y = 0): Polygon {
@@ -10,6 +10,21 @@ function rect(w: number, h: number, x = 0, y = 0): Polygon {
 
 function part(id: string, outline: Polygon, quantity: number, holes?: Polygon[]): Part {
   return testPart(id, outline, quantity, undefined, holes);
+}
+
+/** Counter-clockwise arc from `fromDeg` to `toDeg` about (cx, cy), one vertex per 10°. */
+function arc(cx: number, cy: number, r: number, fromDeg: number, toDeg: number): Polygon {
+  const points: Polygon = [];
+  for (let d = fromDeg; d <= toDeg; d += 10) points.push({ x: cx + r * Math.cos((d * Math.PI) / 180), y: cy + r * Math.sin((d * Math.PI) / 180) });
+  return points;
+}
+
+function placedOutlines(result: NestResult, parts: Part[]): Array<{ pl: Placement; outline: Polygon }> {
+  const byId = new Map(parts.map((p) => [p.id, p]));
+  return result.sheets.flatMap((s) => s.placements.map((pl) => {
+    const outline = byId.get(pl.partId)!.outline;
+    return { pl, outline: translate(rotateAbout(outline, pl.rotationDeg, centroid(outline)), pl.x, pl.y) };
+  }));
 }
 
 describe('nestNFP compaction with hole-nested parts', () => {
@@ -56,4 +71,31 @@ describe('nestNFP compaction with hole-nested parts', () => {
     }
     expect(nested).toBeGreaterThan(0);
   }, 120000);
+  it('fills a hole with rounded corners when nothing fits beside its host', async () => {
+    // 300×200 plate with a 230×130 hole, corners rounded r = 12; the sheet leaves no room beside it.
+    const r = 12;
+    const hole: Polygon = [
+      ...arc(35 + r, 35 + r, r, 180, 270), ...arc(265 - r, 35 + r, r, 270, 360),
+      ...arc(265 - r, 165 - r, r, 0, 90), ...arc(35 + r, 165 - r, r, 90, 180),
+    ];
+    const parts = [part('plate', rect(300, 200), 1, [hole]), part('tab', rect(60, 25), 6)];
+    const sheet = { width: 310, height: 210, spacing: 3, borderGap: 5, sheetCount: 1, bendClearance: 0 } as SheetConfig;
+    const result = await nestNFP(parts, sheet, { seed: 1, clock: () => 0, workLimits: { layouts: 2, compactionAttempts: 5 } });
+
+    expect(result.placed).toBe(result.requested);
+    const placements = result.sheets[0].placements;
+    const hostIdx = placements.findIndex((pl) => pl.partId === 'plate');
+    const all = placedOutlines(result, parts);
+    const plate = all.find((a) => a.pl.partId === 'plate')!;
+    const holeWorld = translate(rotateAbout(hole, plate.pl.rotationDeg, centroid(parts[0].outline)), plate.pl.x, plate.pl.y);
+    placements.forEach((pl, i) => {
+      if (pl.partId !== 'tab') return;
+      expect(pl.nestedInHoleOfPartId).toBe('plate');
+      expect(i).toBeLessThan(hostIdx);
+    });
+    for (const t of all.filter((a) => a.pl.partId === 'tab')) {
+      expect(polygonContainsPolygon(holeWorld, t.outline)).toBe(true);
+      expect(polygonMinDistance(holeWorld, t.outline)).toBeGreaterThanOrEqual(3 - 0.01);
+    }
+  }, 60000);
 });
