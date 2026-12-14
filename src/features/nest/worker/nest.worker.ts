@@ -12,7 +12,7 @@
  * incompatible global `self` types when combined in one TS project — not
  * worth a second tsconfig just for this one file.
  */
-import { nestBLF, nestNFP, nestResultCost } from '@rapidtool/nest-core';
+import { nestBLF, nestBLFAlong, nestNFP, nestResultCost } from '@rapidtool/nest-core';
 import type { NestStopReason } from '@rapidtool/nest-core';
 import type { NestRequest, NestWorkerResponse } from './protocol';
 
@@ -39,7 +39,7 @@ ctx.onmessage = async (event) => {
         },
         onImprovement: (progress) => ctx.postMessage({ type: 'progress', result: progress, cost: nestResultCost(progress, parts, sheet) }),
       })
-      : nestBLF(parts, sheet);
+      : squeezeAxis ? nestBLFAlong(squeezeAxis, parts, sheet) : nestBLF(parts, sheet);
     ctx.postMessage({ type: 'success', result, cost: nestResultCost(result, parts, sheet), stopReason });
   } catch (err) {
     ctx.postMessage({ type: 'error', message: err instanceof Error ? err.message : String(err) });

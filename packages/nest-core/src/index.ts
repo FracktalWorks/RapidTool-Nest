@@ -16,7 +16,7 @@ export * from './export/svgWriter';
 // with the unrelated app-level `SheetState` in `src/stores/sheetStore.ts`
 // (sheet *config*, not nest-core's placement bookkeeping) — keeping this
 // barrel narrow avoids that landmine for anyone importing both.
-export { nestBLF, DEFAULT_BEND_CLEARANCE_MM } from './algorithms/nestBLF';
+export { nestBLF, nestBLFAlong, DEFAULT_BEND_CLEARANCE_MM } from './algorithms/nestBLF';
 export * from './algorithms/holeSubNest';
 // `nestNFP` — the precision-over-speed alternative engine (same narrow,
 // explicit style as `nestBLF` above; its own internal `NfpPlacedInstance`/
@@ -25,6 +25,7 @@ export { nestNFP } from './nfp/nestNFP';
 export * from './algorithms/resultCost';
 export { longerSideAxis, resultSqueezeAxis } from './algorithms/squeezeAxis';
 export { rotationBoxes } from './algorithms/placementUtils';
+export { stripLengthBound, stripCutLength } from './algorithms/strip';
 export * from './remnant/remnant';
 export * from './common-cut/commonCut';
 export * from './common-cut/commonCutWriter';

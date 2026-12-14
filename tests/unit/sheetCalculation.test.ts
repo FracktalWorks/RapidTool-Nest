@@ -6,6 +6,9 @@ import type { SheetState } from '../../src/stores/sheetStore';
 
 describe('estimateRequiredSheets', () => {
   const dummySheet: SheetState = {
+    stockMode: 'sheet',
+    stripWidth: 1250,
+    stripLength: null,
     width: 1000,
     height: 2000,
     spacing: 3,

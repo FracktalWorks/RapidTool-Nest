@@ -6,7 +6,15 @@ import { create } from 'zustand';
 import { devtools, subscribeWithSelector } from 'zustand/middleware';
 import { immer } from 'zustand/middleware/immer';
 
+/** What the stock is: fixed sheets, or a strip (coil) of fixed width cut off at whatever length the job needs. */
+export type StockMode = 'sheet' | 'strip';
+
 export interface SheetState {
+  stockMode: StockMode;
+  /** Strip mode: the coil's width across, in millimetres. Its length runs along x. */
+  stripWidth: number;
+  /** Strip mode: coil length available, in millimetres — `null` when the job may use as much as it needs. */
+  stripLength: number | null;
   width: number;
   height: number;
   /** Gap between placed parts (kerf), in millimetres — "part gap" in the UI. */
@@ -46,7 +54,10 @@ export function stockSheetSize(
 }
 
 // nest2d's own defaults are a reasonable starting bar (docs/PRD.md §4/§10).
-const DEFAULT_SHEET: SheetState = {
+export const DEFAULT_SHEET: SheetState = {
+  stockMode: 'sheet',
+  stripWidth: 1250, // mm — a common coil width (metric sheet is cut from it: 1250×2500)
+  stripLength: null,
   width: 1219, // mm — a common 4x8ft sheet's shorter edge
   height: 2438,
   spacing: 3,

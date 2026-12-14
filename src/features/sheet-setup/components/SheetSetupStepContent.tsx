@@ -3,15 +3,18 @@
  * part gap (spacing), sheet border gap, and available sheet count.
  */
 import { useMemo, useState } from 'react';
-import { ArrowLeftRight, Sparkles, Box, Scissors, AlertCircle, Maximize, Shrink } from 'lucide-react';
+import { ArrowLeftRight, Sparkles, Box, Scissors, AlertCircle, Maximize, Shrink, Layers, Ruler } from 'lucide-react';
 import { Card, NumberInput, Button, Badge } from '@rapidtool/cad-ui';
-import { useShallow } from 'zustand/react/shallow';
 import { useSheetStore } from '@/stores/sheetStore';
 import { useRemnantStore } from '@/stores/remnantStore';
 import { useNestStore } from '@/stores/nestStore';
 import { estimateRequiredSheets, recommendSheetSize } from '@/utils/sheetCalculation';
 import { partTooBigForSheet } from '@/utils/sheetFit';
 import { nestUnits } from '@/utils/nestUnits';
+import { nestSheetConfig, usableStockArea } from '@/utils/stock';
+import { buildFullParts } from '@/stores/buildFullParts';
+import { stripLengthBound } from '@rapidtool/nest-core';
+import { useStockState } from '@/hooks/useStockSheet';
 import {
   SHEET_SIZE_PRESETS,
   MATERIAL_PRESETS,
@@ -19,18 +22,10 @@ import {
 } from '../presets';
 
 export function SheetSetupStepContent() {
-  const { width, height, spacing, borderGap, sheetCount, bendClearance, updateSheet } =
-    useSheetStore(
-      useShallow((s) => ({
-        width: s.width,
-        height: s.height,
-        spacing: s.spacing,
-        borderGap: s.borderGap,
-        sheetCount: s.sheetCount,
-        bendClearance: s.bendClearance,
-        updateSheet: s.updateSheet,
-      })),
-    );
+  const stock = useStockState();
+  const { stockMode, stripWidth, stripLength, width, height, spacing, borderGap, sheetCount, bendClearance } = stock;
+  const updateSheet = useSheetStore((s) => s.updateSheet);
+  const isStrip = stockMode === 'strip';
 
   const [selectedMaterialId, setSelectedMaterialId] = useState<string>('mild-steel');
 
@@ -45,12 +40,8 @@ export function SheetSetupStepContent() {
 
   const estimatedSheets = useMemo(
     () =>
-      estimateRequiredSheets(
-        parts,
-        { width, height, spacing, borderGap, sheetCount, bendClearance },
-        result,
-      ),
-    [parts, width, height, spacing, borderGap, sheetCount, bendClearance, result],
+      estimateRequiredSheets(parts, stock, result),
+    [parts, stock, result],
   );
 
   const matchedRemnant = useMemo(() => {
@@ -89,8 +80,7 @@ export function SheetSetupStepContent() {
     }
   };
 
-  const usableWidth = Math.max(0, width - 2 * borderGap);
-  const usableHeight = Math.max(0, height - 2 * borderGap);
+  const { width: usableWidth, height: usableHeight } = usableStockArea(stock);
   const totalAreaM2 = (width * height) / 1_000_000;
   const usableAreaM2 = (usableWidth * usableHeight) / 1_000_000;
 
@@ -109,7 +99,7 @@ export function SheetSetupStepContent() {
     [requestedParts, spacing, borderGap],
   );
   const isOversized = useMemo(() => {
-    if (result || !sizeRecommendation) return false;
+    if (isStrip || result || !sizeRecommendation) return false;
     const recommendedArea = sizeRecommendation.width * sizeRecommendation.height;
     const currentArea = width * height;
     const sameAsCurrent =
@@ -118,7 +108,7 @@ export function SheetSetupStepContent() {
     // Only nudge when the recommended preset is meaningfully smaller (40%+
     // less area) — avoids nagging over a reasonable, close-enough choice.
     return !sameAsCurrent && recommendedArea < currentArea * 0.6;
-  }, [result, sizeRecommendation, width, height]);
+  }, [isStrip, result, sizeRecommendation, width, height]);
 
   return (
     <div className="p-4 space-y-3.5">
@@ -127,7 +117,7 @@ export function SheetSetupStepContent() {
         <Card className="p-3.5 space-y-2.5 bg-destructive/10 border-destructive/40 text-xs">
           <div className="flex items-center gap-1.5 text-destructive font-semibold">
             <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>Sheet Too Small for Largest Part</span>
+            <span>{isStrip ? 'Strip Too Narrow for Largest Part' : 'Sheet Too Small for Largest Part'}</span>
           </div>
           <p className="text-muted-foreground leading-relaxed">
             <span className="font-semibold text-foreground truncate max-w-[200px] inline-block align-bottom" title={largestPart.sourceFileName}>
@@ -137,8 +127,11 @@ export function SheetSetupStepContent() {
             <span className="font-mono font-bold text-destructive">
               {largestPart.bbox.width.toFixed(0)} × {largestPart.bbox.height.toFixed(0)} mm
             </span>
-            , which exceeds usable sheet cut area ({usableWidth} × {usableHeight} mm).
+            {isStrip
+              ? `, which fits across no usable strip width of ${usableHeight} mm${Number.isFinite(usableWidth) ? ` and ${usableWidth} mm of length` : ''} in any allowed rotation.`
+              : `, which exceeds usable sheet cut area (${usableWidth} × ${usableHeight} mm).`}
           </p>
+          {!isStrip && (
           <Button
             type="button"
             onClick={() => {
@@ -155,6 +148,7 @@ export function SheetSetupStepContent() {
               Auto-Expand Sheet ({Math.ceil(Math.min(largestPart.bbox.width, largestPart.bbox.height) + 2 * borderGap + 20)} × {Math.ceil(Math.max(largestPart.bbox.width, largestPart.bbox.height) + 2 * borderGap + 20)} mm)
             </span>
           </Button>
+          )}
         </Card>
       )}
 
@@ -185,7 +179,36 @@ export function SheetSetupStepContent() {
         </Card>
       )}
 
+      {/* Stock: fixed sheets, or a coil cut off at the length the job needs */}
+      <Card className="p-3 space-y-2">
+        <span className="text-xs font-semibold text-foreground">Stock</span>
+        <div role="radiogroup" aria-label="Stock" className="grid grid-cols-2 gap-1.5">
+          {([
+            { mode: 'sheet', label: 'Sheets', Icon: Layers, title: 'Fixed-size sheets — the job spreads over as many as it needs' },
+            { mode: 'strip', label: 'Strip / coil', Icon: Ruler, title: 'A coil of fixed width — the job is nested along it and the coil is cut off at the length used' },
+          ] as const).map(({ mode, label, Icon, title }) => (
+            <button
+              key={mode}
+              type="button"
+              role="radio"
+              aria-checked={stockMode === mode}
+              title={title}
+              onClick={() => updateSheet({ stockMode: mode })}
+              className={`flex items-center justify-center gap-1.5 rounded-md border px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                stockMode === mode
+                  ? 'border-primary bg-primary/10 text-primary'
+                  : 'border-border bg-card/60 text-muted-foreground hover:bg-secondary hover:text-foreground'
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {label}
+            </button>
+          ))}
+        </div>
+      </Card>
+
       {/* Sheet Size Preset Selector */}
+      {!isStrip && (
       <Card className="p-3 space-y-2.5">
         <div className="flex items-center justify-between">
           <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
@@ -287,13 +310,47 @@ export function SheetSetupStepContent() {
           })}
         </div>
       </Card>
+      )}
 
       {/* Dimensions & Gaps Configuration */}
       <Card className="p-3 space-y-3">
         <span className="text-xs font-semibold text-foreground">
-          Sheet Dimensions & Offsets
+          {isStrip ? 'Strip Dimensions & Offsets' : 'Sheet Dimensions & Offsets'}
         </span>
 
+        {isStrip ? (
+          <div className="space-y-2">
+            <NumberInput
+              label="Coil width"
+              unit="mm"
+              value={stripWidth}
+              min={1}
+              onChange={(v) => updateSheet({ stripWidth: Math.max(1, v) })}
+            />
+            <label className="flex items-center justify-between text-xs font-medium cursor-pointer">
+              <span className="text-foreground">Limit coil length</span>
+              <input
+                type="checkbox"
+                checked={stripLength !== null}
+                onChange={(e) => updateSheet({ stripLength: e.target.checked ? stripLengthBound(buildFullParts(requestedParts), nestSheetConfig(stock)) : null })}
+                className="h-3.5 w-3.5 rounded border-input text-primary focus:ring-1 focus:ring-ring"
+              />
+            </label>
+            {stripLength !== null ? (
+              <NumberInput
+                label="Length available"
+                unit="mm"
+                value={stripLength}
+                min={1}
+                onChange={(v) => updateSheet({ stripLength: Math.max(1, v) })}
+              />
+            ) : (
+              <p className="text-[11px] text-muted-foreground">
+                Open length — the coil is cut off wherever the layout ends.
+              </p>
+            )}
+          </div>
+        ) : (
         <div className="grid grid-cols-2 gap-2">
           <NumberInput
             label="Width"
@@ -308,6 +365,7 @@ export function SheetSetupStepContent() {
             onChange={(v) => updateSheet({ height: v })}
           />
         </div>
+        )}
 
         <div className="grid grid-cols-2 gap-2">
           <NumberInput
@@ -352,6 +410,7 @@ export function SheetSetupStepContent() {
           )}
         </div>
 
+        {!isStrip && (
         <div className="space-y-1.5">
           <NumberInput
             label="Available sheet count"
@@ -376,6 +435,7 @@ export function SheetSetupStepContent() {
             </div>
           )}
         </div>
+        )}
       </Card>
 
       {/* Material & Kerf Recommendation */}
@@ -402,6 +462,21 @@ export function SheetSetupStepContent() {
 
       {/* Live Usable Area Summary */}
       <div className="rounded-lg border border-border/60 bg-card/60 p-2.5 text-xs space-y-1.5">
+        {isStrip ? (
+          <>
+            <div className="flex items-center justify-between text-muted-foreground">
+              <span>Usable Width Across:</span>
+              <span className="font-mono font-medium text-foreground">{usableHeight} mm</span>
+            </div>
+            <div className="flex items-center justify-between text-muted-foreground">
+              <span>Usable Length:</span>
+              <span className="font-mono font-medium text-foreground">
+                {Number.isFinite(usableWidth) ? `up to ${usableWidth} mm` : 'as the job needs'}
+              </span>
+            </div>
+          </>
+        ) : (
+        <>
         <div className="flex items-center justify-between text-muted-foreground">
           <span>Total Sheet Area:</span>
           <span className="font-mono font-medium text-foreground">
@@ -414,6 +489,8 @@ export function SheetSetupStepContent() {
             {usableWidth} × {usableHeight} mm ({usableAreaM2.toFixed(2)} m²)
           </span>
         </div>
+        </>
+        )}
         <div className="flex items-center justify-between text-[11px] text-muted-foreground pt-1 border-t border-border/40">
           <span>Edge clamp margin:</span>
           <Badge variant="outline" className="text-[10px] py-0 px-1 font-mono">

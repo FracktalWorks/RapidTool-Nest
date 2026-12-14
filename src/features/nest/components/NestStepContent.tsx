@@ -1,9 +1,8 @@
 import { useMemo } from 'react';
-import { useShallow } from 'zustand/react/shallow';
 import { Button, Card, Badge } from '@rapidtool/cad-ui';
 import { AlertTriangle, CheckCircle2, Sparkles, Plus, Layers } from 'lucide-react';
 import { useNestStore } from '@/stores/nestStore';
-import { useSheetStore } from '@/stores/sheetStore';
+import { useStockSheet, useStockState } from '@/hooks/useStockSheet';
 import { estimateRequiredSheets } from '@/utils/sheetCalculation';
 import { NFP_AUTO_ROUTE_MAX_INSTANCES, requestedInstances } from '@/utils/nestRouting';
 import { useNest } from '../hooks/useNest';
@@ -24,16 +23,10 @@ export function NestStepContent() {
   // Selector (config fields only, not the store's action functions) instead
   // of a whole-store subscription — re-renders only when a value this
   // component actually reads changes, not on every store update.
-  const sheet = useSheetStore(
-    useShallow((s) => ({
-      width: s.width,
-      height: s.height,
-      spacing: s.spacing,
-      borderGap: s.borderGap,
-      sheetCount: s.sheetCount,
-      bendClearance: s.bendClearance,
-    })),
-  );
+  const sheet = useStockState();
+  const isStrip = sheet.stockMode === 'strip';
+  const stripPlacements = isStrip ? (result?.sheets[0]?.placements ?? null) : null;
+  const stockSheet = useStockSheet(stripPlacements);
 
   const totalRequested = useMemo(() => requestedInstances(parts), [parts]);
 
@@ -126,9 +119,14 @@ export function NestStepContent() {
             <span className="font-medium text-foreground">
               {result.requested - result.placed} of {result.requested} parts
             </span>{' '}
-            could not fit on the current sheet allocation ({sheet.sheetCount} sheet{sheet.sheetCount === 1 ? '' : 's'}).
+            {isStrip
+              ? sheet.stripLength !== null
+                ? `could not fit on the ${sheet.stripLength} mm of coil available — raise or remove the length limit in Sheet Setup.`
+                : 'could not fit across the coil — check the coil width in Sheet Setup.'
+              : `could not fit on the current sheet allocation (${sheet.sheetCount} sheet${sheet.sheetCount === 1 ? '' : 's'}).`}
           </p>
 
+          {!isStrip && (
           <div className="pt-1 space-y-2">
             <Button
               className="w-full text-xs gap-1.5 h-8 bg-primary text-primary-foreground hover:bg-primary/90 font-medium cursor-pointer"
@@ -149,6 +147,7 @@ export function NestStepContent() {
               <span>+1 Sheet ({sheet.sheetCount + 1} Total) & Re-Nest</span>
             </Button>
           </div>
+          )}
         </Card>
       )}
 
@@ -162,11 +161,18 @@ export function NestStepContent() {
             </span>
           </div>
           <p className="text-xs text-muted-foreground leading-relaxed">
-            Successfully placed all {result.placed} parts across {result.sheets.length} sheet{result.sheets.length === 1 ? '' : 's'}.
+            {isStrip
+              ? `Successfully placed all ${result.placed} parts on the strip.`
+              : `Successfully placed all ${result.placed} parts across ${result.sheets.length} sheet${result.sheets.length === 1 ? '' : 's'}.`}
           </p>
           <div className="flex items-center gap-1 text-[11px] text-muted-foreground font-mono pt-0.5">
             <Layers className="h-3 w-3 text-primary" />
-            <span>{result.sheets.length} sheet{result.sheets.length === 1 ? '' : 's'} utilized · Proceed to Review</span>
+            <span>
+              {isStrip
+                ? `${stockSheet.width} mm of coil used`
+                : `${result.sheets.length} sheet${result.sheets.length === 1 ? '' : 's'} utilized`}{' '}
+              · Proceed to Review
+            </span>
           </div>
         </Card>
       )}
@@ -179,10 +185,17 @@ export function NestStepContent() {
             <span>Requested parts:</span>
             <span className="font-mono font-medium text-foreground">{totalRequested}</span>
           </div>
+          {isStrip ? (
+            <div className="flex items-center justify-between">
+              <span>Coil width:</span>
+              <span className="font-mono font-medium text-foreground">{sheet.stripWidth} mm</span>
+            </div>
+          ) : (
           <div className="flex items-center justify-between">
             <span>Configured sheets:</span>
             <span className="font-mono font-medium text-foreground">{sheet.sheetCount}</span>
           </div>
+          )}
           {estimatedSheets > sheet.sheetCount && (
             <div className="text-[11px] text-amber-600 dark:text-amber-400 pt-1 border-t border-border/40">
               Note: Current batch may require ~{estimatedSheets} sheets to fit completely.

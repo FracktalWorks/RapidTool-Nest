@@ -4,14 +4,13 @@
  * total cut length, sheets used, and an interactive per-part placement manifest.
  */
 import { useMemo } from 'react';
-import { useShallow } from 'zustand/react/shallow';
 import { Layers, Scissors, CheckCircle2, AlertTriangle, XCircle, Gauge, Download, Sparkles } from 'lucide-react';
 import { Badge, Card, Button } from '@rapidtool/cad-ui';
 import { writeRemnantDXF } from '@rapidtool/nest-core';
 import type { RemnantRect } from '@rapidtool/nest-core';
 import { downloadFile } from '@rapidtool/cad-core';
 import { useNestStore } from '@/stores/nestStore';
-import { useSheetStore } from '@/stores/sheetStore';
+import { useStockSheet, useStockState } from '@/hooks/useStockSheet';
 import { useInspectStore } from '@/stores/inspectStore';
 import { useRemnantStore } from '@/stores/remnantStore';
 import { geometryCache } from '@/stores/geometryCache';
@@ -25,17 +24,10 @@ import { useNest } from '@/features/nest/hooks/useNest';
 export function ReviewStepContent() {
   const result = useNestStore((s) => s.result);
   const parts = useNestStore((s) => s.parts);
-  // Selector, not a whole-store subscription — see the identical note in NestStepContent.tsx.
-  const sheet = useSheetStore(
-    useShallow((s) => ({
-      width: s.width,
-      height: s.height,
-      spacing: s.spacing,
-      borderGap: s.borderGap,
-      sheetCount: s.sheetCount,
-      bendClearance: s.bendClearance,
-    })),
-  );
+  const stock = useStockState();
+  const isStrip = stock.stockMode === 'strip';
+  // A strip is measured cut off at its used length (src/utils/stock.ts).
+  const sheet = useStockSheet(isStrip ? (result?.sheets[0]?.placements ?? null) : null);
   const { generate, cancel } = useNest();
   // Store-global (src/stores/nestStore.ts), not this instance's own
   // `status` — a run started from the Nest step's or Viewport2D's own
@@ -43,8 +35,8 @@ export function ReviewStepContent() {
   const isNestingGlobally = useNestStore((s) => s.isNesting);
 
   const estimatedSheets = useMemo(
-    () => estimateRequiredSheets(parts, sheet, result),
-    [parts, sheet, result],
+    () => estimateRequiredSheets(parts, stock, result),
+    [parts, stock, result],
   );
 
   const { hoveredPartId, selectedPartId, setHoveredPartId, setSelectedPartId } =
@@ -146,8 +138,10 @@ export function ReviewStepContent() {
               {allPlaced ? '100% Placed' : `${result.placed} / ${result.requested} Placed`}
             </Badge>
           </div>
-          <span className="text-xs font-semibold text-muted-foreground">
-            {result.sheets.length} Sheet{result.sheets.length === 1 ? '' : 's'}
+          <span className="text-xs font-semibold text-muted-foreground" data-testid="stock-used">
+            {isStrip
+              ? `${sheet.width} mm of ${sheet.height} mm coil`
+              : `${result.sheets.length} Sheet${result.sheets.length === 1 ? '' : 's'}`}
           </span>
         </div>
 
@@ -191,6 +185,10 @@ export function ReviewStepContent() {
               >
                 Cancel Nesting
               </Button>
+            ) : isStrip ? (
+              <p className="text-[11px] text-muted-foreground">
+                The coil length available is too short — raise or remove the limit in Sheet Setup.
+              </p>
             ) : (
               <Button
                 size="sm"

@@ -41,11 +41,12 @@ function partsKey(parts: PartMeta[]): string {
 
 type PreviewSheet = Pick<SheetConfig, 'width' | 'height' | 'spacing' | 'borderGap' | 'bendClearance'>;
 
-export function usePreviewNest(parts: PartMeta[], sheet: PreviewSheet, enabled: boolean) {
+/** `strip`: `sheet` is a strip (src/utils/stock.ts) — nested along its length, an open one sized to the preview's parts. */
+export function usePreviewNest(parts: PartMeta[], sheet: PreviewSheet, enabled: boolean, strip = false) {
   const [state, setState] = useState<PreviewState>(IDLE_STATE);
   const cancelRef = useRef<(() => void) | null>(null);
 
-  const signature = `${enabled}|${partsKey(parts)}|${sheet.width}|${sheet.height}|${sheet.spacing}|${sheet.borderGap}|${sheet.bendClearance}`;
+  const signature = `${enabled}|${strip}|${partsKey(parts)}|${sheet.width}|${sheet.height}|${sheet.spacing}|${sheet.borderGap}|${sheet.bendClearance}`;
 
   // Mirrors the latest `parts`/`sheet` for the effect below to read without
   // depending on their identity — `quantity` isn't part of `signature` (the
@@ -54,9 +55,9 @@ export function usePreviewNest(parts: PartMeta[], sheet: PreviewSheet, enabled: 
   // on, and shouldn't cancel an in-flight run or restart the debounce. A
   // ref can't be written during render, so a plain unconditional effect
   // (no dependency array — runs after every commit) keeps it current.
-  const latestRef = useRef({ parts, sheet });
+  const latestRef = useRef({ parts, sheet, strip });
   useEffect(() => {
-    latestRef.current = { parts, sheet };
+    latestRef.current = { parts, sheet, strip };
   });
 
   useEffect(() => {
@@ -74,7 +75,7 @@ export function usePreviewNest(parts: PartMeta[], sheet: PreviewSheet, enabled: 
       if (supersededOrUnmounted) return;
       setState({ signature, placements: [], isComputing: true });
 
-      const { parts: currentParts, sheet: currentSheet } = latestRef.current;
+      const { parts: currentParts, sheet: currentSheet, strip: currentStrip } = latestRef.current;
       const previewParts = buildFullParts(currentParts.filter((p) => p.quantity > 0))
         .map((p) => ({ ...p, quantity: 1 }))
         .filter((p) => p.outline.length > 0);
@@ -93,7 +94,7 @@ export function usePreviewNest(parts: PartMeta[], sheet: PreviewSheet, enabled: 
         bendClearance: currentSheet.bendClearance,
       };
 
-      const run = runNestInWorker(previewParts, sheetConfig);
+      const run = runNestInWorker(previewParts, sheetConfig, undefined, undefined, { strip: currentStrip });
       cancelRef.current = run.cancel;
       run.promise
         .then((res) => {

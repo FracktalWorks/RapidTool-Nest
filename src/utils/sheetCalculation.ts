@@ -48,9 +48,11 @@ function partFitsInOwnAllowedRotation(part: PartMeta, usableW: number, usableH: 
  */
 export function estimateRequiredSheets(
   parts: PartMeta[],
-  sheet: SheetState,
+  sheet: Pick<SheetState, 'width' | 'height' | 'spacing' | 'borderGap'> & Partial<Pick<SheetState, 'stockMode'>>,
   result?: NestResult | null,
 ): number {
+  // A strip is one sheet; a job too long for its available length doesn't get more of them.
+  if (sheet.stockMode === 'strip') return 1;
   const totalRequested = parts.reduce((sum, p) => sum + Math.max(0, p.quantity), 0);
   if (totalRequested === 0) return 1;
 

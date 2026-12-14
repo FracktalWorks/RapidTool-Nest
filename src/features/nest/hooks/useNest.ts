@@ -14,11 +14,15 @@ import { buildFullParts } from '@/stores/buildFullParts';
 import { largestByMaxDimension, partTooBigForSheet } from '@/utils/sheetFit';
 import { nestUnits } from '@/utils/nestUnits';
 import { resolveNestAlgorithm } from '@/utils/nestRouting';
+import { nestSheetConfig, usableStockArea } from '@/utils/stock';
 import { runNestInWorker } from '../worker/runNestInWorker';
 
 type Status = 'idle' | 'running' | 'success' | 'error' | 'cancelled';
 
 function plateTooSmallMessage(largest: PartMeta, usableWidth: number, usableHeight: number): string {
+  if (!Number.isFinite(usableWidth)) {
+    return `Strip too narrow for ${largest.sourceFileName} (${largest.bbox.width}×${largest.bbox.height} mm) in any allowed rotation, usable coil width is ${usableHeight} mm.`;
+  }
   return `Plate too small, need at least ${largest.bbox.width}×${largest.bbox.height} mm of usable area (inside the sheet border gap), current usable area is ${usableWidth}×${usableHeight} mm.`;
 }
 
@@ -69,8 +73,7 @@ export function useNest() {
     // against the *usable* area (inside the border gap), matching what
     // nestBLF itself actually places into.
     const largest = largestByMaxDimension(nestUnits(requestedParts))!;
-    const usableWidth = Math.max(0, currentSheet.width - 2 * currentSheet.borderGap);
-    const usableHeight = Math.max(0, currentSheet.height - 2 * currentSheet.borderGap);
+    const { width: usableWidth, height: usableHeight } = usableStockArea(currentSheet);
     const tooBig = partTooBigForSheet(nestUnits(requestedParts), usableWidth, usableHeight);
     if (tooBig) {
       setStatus('error');
@@ -82,7 +85,8 @@ export function useNest() {
     // rejected run (no parts, zero quantities, plate too small) can't bump
     // `sheetCount` and spuriously null `nestStore.result` via AppShell's
     // invalidation subscription with no run and no feedback to show for it.
-    const effectiveSheetCount = sheetCountOverride && sheetCountOverride > 0 ? sheetCountOverride : currentSheet.sheetCount;
+    // A strip is one sheet whatever the count says.
+    const effectiveSheetCount = sheetCountOverride && sheetCountOverride > 0 && currentSheet.stockMode === 'sheet' ? sheetCountOverride : currentSheet.sheetCount;
     if (effectiveSheetCount !== currentSheet.sheetCount) {
       useSheetStore.getState().updateSheet({ sheetCount: effectiveSheetCount });
     }
@@ -104,14 +108,8 @@ export function useNest() {
       // this one call, so none can fall back to `nestBLF` by omission.
       const algorithm = resolveNestAlgorithm(partsAtStart, useNestStore.getState().fastNest);
       const fullParts = buildFullParts(partsAtStart);
-      const sheetConfig = {
-        width: currentSheet.width,
-        height: currentSheet.height,
-        spacing: currentSheet.spacing,
-        borderGap: currentSheet.borderGap,
-        sheetCount: effectiveSheetCount,
-        bendClearance: currentSheet.bendClearance,
-      };
+      const strip = currentSheet.stockMode === 'strip';
+      const sheetConfig = nestSheetConfig(currentSheet, effectiveSheetCount);
       // Either the sheet or the part set this run was computed against may
       // no longer be what the store holds by the time a layout arrives — a
       // sheet-setup edit, a quantity change, or another `generate()` call's
@@ -125,13 +123,15 @@ export function useNest() {
       // up to a mutated leaf, so any real part/quantity edit changes it.
       const isStale = () => {
         const sheetNow = useSheetStore.getState();
+        const configNow = nestSheetConfig(sheetNow);
         return (
-          sheetNow.width !== sheetConfig.width ||
-          sheetNow.height !== sheetConfig.height ||
-          sheetNow.spacing !== sheetConfig.spacing ||
-          sheetNow.borderGap !== sheetConfig.borderGap ||
-          sheetNow.sheetCount !== sheetConfig.sheetCount ||
-          sheetNow.bendClearance !== sheetConfig.bendClearance ||
+          sheetNow.stockMode !== currentSheet.stockMode ||
+          configNow.width !== sheetConfig.width ||
+          configNow.height !== sheetConfig.height ||
+          configNow.spacing !== sheetConfig.spacing ||
+          configNow.borderGap !== sheetConfig.borderGap ||
+          configNow.sheetCount !== sheetConfig.sheetCount ||
+          configNow.bendClearance !== sheetConfig.bendClearance ||
           useNestStore.getState().parts !== partsAtStart
         );
       };
@@ -141,7 +141,7 @@ export function useNest() {
         if (isStale()) return;
         setResult(progress);
         setHasRunLayout(true);
-      });
+      }, { strip });
       // Registered globally (src/stores/nestStore.ts), not just kept in a
       // local ref — lets ANY `useNest()` instance's Cancel control stop
       // THIS run, not only the one that started it. The closure below

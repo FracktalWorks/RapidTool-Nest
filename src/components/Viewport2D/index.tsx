@@ -11,7 +11,6 @@
  * viewer too (packages/cad-ui/CLAUDE.md).
  */
 import { useMemo, useState } from 'react';
-import { useShallow } from 'zustand/react/shallow';
 import {
   ChevronLeft,
   ChevronRight,
@@ -28,7 +27,8 @@ import {
 } from 'lucide-react';
 import { useWorkflowStore, selectActiveStep, Button } from '@rapidtool/cad-ui';
 import { useNestStore } from '@/stores/nestStore';
-import { useSheetStore } from '@/stores/sheetStore';
+import { useStockSheet, useStockState } from '@/hooks/useStockSheet';
+import { nestSheetConfig, usableStockArea } from '@/utils/stock';
 import { useInspectStore } from '@/stores/inspectStore';
 import { useRemnantStore } from '@/stores/remnantStore';
 import { geometryCache } from '@/stores/geometryCache';
@@ -51,21 +51,9 @@ export function Viewport2D() {
   const activeStep = useWorkflowStore(selectActiveStep);
   const parts = useNestStore((s) => s.parts);
   const result = useNestStore((s) => s.result);
-  const sheet = useSheetStore(
-    useShallow((s) => ({
-      width: s.width,
-      height: s.height,
-      spacing: s.spacing,
-      borderGap: s.borderGap,
-      sheetCount: s.sheetCount,
-      bendClearance: s.bendClearance,
-    })),
-  );
+  const stock = useStockState();
+  const isStrip = stock.stockMode === 'strip';
   const [requestedSheetIndex, setRequestedSheetIndex] = useState(0);
-  const { containerRef, viewBox, isPanning, fit, zoomIn, zoomOut, handlers } = useSvgPanZoom(
-    Math.max(sheet.width, 1),
-    Math.max(sheet.height, 1),
-  );
   const { generate, cancel } = useNest();
   // Store-global flag (src/stores/nestStore.ts) — true for the duration of
   // ANY real nest run, including ones started from the Nest step's or
@@ -82,18 +70,6 @@ export function Viewport2D() {
   const currentSheet = result?.sheets[sheetIndex] ?? null;
   const squeezeAxis = result?.squeezeAxis;
 
-  const currentSheetMetrics = useMemo(() => {
-    if (!currentSheet) return null;
-    const config = {
-      width: sheet.width,
-      height: sheet.height,
-      spacing: sheet.spacing,
-      borderGap: sheet.borderGap,
-      sheetCount: sheet.sheetCount ?? 1,
-    };
-    return calculateSheetMetrics(currentSheet, sheetIndex, config, squeezeAxis);
-  }, [currentSheet, sheetIndex, sheet, squeezeAxis]);
-
   // Selector, not a whole-store subscription — `useRemnantStore` also holds
   // `savedRemnants` (unused here), which changes independently of overlay
   // visibility and would otherwise re-render this whole (heavy) viewport on
@@ -108,9 +84,21 @@ export function Viewport2D() {
     activeStep !== 'import' &&
     activeStep !== 'quantities' &&
     !isNestingGlobally;
-  const { placements: previewPlacements, isComputing: isPreviewComputing } = usePreviewNest(parts, sheet, previewEnabled);
+  const nestSheet = useMemo(() => nestSheetConfig(stock), [stock]);
+  const { placements: previewPlacements, isComputing: isPreviewComputing } = usePreviewNest(parts, nestSheet, previewEnabled, isStrip);
   const displayPlacements = currentSheet?.placements ?? previewPlacements;
   const isPreview = previewEnabled;
+  // A strip is drawn cut off where the layout shown ends (src/utils/stock.ts).
+  const sheet = useStockSheet(isStrip ? displayPlacements : null);
+  const { containerRef, viewBox, isPanning, fit, zoomIn, zoomOut, handlers } = useSvgPanZoom(
+    Math.max(sheet.width, 1),
+    Math.max(sheet.height, 1),
+  );
+
+  const currentSheetMetrics = useMemo(
+    () => (currentSheet ? calculateSheetMetrics(currentSheet, sheetIndex, sheet, squeezeAxis) : null),
+    [currentSheet, sheetIndex, sheet, squeezeAxis],
+  );
 
   const requestedParts = useMemo(() => parts.filter((p) => p.quantity > 0), [parts]);
   // The preview always shows exactly 1 of each shape (see `usePreviewNest.ts`'s
@@ -118,9 +106,10 @@ export function Viewport2D() {
   // alone reads as "this many parts total," which is wrong whenever any part's
   // real quantity is > 1. This total is only for the preview's own label.
   const totalRequestedInstances = useMemo(() => requestedParts.reduce((sum, p) => sum + p.quantity, 0), [requestedParts]);
-  const usableWidth = Math.max(0, sheet.width - 2 * sheet.borderGap);
-  const usableHeight = Math.max(0, sheet.height - 2 * sheet.borderGap);
-  const largestFits = useMemo(() => !partTooBigForSheet(nestUnits(requestedParts), usableWidth, usableHeight), [requestedParts, usableWidth, usableHeight]);
+  const largestFits = useMemo(() => {
+    const usable = usableStockArea(stock);
+    return !partTooBigForSheet(nestUnits(requestedParts), usable.width, usable.height);
+  }, [requestedParts, stock]);
 
   // Stable color per part across renders/sheets, keyed by import order.
   const chartColorByPartId = useMemo(() => {
@@ -157,8 +146,8 @@ export function Viewport2D() {
   );
 
   const estimatedNeededSheets = useMemo(
-    () => estimateRequiredSheets(parts, sheet, result),
-    [parts, sheet, result],
+    () => estimateRequiredSheets(parts, stock, result),
+    [parts, stock, result],
   );
 
   const activeInspectedPart = useMemo(() => {
@@ -186,7 +175,10 @@ export function Viewport2D() {
       <div className="flex items-center justify-between gap-3 px-4 py-2 border-b border-border bg-card/60 text-xs">
         <div className="flex items-center gap-2 text-muted-foreground">
           <span>
-            {parts.length} part{parts.length === 1 ? '' : 's'} imported · sheet {sheet.width}×{sheet.height} mm
+            {parts.length} part{parts.length === 1 ? '' : 's'} imported ·{' '}
+            {isStrip
+              ? `strip ${sheet.height} mm wide · ${displayPlacements.length > 0 ? `${sheet.width} mm of coil ${result ? 'used' : 'in preview'}` : 'open length'}`
+              : `sheet ${sheet.width}×${sheet.height} mm`}
           </span>
           {sheet.borderGap > 0 && (
             <span className="text-[11px] text-muted-foreground/80">
@@ -653,6 +645,8 @@ export function Viewport2D() {
               >
                 Cancel Nesting
               </Button>
+            ) : isStrip ? (
+              <span className="text-[11px] text-muted-foreground">Raise or remove the coil length limit in Sheet Setup</span>
             ) : (
               <>
                 <Button

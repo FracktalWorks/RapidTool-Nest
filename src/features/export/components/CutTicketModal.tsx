@@ -9,6 +9,7 @@ import { Printer, X, FileText, CheckCircle2, AlertTriangle } from 'lucide-react'
 import { Button } from '@rapidtool/cad-ui';
 import { useNestStore } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
+import { useStockSheet } from '@/hooks/useStockSheet';
 import { buildFullParts } from '@/stores/buildFullParts';
 import { calculateSheetMetrics, isMostlyRemnantSheet } from '@/utils/nestMetrics';
 import { placementToPathD } from '@/utils/svgPath';
@@ -21,11 +22,9 @@ interface CutTicketModalProps {
 export function CutTicketModal({ isOpen, onClose }: CutTicketModalProps) {
   const result = useNestStore((s) => s.result);
   const parts = useNestStore((s) => s.parts);
-  const sheetWidth = useSheetStore((s) => s.width);
-  const sheetHeight = useSheetStore((s) => s.height);
-  const sheetSpacing = useSheetStore((s) => s.spacing);
-  const sheetBorderGap = useSheetStore((s) => s.borderGap);
-  const sheetCount = useSheetStore((s) => s.sheetCount);
+  const isStrip = useSheetStore((s) => s.stockMode === 'strip');
+  const stockSheet = useStockSheet(isStrip ? (result?.sheets[0]?.placements ?? null) : null);
+  const { width: sheetWidth, height: sheetHeight, spacing: sheetSpacing, borderGap: sheetBorderGap } = stockSheet;
   const [activeSheetIndex, setActiveSheetIndex] = useState(0);
 
   const fullParts = useMemo(() => buildFullParts(parts), [parts]);
@@ -33,23 +32,16 @@ export function CutTicketModal({ isOpen, onClose }: CutTicketModalProps) {
   const currentSheet = result?.sheets[activeSheetIndex];
   const sheetMetrics = useMemo(() => {
     if (!currentSheet) return null;
-    return calculateSheetMetrics(currentSheet, activeSheetIndex, {
-      width: sheetWidth,
-      height: sheetHeight,
-      spacing: sheetSpacing,
-      borderGap: sheetBorderGap,
-      sheetCount,
-    });
-  }, [currentSheet, activeSheetIndex, sheetWidth, sheetHeight, sheetSpacing, sheetBorderGap, sheetCount]);
+    return calculateSheetMetrics(currentSheet, activeSheetIndex, stockSheet);
+  }, [currentSheet, activeSheetIndex, stockSheet]);
 
   // Every sheet's own yield, for the tab strip below — unlike `sheetMetrics`
   // above (just the active sheet), the tab strip shows all sheets at once so
   // it needs all of their yields to flag which ones are mostly leftover stock.
   const mostlyRemnantBySheet = useMemo(() => {
     if (!result) return [];
-    const sheetConfig = { width: sheetWidth, height: sheetHeight, spacing: sheetSpacing, borderGap: sheetBorderGap, sheetCount };
-    return result.sheets.map((sh, i) => isMostlyRemnantSheet(calculateSheetMetrics(sh, i, sheetConfig).grossYieldPct));
-  }, [result, sheetWidth, sheetHeight, sheetSpacing, sheetBorderGap, sheetCount]);
+    return result.sheets.map((sh, i) => isMostlyRemnantSheet(calculateSheetMetrics(sh, i, stockSheet).grossYieldPct));
+  }, [result, stockSheet]);
 
   // Placed count per part on current sheet & across all sheets
   const partStats = useMemo(() => {
