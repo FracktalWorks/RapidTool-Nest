@@ -44,6 +44,10 @@ export interface SerializedSheet {
   spacing: number;
   borderGap: number;
   sheetCount: number;
+  /** `'strip'` nests onto a coil (`stripWidth` across, `stripLength` available, `null` open). Files from before strip mode have none of the three: a sheet. */
+  stockMode?: 'sheet' | 'strip';
+  stripWidth?: number;
+  stripLength?: number | null;
   /** Written only by older versions that cropped the sheet after nesting: the physical stock size, with `width`/`height` holding the crop. Loading restores the stock (sheetStore's `stockSheetSize`). */
   preTightenSize?: { width: number; height: number } | null;
 }

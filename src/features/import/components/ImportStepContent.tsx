@@ -57,7 +57,7 @@ function exportedSheetSize(sheets: ExportedSheetFile[]): Partial<SheetState> | u
     if (keys.size !== 1) return undefined;
     // Largest stock across the batch, so a mix of old cropped and new exports doesn't depend on file order.
     const stocks = sized.map((s) => stockSheetSize(s.size!, s.physicalSize));
-    return { width: Math.max(...stocks.map((s) => s.width)), height: Math.max(...stocks.map((s) => s.height)) };
+    return { stockMode: 'sheet', width: Math.max(...stocks.map((s) => s.width)), height: Math.max(...stocks.map((s) => s.height)) };
   }
   if (sized.length > 0) return undefined;
   let maxX = 0;
@@ -67,7 +67,7 @@ function exportedSheetSize(sheets: ExportedSheetFile[]): Partial<SheetState> | u
     maxY = Math.max(maxY, p.y);
   }
   const { borderGap } = useSheetStore.getState();
-  return { width: Math.ceil(maxX + borderGap), height: Math.ceil(maxY + borderGap) };
+  return { stockMode: 'sheet', width: Math.ceil(maxX + borderGap), height: Math.ceil(maxY + borderGap) };
 }
 
 /** nest-sheet-1, nest-sheet-2, … nest-sheet-10 — the sheet order the exports were written in. */

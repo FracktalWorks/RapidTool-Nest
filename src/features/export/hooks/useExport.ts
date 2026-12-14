@@ -12,6 +12,7 @@ import type { TabConfig, SheetConfig, RemnantRect, SheetRemnant } from '@rapidto
 import { downloadFile } from '@rapidtool/cad-core';
 import { useNestStore } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
+import { useStockSheet } from '@/hooks/useStockSheet';
 import { useRemnantStore } from '@/stores/remnantStore';
 import { geometryCache } from '@/stores/geometryCache';
 import { buildFullParts } from '@/stores/buildFullParts';
@@ -45,23 +46,16 @@ export function useExport() {
 
   const result = useNestStore((s) => s.result);
   const parts = useNestStore((s) => s.parts);
-  const sheetWidth = useSheetStore((s) => s.width);
-  const sheetHeight = useSheetStore((s) => s.height);
-  const sheetBorderGap = useSheetStore((s) => s.borderGap);
-  const sheetSpacing = useSheetStore((s) => s.spacing);
+  const isStrip = useSheetStore((s) => s.stockMode === 'strip');
+  // A strip exports cut off at its used length (src/utils/stock.ts).
+  const stockSheet = useStockSheet(isStrip ? (result?.sheets[0]?.placements ?? null) : null);
   const saveRemnantItem = useRemnantStore((s) => s.saveRemnantItem);
 
   const canExport = result !== null && result.placed > 0;
 
   const currentSheetConfig = useMemo<SheetConfig>(
-    () => ({
-      width: sheetWidth,
-      height: sheetHeight,
-      borderGap: sheetBorderGap,
-      spacing: sheetSpacing,
-      sheetCount: result?.sheets.length ?? 1,
-    }),
-    [sheetWidth, sheetHeight, sheetBorderGap, sheetSpacing, result?.sheets.length],
+    () => ({ ...stockSheet, sheetCount: result?.sheets.length ?? 1 }),
+    [stockSheet, result?.sheets.length],
   );
 
   const getRemnantsForSheets = useCallback(() => {
@@ -140,9 +134,9 @@ export function useExport() {
       } else {
         // SVG format
         const svgOptions = {
-          sheetWidth,
-          sheetHeight,
-          borderGap: sheetBorderGap,
+          sheetWidth: currentSheetConfig.width,
+          sheetHeight: currentSheetConfig.height,
+          borderGap: currentSheetConfig.borderGap,
           tabConfig,
           commonLineCutting,
         };
@@ -172,7 +166,7 @@ export function useExport() {
       setStatus('error');
       setError(err instanceof Error ? err.message : String(err));
     }
-  }, [result, parts, sheetWidth, sheetHeight, sheetBorderGap, exportFormat, tabsEnabled, tabCount, tabWidthMM, commonLineCutting, getRemnantsForSheets, currentSheetConfig, saveRemnantItem]);
+  }, [result, parts, exportFormat, tabsEnabled, tabCount, tabWidthMM, commonLineCutting, getRemnantsForSheets, currentSheetConfig, saveRemnantItem]);
 
   const exportRemnantsOnly = useCallback(async () => {
     const remnants = getRemnantsForSheets();
@@ -211,7 +205,7 @@ export function useExport() {
     setTabWidthMM,
     commonLineCutting,
     setCommonLineCutting,
-    sheetSpacing,
+    sheetSpacing: stockSheet.spacing,
     isTicketOpen,
     setIsTicketOpen,
   };

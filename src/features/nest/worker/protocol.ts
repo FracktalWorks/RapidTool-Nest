@@ -12,7 +12,7 @@ export interface NestRequest {
   algorithm?: 'blf' | 'nfp';
   /** `nestNFP` only — see `NestNFPOptions.seed`. Omitted keeps the default search streams. */
   seed?: number;
-  /** `nestNFP` only — see `NestNFPOptions.squeezeAxis`. `nestBLF` compares both axes itself. */
+  /** The axis to pack along — see `NestNFPOptions.squeezeAxis`. Omitted, `nestNFP` packs along the longer side and `nestBLF` compares both axes itself. */
   squeezeAxis?: SqueezeAxis;
 }
 

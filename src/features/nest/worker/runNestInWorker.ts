@@ -26,7 +26,7 @@
  * layout any of them had reported so far, so stopping a long search early
  * still keeps its progress.
  */
-import { compareNestResultCosts, longerSideAxis, type NestResult, type NestResultCost, type NestStopReason, type SheetConfig, type SqueezeAxis } from '@rapidtool/nest-core';
+import { compareNestResultCosts, longerSideAxis, stripLengthBound, type NestResult, type NestResultCost, type NestStopReason, type SheetConfig, type SqueezeAxis } from '@rapidtool/nest-core';
 import { nfpSearchCount } from '@/utils/nestRouting';
 import { collapseRigidGroups, type NestablePart } from '@/utils/rigidGroups';
 import type { NestRequest, NestWorkerResponse } from './protocol';
@@ -53,12 +53,18 @@ export function runNestInWorker(
   algorithm?: 'blf' | 'nfp',
   /** Called with each better layout found across all workers while the run continues (`nestNFP` only). */
   onProgress?: (result: NestResult) => void,
+  /**
+   * Strip (coil) stock (src/utils/stock.ts): one sheet packed along its
+   * length (x) only, and an open length (`width: Infinity`) sized to the
+   * parts the engines see by `stripLengthBound`.
+   */
+  options: { strip?: boolean } = {},
 ): NestRun {
   // A nest-sheet export nests as one rigid block (src/utils/rigidGroups.ts) —
   // the engine only ever sees its proxy, and every caller only its members.
   const { nestParts, expand } = collapseRigidGroups(parts);
   const cleanSheet: SheetConfig = {
-    width: sheet.width,
+    width: options.strip && !Number.isFinite(sheet.width) ? stripLengthBound(nestParts, sheet) : sheet.width,
     height: sheet.height,
     spacing: sheet.spacing,
     borderGap: sheet.borderGap,
@@ -74,7 +80,10 @@ export function runNestInWorker(
   let anyFailed = false;
   const longer = longerSideAxis(cleanSheet);
   const shorter: SqueezeAxis = longer === 'width' ? 'height' : 'width';
-  const axisOf = (i: number): SqueezeAxis | undefined => (algorithm !== 'nfp' ? undefined : i % 2 === 0 ? longer : shorter);
+  const axisOf = (i: number): SqueezeAxis | undefined => {
+    if (options.strip) return 'width';
+    return algorithm !== 'nfp' ? undefined : i % 2 === 0 ? longer : shorter;
+  };
   // Best layout seen from any worker, progress or final, kept per axis and
   // then compared across the two: one axis ranks by used length first, two
   // axes by offcut, and keeping them apart stops a layout along one axis from

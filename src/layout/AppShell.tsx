@@ -19,6 +19,9 @@ import { useNestStore } from '@/stores/nestStore';
 import { useSheetStore, type SheetState } from '@/stores/sheetStore';
 
 const selectSheetConfig = (state: SheetState) => ({
+  stockMode: state.stockMode,
+  stripWidth: state.stripWidth,
+  stripLength: state.stripLength,
   width: state.width,
   height: state.height,
   spacing: state.spacing,

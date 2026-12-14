@@ -6,18 +6,18 @@
  * the way ContextOptionsPanel's Next button and step-dots once did.
  */
 import { useMemo } from 'react';
-import { useShallow } from 'zustand/react/shallow';
 import { NEST_WORKFLOW_STEPS, getStepGate } from '@/workflow';
 import type { NestWorkflowStep } from '@/workflow';
 import { useNestStore } from '@/stores/nestStore';
-import { useSheetStore } from '@/stores/sheetStore';
+import { useStockState } from '@/hooks/useStockSheet';
+import { usableStockArea } from '@/utils/stock';
 import { partTooBigForSheet } from '@/utils/sheetFit';
 import { nestUnits } from '@/utils/nestUnits';
 
 export function useWorkflowGates() {
   const parts = useNestStore((s) => s.parts);
   const nestResultAvailable = useNestStore((s) => s.result !== null && !s.result.failureReason);
-  const sheet = useSheetStore(useShallow((s) => ({ width: s.width, height: s.height, borderGap: s.borderGap })));
+  const stock = useStockState();
 
   const partCount = parts.length;
   const requestedParts = useMemo(() => parts.filter((p) => p.quantity > 0), [parts]);
@@ -28,10 +28,9 @@ export function useWorkflowGates() {
   // disagree about what "too small" means. Checked against the usable area
   // (inside the border gap), matching what nestBLF itself places into.
   const sheetFitsLargestPart = useMemo(() => {
-    const usableWidth = Math.max(0, sheet.width - 2 * sheet.borderGap);
-    const usableHeight = Math.max(0, sheet.height - 2 * sheet.borderGap);
-    return !partTooBigForSheet(nestUnits(requestedParts), usableWidth, usableHeight);
-  }, [requestedParts, sheet.width, sheet.height, sheet.borderGap]);
+    const usable = usableStockArea(stock);
+    return !partTooBigForSheet(nestUnits(requestedParts), usable.width, usable.height);
+  }, [requestedParts, stock]);
 
   const gateInputs = { partCount, anyQuantityPositive, sheetFitsLargestPart, nestResultAvailable };
 

@@ -31,7 +31,7 @@ import type { RapidToolNestFile, SerializedPoint } from '@rapidtool/storage';
 import type { BendDirection } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
 import type { PartMeta } from '@/stores/nestStore';
-import { useSheetStore, stockSheetSize } from '@/stores/sheetStore';
+import { useSheetStore, stockSheetSize, DEFAULT_SHEET } from '@/stores/sheetStore';
 import type { SheetState } from '@/stores/sheetStore';
 import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
@@ -52,8 +52,8 @@ interface Snapshot {
 }
 
 function currentSheetState(): SheetState {
-  const { width, height, spacing, borderGap, sheetCount, bendClearance } = useSheetStore.getState();
-  return { width, height, spacing, borderGap, sheetCount, bendClearance };
+  const { stockMode, stripWidth, stripLength, width, height, spacing, borderGap, sheetCount, bendClearance } = useSheetStore.getState();
+  return { stockMode, stripWidth, stripLength, width, height, spacing, borderGap, sheetCount, bendClearance };
 }
 
 function takeSnapshot(): Snapshot {
@@ -137,8 +137,13 @@ function fileToSnapshot(file: RapidToolNestFile): Snapshot {
     if (part.holes && part.holes.length > 0) holes[part.id] = part.holes;
     if (part.bendLines && part.bendLines.length > 0) bendLines[part.id] = part.bendLines;
   }
-  const { preTightenSize, ...sheet } = file.sheet;
-  return { parts, outlines, holes, bendLines, sheet: { ...sheet, ...stockSheetSize(sheet, preTightenSize) } };
+  const { preTightenSize, stockMode, stripWidth, stripLength, ...sheet } = file.sheet;
+  const stock = {
+    stockMode: stockMode ?? 'sheet',
+    stripWidth: stripWidth ?? DEFAULT_SHEET.stripWidth,
+    stripLength: stripLength ?? null,
+  };
+  return { parts, outlines, holes, bendLines, sheet: { ...stock, ...sheet, ...stockSheetSize(sheet, preTightenSize) } };
 }
 
 export function useProjectSession() {
