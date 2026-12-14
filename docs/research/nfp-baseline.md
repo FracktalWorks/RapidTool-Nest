@@ -417,3 +417,31 @@ What it is for is a part drawn at a tilt. The same 9 jobs with each part's drawi
 | MS 1.2 ×4 (52) | 3 sheets | **2 sheets**, 1,034 mm | 2 sheets, 1,027 mm |
 
 Free rotation recovers the square drawing's layout to within a few percent of length; what's left is the time the four unused drawn-frame angles take (8 angles, twice the NFPs). `nestBLF` shows the same on the tilted jobs (MS 1.5 ×3: 13 → 6 sheets; MS 1.2 ×4: 7 → 2; MS 1.2: 2 → 1) and identical layouts on the square ones.
+
+## Rounded holes when nothing fits beside the host (#1499, 2026-12-14)
+
+The shelf packer that fills a host's holes during a pass (`packInstancesIntoHost`) tries each row only at the hole's bounding-box corner, so a hole with rounded corners takes nothing. A 300 × 200 plate with a 230 × 130 hole (corners r 12) and six 60 × 25 tabs, on a 310 × 210 sheet: the pass that places the plate first can't place the tabs, the pass that leaves the plate out places all six, and the search keeps 6 of 7.
+
+**Exact placement inline, for an empty hole only** — `fillRegion` in `packLargestIntoHostHoles` when the shelf packer left a hole empty (#1494 had tried it for every hole). Equal work 20/150, seeds 1–4: fixtures, fixtures ×3, MS 1.2, MS 1.5, MS 2, acrylic and MS 1.5 ×3 identical to main; MS 1.2 ×4 the same length and offcut, one seed 5 mm wider across. The real 34-part job changed on 7 of 12 seeds, 5 longer and 3 shorter, used length 1,870.0 → 1,874.8 mm on average (offcut −1%). Not shipped.
+
+**Exact placement in the rescue (shipped)** — `rescueIntoHoles`, which runs at the end of each pass on the parts placed nowhere, now places what the shelf packer leaves by `fillRegion`, in the holes of hosts it didn't use. It can only add parts, and with every part placed it never runs, so the uncapped jobs above are unchanged by construction. Capped jobs, equal work, seeds 1–3, main vs this:
+
+| Job | Stock | Placed | Last sheet, offcut, CPU |
+|---|---|---|---|
+| Real 34-part | 1 × 1250 × 1250 | 28/34 both | identical |
+| Fixtures ×3 | 1 × 1250 × 1250 | 35/54 both | identical |
+| MS 1.5 ×3 | 3 × 1250 × 2500 | 18/30 both | identical |
+| MS 1.2 ×4 | 2 × 1250 × 2500 | 52/52 both | identical |
+| Acrylic ×3 | 1 × 1250 × 1250 | 24/24 both | identical |
+
+On these jobs the parts left over don't fit any hole, so nothing changes; the plate-and-tabs case places 7 of 7, and two plates with twelve tabs 14 of 14 (`tests/unit/nestNFPHoleHosts.test.ts`).
+
+**Worst case for cost** — the exact stage runs on every pass that leaves parts unplaced, and only its inner-fit regions are cached across passes. Synthetic jobs with the same rounded-hole plate and 60 × 25 tabs, one sheet, equal work, seeds 1–2, main vs this (both versions place and nest the same parts):
+
+| Job | Placed | CPU, main → this |
+|---|---|---|
+| 4 plates + 300 tabs, 640 × 640 | 132/304 | 188.9 → 186.2 s, 200.4 → 201.6 s |
+| 10 plates + 400 tabs, 1250 × 625 | 211/410 | 113.1 → 120.1 s, 86.6 → 91.0 s |
+| 10 plates + 300 tabs, 1250 × 1250 (all fit) | 310/310 | 286.1 → 284.5 s, 421.1 → 419.4 s |
+
+At most ~6% more CPU, on a job that overflows by half with ten holed hosts; none on the real jobs. Commands: `npm run bench:job -- --dir <folder> --sheet 1250x1250 --sheets 1 --seeds 1,2,3`.
