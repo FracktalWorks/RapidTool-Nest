@@ -15,6 +15,7 @@
  *   --sheet WxH          sheet in mm (default 1250x2500)
  *   --spacing MM         part spacing (default 3)
  *   --border MM          border gap (default 5)
+ *   --sheets N           sheets available (default 100); fewer leaves parts unplaced, as a capped job in the app does
  *   --mult N             quantity multiplier (default 1)
  *   --qty REGEX          quantity pattern in file names
  *   --work L/A           layouts / compaction attempts, clock frozen (default 20/150)
@@ -53,7 +54,7 @@ function parseArgs(argv: string[]): Args {
   if (![width, height, layouts, attempts].every(Number.isFinite)) throw new Error('--sheet wants WxH and --work wants L/A');
   return {
     dir: resolve(dir),
-    sheet: { width, height, spacing: Number(get('--spacing') ?? 3), borderGap: Number(get('--border') ?? 5), sheetCount: 100, bendClearance: 0 },
+    sheet: { width, height, spacing: Number(get('--spacing') ?? 3), borderGap: Number(get('--border') ?? 5), sheetCount: Number(get('--sheets') ?? 100), bendClearance: 0 },
     mult: Number(get('--mult') ?? 1),
     qty: new RegExp(get('--qty') ?? 'QTY\\s*=?\\s*(\\d+)', 'i'),
     layouts,

@@ -2,10 +2,12 @@
  * Parts inside other parts' holes: rescue of parts that fit nowhere else, packing the largest hosts' holes during a pass, and the backfill applied to the final layout.
  */
 import type { Part, Placement, Polygon, SheetConfig } from '../types';
-import { boundingBox, boundingBoxMin, area, rotateAbout, centroid, translate } from '../geometry/polygon';
-import { spliceSubNestResultsBeforeHosts, instanceTemplateForPart, instancesFromPlacements, type Instance } from '../algorithms/placementUtils';
+import { boundingBox, boundingBoxMin, area, rotateAbout, centroid, translate, convexHull } from '../geometry/polygon';
+import { effectiveSpacing, spliceSubNestResultsBeforeHosts, instanceTemplateForPart, instancesFromPlacements, type Instance } from '../algorithms/placementUtils';
 import { subNestIntoHoles, packInstancesIntoHost, type HostCandidate } from '../algorithms/holeSubNest';
-import { buildNfpPlacedInstance, getBaseSimplifiedOutline, type NfpPlacedInstance, type NfpSheetState } from './nfpCommon';
+import { bboxesOverlap, buildNfpPlacedInstance, getBaseSimplifiedOutline, outlineBbox, verifyNoRealCollision, type NfpPlacedInstance, type NfpSheetState } from './nfpCommon';
+import { fillRegion, type FillCandidate, type FillObstacle } from './containerFill';
+import type { NfpCache } from './nfpConstruct';
 
 /**
  * Hole-rescue: tries whatever the main search couldn't place anywhere
@@ -27,6 +29,16 @@ import { buildNfpPlacedInstance, getBaseSimplifiedOutline, type NfpPlacedInstanc
  * already-consumed capacity across separate calls, so `backfillTopIntoHoles`
  * below must be told which hosts this pass already put something into, or
  * it could offer that same hole's capacity a second time and double-book it.
+ *
+ * The shelf packer tries each row only at a hole's bounding-box corner, so a
+ * hole with rounded corners — most real DXF holes — takes nothing from it.
+ * What it leaves unplaced then gets exact placement (`fillRegion`) in the
+ * holes of the hosts it didn't use. Without that, on a sheet with no room
+ * beside a holed host, the pass that places the host first places fewer parts
+ * than one that leaves the host out, so the search drops the host and its hole
+ * never exists. Only here, where it can only add parts: running exact
+ * placement inline as each host is placed changed layouts of jobs where every
+ * part fits anyway, worse on more seeds than better (#1494, #1499).
  */
 export function rescueIntoHoles(
   state: NfpSheetState,
@@ -36,6 +48,7 @@ export function rescueIntoHoles(
   epsilon: number,
   baseSimplifiedCache: Map<string, Polygon>,
   hostsAlreadyTouched: Set<Placement> | undefined,
+  exact: ExactHoleFill,
 ): { placedCount: number; hostsUsed: Set<Placement> } {
   if (unplacedInstances.length === 0) return { placedCount: 0, hostsUsed: new Set() };
   // Same reasoning as `backfillTopIntoHoles`'s own `hostsAlreadyTouched`
@@ -51,7 +64,7 @@ export function rescueIntoHoles(
     ? state.placements.filter((p) => !hostsAlreadyTouched.has(p))
     : state.placements;
   const results = subNestIntoHoles(availableHosts, parts, unplacedInstances, sheet);
-  if (results.length === 0) return { placedCount: 0, hostsUsed: new Set() };
+  const hostsUsed = new Set(results.map((r) => r.insertBeforeHost));
 
   const converted = results.map((r) => {
     const part = parts.find((p) => p.id === r.placement.partId);
@@ -60,8 +73,39 @@ export function rescueIntoHoles(
     const placed = buildNfpPlacedInstance(r.placement.partId, r.placement.rotationDeg, r.placement.x, r.placement.y, part.outline, baseSimplified, part.bendLines !== undefined && part.bendLines.length > 0, instanceTemplateForPart(part).collisionIsConcave);
     return { placed, placement: r.placement, insertBeforeHost: r.insertBeforeHost };
   });
-  spliceSubNestResultsBeforeHosts(state, converted);
-  return { placedCount: converted.length, hostsUsed: new Set(results.map((r) => r.insertBeforeHost)) };
+  if (converted.length > 0) spliceSubNestResultsBeforeHosts(state, converted);
+
+  let placedCount = converted.length;
+  const partsById = new Map(parts.map((p) => [p.id, p]));
+  for (const host of availableHosts) {
+    if (unplacedInstances.length === 0) break;
+    if (hostsUsed.has(host) || host.nestedInHoleOfPartId) continue;
+    const hostPart = partsById.get(host.partId);
+    if (!hostPart?.holes?.length) continue;
+    const pivot = centroid(hostPart.outline);
+    const hostHasBendLines = (hostPart.bendLines?.length ?? 0) > 0;
+    const holes = hostPart.holes
+      .map((hole, index) => ({ index, polygon: translate(rotateAbout(hole, host.rotationDeg, pivot), host.x, host.y) }))
+      .sort((a, b) => Math.abs(area(b.polygon)) - Math.abs(area(a.polygon)));
+    const filled: Array<{ placed: NfpPlacedInstance; placement: Placement; insertBeforeHost: Placement }> = [];
+    for (const hole of holes) {
+      if (unplacedInstances.length === 0) break;
+      const packed = fillHoleExactly(state, host, hole.polygon, `${host.partId}|h${hole.index}|${host.rotationDeg}`, hostHasBendLines, unplacedInstances, filled.map((f) => f.placed), partsById, epsilon, baseSimplifiedCache, sheet, exact);
+      for (const p of packed) {
+        const part = partsById.get(p.partId)!;
+        filled.push({
+          placed: buildNfpPlacedInstance(p.partId, p.rotationDeg, p.x, p.y, part.outline, getBaseSimplifiedOutline(part, epsilon, baseSimplifiedCache), p.instance.hasBendLines, p.instance.collisionIsConcave),
+          placement: { partId: p.partId, x: p.x, y: p.y, rotationDeg: p.rotationDeg, nestedInHoleOfPartId: host.partId },
+          insertBeforeHost: host,
+        });
+      }
+    }
+    if (filled.length === 0) continue;
+    spliceSubNestResultsBeforeHosts(state, filled);
+    hostsUsed.add(host);
+    placedCount += filled.length;
+  }
+  return { placedCount, hostsUsed };
 }
 
 /** Per-part stats for `packLargestIntoHostHoles`'s own O(1) gate — area and bbox of the single largest-by-area hole only (not every hole), matching what the gate actually checks against. */
@@ -168,6 +212,74 @@ export function packLargestIntoHostHoles(
   }
   if (results.length > 0) spliceSubNestResultsBeforeHosts(state, results);
   return packedInstances;
+}
+
+/** What exact hole placement needs from the run: the no-fit cache, the axis it packs along, and inner-fit regions kept across passes. */
+export interface ExactHoleFill {
+  nfpCache: NfpCache;
+  axisIsWidth: boolean;
+  innerFitCache: Map<string, Polygon[]>;
+}
+
+/** Places what fits from `pool`, largest first, inside one hole of a placed host by exact placement, and removes each placed instance from `pool`. */
+function fillHoleExactly(
+  state: NfpSheetState,
+  host: Placement,
+  hole: Polygon,
+  regionKey: string,
+  hostHasBendLines: boolean,
+  pool: Instance[],
+  alreadyInHoles: NfpPlacedInstance[],
+  partsById: Map<string, Part>,
+  epsilon: number,
+  baseSimplifiedCache: Map<string, Polygon>,
+  sheet: SheetConfig,
+  exact: ExactHoleFill,
+): Array<{ partId: string; x: number; y: number; rotationDeg: number; instance: Instance }> {
+  const holeArea = Math.abs(area(hole));
+  const candidates = pool.filter((inst) => inst.areaValue <= holeArea).sort((a, b) => b.areaValue - a.areaValue);
+  if (candidates.length === 0) return [];
+  const reach = sheet.spacing + (sheet.bendClearance ?? 0);
+  const box = outlineBbox(hole);
+  const hostPlaced = state.placed[state.placements.indexOf(host)];
+  // The host's outline surrounds the hole, so only the hole's own edge (checked by `fillRegion`) bounds a part there.
+  const others: NfpSheetState = { placed: [...state.placed.filter((p) => p !== hostPlaced), ...alreadyInHoles], placements: [] };
+  const obstacles: FillObstacle[] = others.placed
+    .filter((p) => bboxesOverlap(p.bbox, box, reach))
+    .map((p) => ({ key: p.partId, rotationDeg: p.rotationDeg, local: p.localSimplifiedOutline, x: p.dx, y: p.dy, hasBendLines: p.hasBendLines }));
+  const fillCandidates: FillCandidate[] = candidates.map((inst) => ({
+    key: inst.partId,
+    outline: inst.outline,
+    searchOutline: getBaseSimplifiedOutline(partsById.get(inst.partId)!, epsilon, baseSimplifiedCache),
+    rotations: inst.rotations,
+    hasBendLines: inst.hasBendLines,
+  }));
+  const packed: Array<{ partId: string; x: number; y: number; rotationDeg: number; instance: Instance }> = [];
+  fillRegion(hole, fillCandidates, obstacles, {
+    spacing: (a, b) => effectiveSpacing(a, b, sheet.spacing, sheet.bendClearance),
+    regionHasBendLines: hostHasBendLines,
+    axisIsWidth: exact.axisIsWidth,
+    innerFitCache: exact.innerFitCache,
+    frame: { key: regionKey, dx: host.x, dy: host.y },
+    nfp: (stationary, moving, gap) => exact.nfpCache.getOrCompute(
+      { partId: stationary.key, rotationDeg: stationary.rotationDeg, outline: stationary.local },
+      { partId: moving.key, rotationDeg: moving.rotationDeg, outline: moving.local },
+      gap,
+    ),
+    isClear: (i, x, y, rotationDeg) => {
+      const inst = candidates[i];
+      const rotated = rotateAbout(inst.outline, rotationDeg, centroid(inst.outline));
+      return verifyNoRealCollision(rotated, convexHull(rotated), inst.collisionIsConcave, inst.hasBendLines, x, y, others, sheet);
+    },
+    commit: ({ candidate, x, y, rotationDeg }) => {
+      const inst = candidates[candidate];
+      pool.splice(pool.indexOf(inst), 1);
+      const part = partsById.get(inst.partId)!;
+      others.placed.push(buildNfpPlacedInstance(inst.partId, rotationDeg, x, y, inst.outline, getBaseSimplifiedOutline(part, epsilon, baseSimplifiedCache), inst.hasBendLines, inst.collisionIsConcave));
+      packed.push({ partId: inst.partId, x, y, rotationDeg, instance: inst });
+    },
+  });
+  return packed;
 }
 
 /**
