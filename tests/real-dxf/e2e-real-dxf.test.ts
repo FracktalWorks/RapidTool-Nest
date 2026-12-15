@@ -381,15 +381,27 @@ async function runEndToEndTests() {
 
   // This process's own CPU time, not wall time: other work on a shared runner
   // stretched wall time past the budget (1.0-3.1 s observed) with no change
-  // in the code being timed. CPU time still includes this process's GC and
-  // can rise a little under cache contention, but not by waiting its turn.
-  const cpu1 = process.cpuUsage();
-  const mosaicResult = nestBLF(mosaicLoopParts, mosaicSheetConfig);
-  const cpuUsed = process.cpuUsage(cpu1);
-  const mosaicDurationMs = (cpuUsed.user + cpuUsed.system) / 1000;
+  // in the code being timed. CPU time still rises with other load on the
+  // machine (shared cores, caches, clock speed): 20 runs on 2026-12-15 took
+  // 0.52-0.80 s alone and up to 1.0 s beside a browser test run, failing the
+  // budget once. So the fastest of three runs is judged, the usual way to
+  // time on a noisy machine: load rarely hits all three, and a real
+  // slowdown (the 2026-12-04 one was 4-7x) slows every one.
+  const MOSAIC_TIMING_RUNS = 3;
+  let mosaicDurationMs = Infinity;
+  const mosaicResults: NestResult[] = [];
+  for (let run = 0; run < MOSAIC_TIMING_RUNS; run++) {
+    const cpu1 = process.cpuUsage();
+    mosaicResults.push(nestBLF(mosaicLoopParts, mosaicSheetConfig));
+    const cpuUsed = process.cpuUsage(cpu1);
+    mosaicDurationMs = Math.min(mosaicDurationMs, (cpuUsed.user + cpuUsed.system) / 1000);
+  }
+  const mosaicResult = mosaicResults[0];
+  const mosaicRuns = mosaicResults.map((r) => JSON.stringify(r));
 
-  console.log(`  [Performance] Nesting 85 irregular mosaic loops completed in ${mosaicDurationMs.toFixed(1)} ms CPU`);
-  assert(mosaicDurationMs < 1000, `Performance budget: 85 irregular shapes with curves/splines nested in < 1s of CPU (got ${mosaicDurationMs.toFixed(1)} ms)`);
+  console.log(`  [Performance] Nesting 85 irregular mosaic loops: fastest of ${MOSAIC_TIMING_RUNS} runs ${mosaicDurationMs.toFixed(1)} ms CPU`);
+  assert(mosaicDurationMs < 1000, `Performance budget: 85 irregular shapes with curves/splines nested in < 1s of CPU, fastest of ${MOSAIC_TIMING_RUNS} runs (got ${mosaicDurationMs.toFixed(1)} ms)`);
+  assert(mosaicRuns.every((r) => r === mosaicRuns[0]), `nestBLF gives the same layout on every run (${MOSAIC_TIMING_RUNS} runs)`);
   assert(mosaicResult.placed === 85, `100% placement rate: all 85 irregular shapes placed on sheet (placed: ${mosaicResult.placed}/85)`);
   assert(mosaicResult.sheets.length === 1, 'All 85 shapes packed efficiently onto a single sheet');
 
