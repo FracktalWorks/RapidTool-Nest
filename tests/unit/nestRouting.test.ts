@@ -13,6 +13,9 @@ describe('resolveNestAlgorithm', () => {
   it('uses the precise engine up to the limit when Fast Nest is off', () => {
     expect(resolveNestAlgorithm([part('a', 47)], false)).toBe('nfp');
     expect(resolveNestAlgorithm([part('a', NFP_AUTO_ROUTE_MAX_INSTANCES - 1), part('b', 1)], false)).toBe('nfp');
+    // The 1,224- and 1,280-instance jobs #1485 measured the precise engine on.
+    expect(resolveNestAlgorithm([part('a', 1224)], false)).toBe('nfp');
+    expect(resolveNestAlgorithm([part('a', 1280)], false)).toBe('nfp');
   });
 
   it('uses the fast engine above the limit, with Fast Nest on, or with nothing to nest', () => {
