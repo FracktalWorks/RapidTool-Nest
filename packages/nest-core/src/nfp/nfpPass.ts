@@ -47,6 +47,8 @@ export function runOneNfpPass(
   // own position in `instances`) is never also attempted on the main sheet.
   const consumedByHolePack = new Set<Instance>();
   const hostsAlreadyTouched = new Map<NfpSheetState, Set<Placement>>();
+  // Parts with no room left on a sheet (`findBestFit`'s `onNoRoom`). On a large job most instances would otherwise rebuild every full sheet's no-fit region first.
+  const noRoom = new Map<NfpSheetState, Set<string>>();
 
   const recordHostsTouched = (state: NfpSheetState, hosts: Set<Placement>) => {
     if (hosts.size === 0) return;
@@ -134,7 +136,12 @@ export function runOneNfpPass(
 
     let placedOnExisting = false;
     for (const state of sheetsState) {
-      const fit = findBestFit(state, instance, part, usableSheet, epsilon, baseSimplifiedCache, nfpCache, usePocketScoring, axisIsWidth);
+      if (noRoom.get(state)?.has(part.id)) continue;
+      const fit = findBestFit(state, instance, part, usableSheet, epsilon, baseSimplifiedCache, nfpCache, usePocketScoring, axisIsWidth, undefined, () => {
+        const full = noRoom.get(state);
+        if (full) full.add(part.id);
+        else noRoom.set(state, new Set([part.id]));
+      });
       if (fit) {
         commitPlacement(state, instance, fit, getBaseSimplifiedOutline(part, epsilon, baseSimplifiedCache));
         placedCount++;

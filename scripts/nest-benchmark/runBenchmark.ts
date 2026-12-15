@@ -17,6 +17,12 @@
  *   - `fixtures`: every sheet-metal DXF in tests/fixtures (the Bauhaus art
  *     file excluded), `QTY<n>` in a file name read as its quantity, on the
  *     app's default 1219×2438 sheet, spacing 3, border 5.
+ *   - `fixtures:N` and `mix:N`: large multi-sheet jobs. `fixtures:N` is the
+ *     fixtures job with every quantity ×N; `mix:N` is all five ESICUP
+ *     instances, each scaled to a 600 mm strip, demand ×N, on the same sheet
+ *     and settings as `fixtures`. `fixtures:72` (1,224 instances) and `mix:8`
+ *     (1,280) are the jobs the app's routing cutoff was measured on (#1485).
+ *     Density counts every sheet before the last one whole.
  *
  * Every job packs along the sheet's longer side (`squeezeAxis`): density is
  * measured along one fixed axis, so the engine's own choice of axis stays
@@ -38,6 +44,7 @@
  *
  * Usage:
  *   npx tsx scripts/nest-benchmark/runBenchmark.ts --jobs albano,jakobs1,shapes0,fixtures --work 5/20 --seeds 3
+ *   npx tsx scripts/nest-benchmark/runBenchmark.ts --jobs fixtures:72,mix:8 --cpu 72000 --seeds 1
  *   (--out <file> also writes the table). The recorded baseline and the exact
  *   commands behind it: docs/research/nfp-baseline.md.
  */
@@ -97,8 +104,16 @@ function parseArgs(argv: string[]) {
   };
 }
 
-async function loadEsicup(name: string, stripSetting: number | 'native'): Promise<Job> {
-  if (!ESICUP_JOBS.includes(name)) throw new Error(`unknown job "${name}" (ESICUP: ${ESICUP_JOBS.join(', ')}, or fixtures)`);
+/** The sheet the multi-sheet jobs run on: the app's default stock, as for `fixtures`. */
+const LARGE_JOB_SHEET: SheetConfig = { width: 1219, height: 2438, spacing: 3, borderGap: 5, sheetCount: 1000, bendClearance: 0 };
+
+interface EsicupFile {
+  strip_height: number;
+  items: EsicupItem[];
+}
+
+async function readEsicup(name: string): Promise<EsicupFile> {
+  if (!ESICUP_JOBS.includes(name)) throw new Error(`unknown job "${name}" (ESICUP: ${ESICUP_JOBS.join(', ')}, fixtures, fixtures:N or mix:N)`);
   mkdirSync(CACHE_DIR, { recursive: true });
   const file = join(CACHE_DIR, `${name}.json`);
   if (!existsSync(file)) {
@@ -106,10 +121,33 @@ async function loadEsicup(name: string, stripSetting: number | 'native'): Promis
     if (!res.ok) throw new Error(`download ${name}: HTTP ${res.status}`);
     writeFileSync(file, await res.text());
   }
-  const data = JSON.parse(readFileSync(file, 'utf8')) as { strip_height: number; items: EsicupItem[] };
+  return JSON.parse(readFileSync(file, 'utf8')) as EsicupFile;
+}
+
+async function loadEsicup(name: string, stripSetting: number | 'native'): Promise<Job> {
+  const data = await readEsicup(name);
   const stripMm = stripSetting === 'native' ? data.strip_height : stripSetting;
-  const scale = stripMm / data.strip_height;
-  const parts: Part[] = data.items.map((item) => {
+  const parts = esicupParts(name, data, stripMm / data.strip_height, 1);
+  const areaLength = parts.reduce((sum, p) => sum + Math.abs(area(p.outline)) * p.quantity, 0) / stripMm;
+  const widest = Math.max(...parts.map((p) => Math.max(p.bbox.width, p.bbox.height)));
+  return {
+    name: stripSetting === 'native' ? `${name} (native)` : `${name} (${stripMm} mm)`,
+    parts,
+    sheet: { width: Math.max(3 * areaLength, widest * 2, stripMm * 1.01), height: stripMm, spacing: 0, borderGap: 0, sheetCount: 1, bendClearance: 0 },
+  };
+}
+
+async function loadMix(mult: number): Promise<Job> {
+  const parts: Part[] = [];
+  for (const name of ESICUP_JOBS) {
+    const data = await readEsicup(name);
+    parts.push(...esicupParts(name, data, 600 / data.strip_height, mult));
+  }
+  return { name: `ESICUP mix ×${mult}`, parts, sheet: LARGE_JOB_SHEET };
+}
+
+function esicupParts(name: string, data: EsicupFile, scale: number, demandMult: number): Part[] {
+  return data.items.map((item) => {
     if (item.shape.type !== 'simple_polygon') throw new Error(`${name} item ${item.id}: unsupported shape ${item.shape.type}`);
     let outline: Polygon = item.shape.data.map(([x, y]) => ({ x: x * scale, y: y * scale }));
     const first = outline[0];
@@ -122,29 +160,32 @@ async function loadEsicup(name: string, stripSetting: number | 'native'): Promis
       sourceFileName: `${name}-${item.id}`,
       outline,
       bbox: boundingBox(outline),
-      quantity: item.demand,
+      quantity: item.demand * demandMult,
       rotationAllowed: rotation?.mode === 'discrete' && rotation.angles ? rotation.angles : 'free',
     };
   });
-  const areaLength = parts.reduce((sum, p) => sum + Math.abs(area(p.outline)) * p.quantity, 0) / stripMm;
-  const widest = Math.max(...parts.map((p) => Math.max(p.bbox.width, p.bbox.height)));
-  return {
-    name: stripSetting === 'native' ? `${name} (native)` : `${name} (${stripMm} mm)`,
-    parts,
-    sheet: { width: Math.max(3 * areaLength, widest * 2, stripMm * 1.01), height: stripMm, spacing: 0, borderGap: 0, sheetCount: 1, bendClearance: 0 },
-  };
 }
 
-function loadFixtures(): Job {
+function loadFixtures(mult: number): Job {
   const dir = join(REPO_ROOT, 'tests', 'fixtures');
   const parts: Part[] = [];
   for (const file of readdirSync(dir).filter((f) => f.toLowerCase().endsWith('.dxf') && !f.startsWith('Abstract')).sort()) {
     const quantity = Number(/QTY(\d+)/i.exec(file)?.[1] ?? '1');
     parseDXF(readFileSync(join(dir, file), 'utf8'), file).parts.forEach((p, i) => {
-      parts.push({ ...p, id: `${file}#${i}`, sourceFileName: file, quantity, rotationAllowed: [0, 90, 180, 270] });
+      parts.push({ ...p, id: `${file}#${i}`, sourceFileName: file, quantity: quantity * mult, rotationAllowed: [0, 90, 180, 270] });
     });
   }
-  return { name: 'fixtures', parts, sheet: { width: 1219, height: 2438, spacing: 3, borderGap: 5, sheetCount: 1, bendClearance: 0 } };
+  return mult === 1 ? { name: 'fixtures', parts, sheet: { ...LARGE_JOB_SHEET, sheetCount: 1 } } : { name: `fixtures ×${mult}`, parts, sheet: LARGE_JOB_SHEET };
+}
+
+async function loadJob(spec: string, stripMm: number | 'native'): Promise<Job> {
+  const [name, multText] = spec.split(':');
+  const mult = multText === undefined ? 1 : Number(multText);
+  if (!Number.isInteger(mult) || mult < 1) throw new Error(`job "${spec}": the multiplier must be a whole number from 1`);
+  if (name === 'fixtures') return loadFixtures(mult);
+  if (name === 'mix') return loadMix(mult);
+  if (multText !== undefined) throw new Error(`job "${spec}": only fixtures and mix take a multiplier`);
+  return loadEsicup(name, stripMm);
 }
 
 function netArea(part: Part): number {
@@ -157,6 +198,8 @@ interface Run {
   sheets: number;
   usedLength: number;
   densityPct: number;
+  /** CPU from the call to the end of the first layout. */
+  firstLayoutSeconds: number;
   layouts: number;
   cpuSeconds: number;
   fingerprint: string;
@@ -164,11 +207,18 @@ interface Run {
 
 async function runOnce(job: Job, mode: Mode, seed: number): Promise<Run> {
   let passes = 0;
+  let firstLayoutSeconds = 0;
   const cpu0 = process.cpuUsage();
   const result: NestResult = await nestNFP(job.parts, job.sheet, {
     seed,
     squeezeAxis: longerSideAxis(job.sheet),
-    onPassComplete: () => passes++,
+    onPassComplete: () => {
+      if (passes === 0) {
+        const c = process.cpuUsage(cpu0);
+        firstLayoutSeconds = (c.user + c.system) / 1e6;
+      }
+      passes++;
+    },
     ...(mode.kind === 'work'
       ? { clock: () => 0, workLimits: { layouts: mode.layouts, compactionAttempts: mode.attempts } }
       : mode.kind === 'cpu'
@@ -181,12 +231,14 @@ async function runOnce(job: Job, mode: Mode, seed: number): Promise<Run> {
   let placedArea = 0;
   for (const sheet of result.sheets) for (const pl of sheet.placements) placedArea += netArea(byId.get(pl.partId)!);
   const across = job.sheet.width > job.sheet.height ? job.sheet.height : job.sheet.width;
+  const usedArea = Math.max(0, result.sheets.length - 1) * job.sheet.width * job.sheet.height + usedLength * across;
   return {
     placed: result.placed,
     requested: result.requested,
     sheets: result.sheets.length,
     usedLength,
-    densityPct: usedLength > 0 ? (placedArea / (usedLength * across)) * 100 : 0,
+    densityPct: usedArea > 0 ? (placedArea / usedArea) * 100 : 0,
+    firstLayoutSeconds,
     layouts: Math.max(0, passes - 1),
     cpuSeconds: (cpu.user + cpu.system) / 1e6,
     fingerprint: createHash('sha1').update(JSON.stringify(result)).digest('hex'),
@@ -210,11 +262,11 @@ function spread(xs: number[], digits: number, unit = ''): string {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const jobs: Job[] = [];
-  for (const name of args.jobs) jobs.push(name === 'fixtures' ? loadFixtures() : await loadEsicup(name, args.stripMm));
+  for (const spec of args.jobs) jobs.push(await loadJob(spec, args.stripMm));
 
   const lines = [
-    `| Job | Instances | Stop mode | Seeds | Placed | Used length | Density | Layouts run | CPU (s) | Repeat |`,
-    '|---|---|---|---|---|---|---|---|---|---|',
+    `| Job | Instances | Stop mode | Seeds | Placed | Sheets | Used length | Density | Layouts run | First layout (s) | CPU (s) | Repeat |`,
+    '|---|---|---|---|---|---|---|---|---|---|---|---|',
   ];
   console.log(lines.join('\n'));
   for (const job of jobs) {
@@ -233,7 +285,7 @@ async function main() {
       }
       const placed = runs.every((r) => r.placed === r.requested) ? `${runs[0].requested}/${runs[0].requested}` : runs.map((r) => `${r.placed}/${r.requested}`).join(', ');
       const modeLabel = mode.kind === 'work' ? `${mode.layouts} layouts / ${mode.attempts} attempts` : `${mode.ms} ms ${mode.kind === 'cpu' ? 'CPU' : 'wall'}`;
-      const line = `| ${job.name} | ${instances} | ${modeLabel} | ${args.seeds} | ${placed} | ${spread(runs.map((r) => r.usedLength), 1)} | ${spread(runs.map((r) => r.densityPct), 2, '%')} | ${spread(runs.map((r) => r.layouts), 0)} | ${spread(runs.map((r) => r.cpuSeconds), 1)} | ${repeatNote} |`;
+      const line = `| ${job.name} | ${instances} | ${modeLabel} | ${args.seeds} | ${placed} | ${spread(runs.map((r) => r.sheets), 0)} | ${spread(runs.map((r) => r.usedLength), 1)} | ${spread(runs.map((r) => r.densityPct), 2, '%')} | ${spread(runs.map((r) => r.layouts), 0)} | ${spread(runs.map((r) => r.firstLayoutSeconds), 1)} | ${spread(runs.map((r) => r.cpuSeconds), 1)} | ${repeatNote} |`;
       lines.push(line);
       console.log(line);
     }

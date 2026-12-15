@@ -445,3 +445,36 @@ On these jobs the parts left over don't fit any hole, so nothing changes; the pl
 | 10 plates + 300 tabs, 1250 × 1250 (all fit) | 310/310 | 286.1 → 284.5 s, 421.1 → 419.4 s |
 
 At most ~6% more CPU, on a job that overflows by half with ten holed hosts; none on the real jobs. Commands: `npm run bench:job -- --dir <folder> --sheet 1250x1250 --sheets 1 --seeds 1,2,3`.
+
+## First layout on 1,000+ part jobs (#1485, 2026-12-15)
+
+On fixtures ×72 (1,224 instances, 1219 × 2438, spacing 3, border 5) the first pass took 74–82 s of CPU, three quarters of it in `differencePolygons2`. Each instance tried every sheet already open, oldest first, and rebuilt that sheet's whole feasible region each time, though a sheet only gains parts: once a part has no room on a sheet in any rotation, no later instance of it has either. `runOneNfpPass` now remembers that per sheet and part (`findBestFit`'s `onNoRoom`), only when every rotation's feasible region is empty. A failed true-outline check or a region with no accepted corner (#1508) is not remembered, so every pass places exactly as before.
+
+**Same layouts.** Frozen clock, first pass and end passes only: fixtures ×18, ×72 and ESICUP mix ×2, ×8 give byte-identical results to main. `tests/unit/nfpNoRoomSameResult.test.ts` runs a whole multi-sheet nest with and without the skip and requires the same result.
+
+**First layout and the app's 72 s budget** (CPU, seeds 1–2, main → this; both sides measured with this branch's `runBenchmark.ts`, so density counts earlier sheets whole on both):
+
+| Job | First layout (s) | Sheets | Last sheet used length (mm) | Density | Total CPU (s) |
+|---|---|---|---|---|---|
+| fixtures ×72 (1,224) | 70.9 → 18.1 | 28 → 28 | 1,326.4 → 882.2 | 70.53% → 71.00% | 108.8 (75–143) → 72.7 |
+| ESICUP mix ×8 (1,280) | 19.9 → 12.4 | 6 → 6 | 2,234.6 → 2,234.6 | 70.30% → 70.30% | 73.1 → 73.0 |
+
+On main the fixtures job's first pass used the whole budget, so no search ran and the end passes overran it; now the search gets the rest. The ESICUP mix (all five instances scaled to a 600 mm strip) reaches the same layouts either way.
+
+**Routing cutoff.** First layout against `nestBLF`'s whole run, single runs sharing the machine (so slower than the table above), frozen clock:
+
+| Job | `nestNFP` first layout | `nestBLF` |
+|---|---|---|
+| fixtures ×72 (1,224) | 20 s, 28 sheets | 80 s, 35 sheets |
+| fixtures ×100 (1,700) | 30 s, 39 sheets | 146 s, 48 sheets |
+| fixtures ×140 (2,380) | 56 s, 54 sheets | 333 s, 67 sheets |
+| fixtures ×180 (3,060) | 110 s, 69 sheets | 521 s, 86 sheets |
+| ESICUP mix ×8 (1,280) | 18 s, 7 sheets | 18 s, 8 sheets |
+| ESICUP mix ×16 (2,560) | 37 s, 13 sheets | 61 s, 15 sheets |
+| ESICUP mix ×24 (3,840) | 109 s, 19 sheets | 156 s, 22 sheets |
+
+`nestNFP` is never slower (level on mix ×8) and always uses fewer sheets, so `NFP_AUTO_ROUTE_MAX_INSTANCES` goes from 700 to 3,000, the edge of these measurements. At 3,060 and 3,840 instances its first layout (about 110 s) arrives after the 72 s budget; it is still sooner than `nestBLF`.
+
+**Suite at 20 s CPU**, seeds 1–3: every ESICUP instance at 2000 mm and the fixtures within 0.03 points of main (these single-sheet jobs rarely reach the change).
+
+Commands: `npx tsx scripts/nest-benchmark/runBenchmark.ts --jobs fixtures:72,mix:8 --cpu 72000 --seeds 2`; `… --cpu 20000 --seeds 3` for the suite.

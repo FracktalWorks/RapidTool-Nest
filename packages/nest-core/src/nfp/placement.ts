@@ -169,6 +169,13 @@ export function findBestFit(
    * spot, which can lie further out. For moving a part on a finished sheet.
    */
   preferBy?: (trueBox: Bbox) => OffcutCost,
+  /**
+   * Called when the part has no room on this sheet in any rotation (every
+   * feasible region empty), as opposed to a candidate failing the true-outline
+   * check. A sheet only gains parts, so that answer holds for every later
+   * instance of the same part on it.
+   */
+  onNoRoom?: () => void,
 ): Fit | null {
   const baseSimplified = getBaseSimplifiedOutline(part, epsilon, baseSimplifiedCache);
   const sheetWorldBbox: Bbox = { minX: 0, minY: 0, maxX: sheet.width, maxY: sheet.height };
@@ -244,6 +251,7 @@ export function findBestFit(
   // have kept.
   const rotationSets: RotationCandidateSet[] = [];
   let runningBandFloor: number | null = null;
+  let anyRoom = false;
 
   for (const rotationDeg of instance.rotations) {
     const rotatedSimplified = rotateAbout(baseSimplified, rotationDeg, pivot);
@@ -302,6 +310,7 @@ export function findBestFit(
     // every individual NFP) is correctly preserved as feasible.
     const feasible = forbiddenPaths.length === 0 ? [sheetRect] : differencePolygons2([sheetRect], forbiddenPaths);
     if (feasible.length === 0) continue;
+    anyRoom = true;
     // Nothing placed yet could possibly forbid any point of the plain sheet
     // rectangle — skip the ray-casting containment check for this case
     // specifically. It matters in practice: a part sized exactly to one of
@@ -333,7 +342,10 @@ export function findBestFit(
     runningBandFloor = runningBandFloor === null ? localMinPrimary : Math.min(runningBandFloor, localMinPrimary);
   }
 
-  if (rotationSets.length === 0) return null;
+  if (rotationSets.length === 0) {
+    if (!anyRoom) onNoRoom?.();
+    return null;
+  }
 
   // Phase B — now that every rotation's own minimum is known, the true
   // cross-rotation floor is known too. Collect every rotation's vertices

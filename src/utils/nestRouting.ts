@@ -4,16 +4,19 @@ import { nestUnits } from './nestUnits';
 /**
  * Above this many requested instances, `nestNFP` is no longer auto-routed to
  * by default. Its search is time-budgeted, but its first pass always runs to
- * the end, so the limit is where that first layout gets too slow to wait for.
+ * the end, so the limit is where the precise engine stops being the better
+ * choice to wait for.
  *
- * Measured 2026-12-07 on 1219 × 2438 sheets (spacing 3, border 5, the 72 s
- * budget in CPU time, PROGRESS.md): `nestNFP` beats `nestBLF` at every size
- * tried — 71–74% yield against 55–58%, one to seven fewer sheets. Its first
- * layout arrives in 4–31 s up to 640 instances, but 60–102 s at ~1,200,
- * past the budget itself. `nestBLF` saves no time there either (up to
- * 101 s), so above this limit the real fix is a faster first pass.
+ * Measured 2026-12-15 on 1219 × 2438 sheets (spacing 3, border 5, CPU time;
+ * docs/research/nfp-baseline.md, #1485): at the 72 s budget `nestNFP`'s first
+ * layout takes 18 s at 1,224 instances (fixtures ×72) and 12 s at 1,280
+ * (ESICUP mix ×8). Up to the largest jobs measured (3,060 and 3,840
+ * instances) it arrives no later than `nestBLF`'s whole run (110 s against
+ * 521 s; 109 s against 156 s, both on a shared machine) and uses fewer sheets
+ * (69 against 86; 19 against 22). The limit sits at the edge of those
+ * measurements, not at a size where `nestBLF` was found to be better.
  */
-export const NFP_AUTO_ROUTE_MAX_INSTANCES = 700;
+export const NFP_AUTO_ROUTE_MAX_INSTANCES = 3000;
 
 /** Counted in nesting units — a nest-sheet export is one rigid block to the engine (src/utils/rigidGroups.ts), not its dozens of member parts. */
 export function requestedInstances(parts: PartMeta[]): number {
