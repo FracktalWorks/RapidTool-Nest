@@ -3,15 +3,19 @@
  *
  * Uses the `dxf` npm package (pure JS, no DOM/Node-only APIs — safe for the
  * isomorphism rule in this package's CLAUDE.md) for entity parsing and
- * per-entity tessellation: it already turns ARC/CIRCLE/ELLIPSE/SPLINE and
- * bulged LWPOLYLINE/POLYLINE segments into flat point arrays, resolving
- * block INSERT transforms along the way (`Helper.toPolylines()`).
+ * tessellation: it turns ARC/CIRCLE/ELLIPSE/SPLINE and bulged
+ * LWPOLYLINE/POLYLINE segments into flat point arrays. `entities.ts` feeds it
+ * one model-space entity at a time, expanding block INSERTs itself, and
+ * reports what it couldn't read.
  *
  * What this file adds on top: DXF entities that are inherently closed
  * (a closed LWPOLYLINE, a full circle) map 1:1 to a part outline, but a
  * part is often drawn as several open LINE/ARC segments that only form a
  * closed profile when chained end-to-end. `chainIntoClosedLoops` does that
- * chaining by greedy endpoint matching within JOIN_TOLERANCE_MM.
+ * chaining by greedy endpoint matching within JOIN_TOLERANCE_MM;
+ * `closeSmallGaps` then joins ends still up to GAP_CLOSE_TOLERANCE_MM apart.
+ * An outline drawn twice is kept once, and a leftover line lying along an
+ * outline already found is dropped; both are reported.
  *
  * Holes: a part with an internal cutout (bolt hole, pocket, or dense
  * decorative/perforated interior geometry) is drawn as two or more nested
@@ -101,9 +105,10 @@
  * matching this project's prior behavior for files that don't say.
  */
 import { Helper } from 'dxf';
-import type { DxfLayer, DxfPolyline } from 'dxf';
+import type { DxfLayer } from 'dxf';
 import type { BendDirection, BendLine, Part, Point, Polygon } from '../types';
 import { area, boundingBox, boundingBoxMin, pointInPolygon } from '../geometry/polygon';
+import { entityReportWarnings, readEntityPolylines, type EntityReadReport } from './entities';
 import {
   COMMON_CUT_LAYER_NAME,
   REMNANT_CUT_LAYER_NAME,
@@ -121,6 +126,17 @@ const RESERVED_SOURCE_LAYER_NAMES_LOWER = new Set(RESERVED_SOURCE_LAYER_NAMES.ma
 
 /** Endpoints within this distance (mm) are treated as the same point when chaining segments. */
 const JOIN_TOLERANCE_MM = 0.01;
+
+/**
+ * Contour ends still apart after chaining are joined when this close (mm),
+ * and the warning says so. Real exports leave such gaps where an inch file
+ * rounds, or where a spline meets a line; 0.1 mm is under a laser's kerf, so
+ * closing it changes no cut.
+ */
+const GAP_CLOSE_TOLERANCE_MM = 0.1;
+
+/** Open contour warnings listed one by one before the rest are summed up in one line. */
+const MAX_LISTED_GAPS = 10;
 
 /** Case-insensitive substrings of a layer *name* that mark a bend/fold line — see this file's header comment for why these two specific tools' conventions were used, not a guess. */
 const BEND_LAYER_KEYWORDS = ['bend', 'fold'];
@@ -158,35 +174,19 @@ function bendDirectionOf(layer: DxfLayer | undefined): BendDirection | undefined
  * hole in a chassis, flipping every mounting hole inside it into a fake
  * separate part.
  */
+// Also drawing furniture: a title block or border drawn in model space
+// (AutoCAD's sample drawings put it on "Title Block") encloses every part and
+// would read as one giant part with the real parts as its holes; AutoCAD's
+// "Defpoints" layer holds dimension definition points and never plots.
 // Substring match, so e.g. a "Tangential_Cut" layer would also be skipped —
 // accepted: no CAD convention researched names cut geometry that way, and
 // the user can force any layer back via the Layer Mapping card.
-const ANNOTATION_LAYER_KEYWORDS = ['extent', 'tangent'];
+const ANNOTATION_LAYER_KEYWORDS = ['extent', 'tangent', 'title', 'border', 'defpoints'];
 
 function isAnnotationLayer(layer: DxfLayer | undefined): boolean {
   if (!layer) return false;
   const name = (layer.name ?? '').toLowerCase();
   return ANNOTATION_LAYER_KEYWORDS.some((kw) => name.includes(kw));
-}
-
-/**
- * `Helper.toPolylines()` resolves each polyline's layer by looking the
- * entity's layer NAME up in the file's LAYER table — a file whose entities
- * reference layers it never declared there (real shop exports: only layer
- * "0" declared, every entity still on OUTER_PROFILES/INTERIOR_PROFILES/
- * BEND/...) comes back with `layer: undefined` on every polyline, silently
- * discarding all role and bend tagging. `helper.denormalised` is the exact
- * entity list `toPolylines()` maps 1:1 in order, so the name is recovered
- * from there whenever the table lookup came back empty.
- */
-function polylinesWithEntityLayers(helper: Helper): DxfPolyline[] {
-  const { polylines } = helper.toPolylines();
-  const entities = helper.denormalised;
-  if (entities.length !== polylines.length) return polylines;
-  return polylines.map((p, i) => {
-    const entityLayerName = entities[i].layer;
-    return p.layer || !entityLayerName ? p : { ...p, layer: { name: entityLayerName } };
-  });
 }
 
 /** `'forced-outer'` comes only from an explicit user override in the Layer Mapping card — unlike a layer-name-detected `'outer'`, it stays a part boundary even inside solid material (see `groupLoopsIntoParts`). */
@@ -281,8 +281,7 @@ function buildLayerInfo(polylines: { layer?: DxfLayer }[]): DxfLayerInfo[] {
 
 export function inspectDXFLayers(fileContents: string): DxfLayerInfo[] {
   try {
-    const helper = new Helper(fileContents);
-    return buildLayerInfo(polylinesWithEntityLayers(helper));
+    return buildLayerInfo(readEntityPolylines(new Helper(fileContents), fileContents).polylines);
   } catch {
     return [];
   }
@@ -362,14 +361,14 @@ function mergeRole(a: LayerRole, b: LayerRole): LayerRole {
 function chainIntoClosedLoops(
   openSegments: { points: Point[]; role: LayerRole; isCommonCut: boolean }[],
   tolerance: number,
-): { loops: { polygon: Polygon; role: LayerRole }[]; gaps: OpenContourGap[] } {
+): { loops: { polygon: Polygon; role: LayerRole }[]; openChains: OpenChain[] } {
   type PoolEntry = { id: number; points: Point[]; role: LayerRole; isCommonCut: boolean };
   const entries: PoolEntry[] = openSegments.map((s, id) => ({ id, points: s.points, role: s.role, isCommonCut: s.isCommonCut }));
   const remaining: PoolEntry[] = entries.map((e) => ({ ...e, points: e.points.slice() }));
   const usesLeft = new Map<number, number>(entries.filter((e) => e.isCommonCut).map((e) => [e.id, 2]));
 
   const loops: { polygon: Polygon; role: LayerRole }[] = [];
-  const gaps: OpenContourGap[] = [];
+  const openChains: OpenChain[] = [];
 
   while (remaining.length > 0) {
     const seed = remaining.shift()!;
@@ -413,9 +412,7 @@ function chainIntoClosedLoops(
     if (closed) {
       loops.push({ polygon: chain.points.slice(0, -1), role: chain.role }); // drop the duplicated closing point
     } else if (chain.points.length >= 2) {
-      const start = chain.points[0];
-      const end = chain.points[chain.points.length - 1];
-      gaps.push({ start, end, gapDistanceMM: Math.hypot(end.x - start.x, end.y - start.y) });
+      openChains.push(chain);
     }
 
     // Any common-cut segment this attempt consumed is still available to
@@ -434,7 +431,246 @@ function chainIntoClosedLoops(
     }
   }
 
-  return { loops, gaps };
+  return { loops, openChains };
+}
+
+/** A segment chain left open by `chainIntoClosedLoops`. */
+interface OpenChain {
+  points: Point[];
+  role: LayerRole;
+}
+
+/** Every point within `tolerance` of the first: a zero-length line or a point drawn as a line, not a contour. */
+function isDegenerateSegment(points: Point[], tolerance: number): boolean {
+  return points.every((p) => pointsClose(p, points[0], tolerance));
+}
+
+/**
+ * Joins contour ends that `chainIntoClosedLoops` left apart by more than
+ * its own tolerance but less than `tolerance`, closest pairs first, each end
+ * used once: two chains whose ends meet become one, and a chain whose own
+ * ends meet closes. Returns the gaps it closed so the caller can say so.
+ */
+function closeSmallGaps(
+  chains: OpenChain[],
+  tolerance: number,
+): { loops: { polygon: Polygon; role: LayerRole }[]; open: OpenChain[]; closedGaps: number[] } {
+  // End id 2i is chain i's start, 2i + 1 its end.
+  const endPoint = (id: number) => {
+    const pts = chains[id >> 1].points;
+    return id & 1 ? pts[pts.length - 1] : pts[0];
+  };
+  const cell = (v: number) => Math.floor(v / tolerance);
+  const grid = new Map<string, number[]>();
+  for (let id = 0; id < chains.length * 2; id++) {
+    const p = endPoint(id);
+    const key = `${cell(p.x)},${cell(p.y)}`;
+    const list = grid.get(key);
+    if (list) list.push(id);
+    else grid.set(key, [id]);
+  }
+  const candidates: { a: number; b: number; d: number }[] = [];
+  for (let a = 0; a < chains.length * 2; a++) {
+    const p = endPoint(a);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (const b of grid.get(`${cell(p.x) + dx},${cell(p.y) + dy}`) ?? []) {
+          if (b <= a) continue;
+          // A chain closing on itself needs three points to be a polygon.
+          if (b >> 1 === a >> 1 && chains[a >> 1].points.length < 3) continue;
+          const q = endPoint(b);
+          const d = Math.hypot(p.x - q.x, p.y - q.y);
+          if (d <= tolerance) candidates.push({ a, b, d });
+        }
+      }
+    }
+  }
+  if (candidates.length === 0) return { loops: [], open: chains, closedGaps: [] };
+  candidates.sort((x, y) => x.d - y.d);
+  const partner = new Map<number, number>();
+  const closedGaps: number[] = [];
+  for (const { a, b, d } of candidates) {
+    if (partner.has(a) || partner.has(b)) continue;
+    partner.set(a, b);
+    partner.set(b, a);
+    closedGaps.push(d);
+  }
+
+  const loops: { polygon: Polygon; role: LayerRole }[] = [];
+  const open: OpenChain[] = [];
+  const visited = new Set<number>();
+  // Walks from end `entry` through its chain and on across each joined gap; returns whether it came back round.
+  const walk = (entry: number): { points: Point[]; role: LayerRole; closed: boolean } => {
+    const points: Point[] = [];
+    let role: LayerRole | null = null;
+    let at = entry;
+    for (;;) {
+      const i = at >> 1;
+      visited.add(i);
+      const pts = at & 1 ? chains[i].points.slice().reverse() : chains[i].points;
+      for (const p of pts) points.push(p);
+      role = role === null ? chains[i].role : mergeRole(role, chains[i].role);
+      const next = partner.get(at ^ 1);
+      if (next === undefined) return { points, role, closed: false };
+      if (next === entry) return { points, role, closed: true };
+      at = next;
+    }
+  };
+  // Open paths first, from an end that joins nothing; whatever is left joins up in rings.
+  for (let id = 0; id < chains.length * 2; id++) {
+    if (visited.has(id >> 1) || partner.has(id)) continue;
+    const { points, role } = walk(id);
+    open.push({ points, role });
+  }
+  for (let i = 0; i < chains.length; i++) {
+    if (visited.has(i)) continue;
+    const { points, role } = walk(2 * i);
+    loops.push({ polygon: points, role });
+  }
+  return { loops, open, closedGaps };
+}
+
+/**
+ * The same outline twice in the same place (an entity duplicated in the
+ * source file) is one part: equal bounding box and area within `tolerance`,
+ * and every vertex of each on the other's outline — a mirror image with the
+ * same box and area is a different shape and stays.
+ */
+function removeDuplicateLoops<T extends { polygon: Polygon }>(loops: T[], tolerance: number): { kept: T[]; removed: number } {
+  const kept: T[] = [];
+  const cellSize = tolerance * 10;
+  const cell = (v: number) => Math.round(v / cellSize);
+  const seen = new Map<string, { polygon: Polygon; bbox: LoopBbox; area: number }[]>();
+  let removed = 0;
+  for (const loop of loops) {
+    const bbox = loopBbox(loop.polygon);
+    const a = Math.abs(area(loop.polygon));
+    const cx = cell(bbox.minX);
+    const cy = cell(bbox.minY);
+    let same = false;
+    // Neighbouring cells too: a copy within tolerance can round into the next one.
+    for (let dx = -1; dx <= 1 && !same; dx++) {
+      for (let dy = -1; dy <= 1 && !same; dy++) {
+        same = (seen.get(`${cx + dx},${cy + dy}`) ?? []).some(
+          (o) =>
+            Math.abs(o.bbox.minX - bbox.minX) <= tolerance &&
+            Math.abs(o.bbox.minY - bbox.minY) <= tolerance &&
+            Math.abs(o.bbox.maxX - bbox.maxX) <= tolerance &&
+            Math.abs(o.bbox.maxY - bbox.maxY) <= tolerance &&
+            Math.abs(o.area - a) <= Math.max(1e-6, a * 1e-6) &&
+            loop.polygon.every((p) => onLoopBoundary(p, o.polygon, tolerance)) &&
+            o.polygon.every((p) => onLoopBoundary(p, loop.polygon, tolerance)),
+        );
+      }
+    }
+    if (same) {
+      removed++;
+      continue;
+    }
+    const key = `${cx},${cy}`;
+    const bucket = seen.get(key) ?? [];
+    bucket.push({ polygon: loop.polygon, bbox, area: a });
+    seen.set(key, bucket);
+    kept.push(loop);
+  }
+  return { kept, removed };
+}
+
+function orientation(a: Point, b: Point, c: Point): number {
+  return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+}
+
+/** The segments cross at a point inside both; touching, sharing an end or running along each other doesn't count. */
+function segmentsCrossProperly(a: Point, b: Point, c: Point, d: Point): boolean {
+  const eps = 1e-9 * Math.max(Math.hypot(b.x - a.x, b.y - a.y), Math.hypot(d.x - c.x, d.y - c.y)) ** 2;
+  const o1 = orientation(a, b, c);
+  const o2 = orientation(a, b, d);
+  const o3 = orientation(c, d, a);
+  const o4 = orientation(c, d, b);
+  return ((o1 > eps && o2 < -eps) || (o1 < -eps && o2 > eps)) && ((o3 > eps && o4 < -eps) || (o3 < -eps && o4 > eps));
+}
+
+/** Some vertex of `a` lies inside `b`, farther than `depth` from its outline. */
+function reachesInside(a: Polygon, b: Polygon, depth: number): boolean {
+  return a.some((v) => pointInPolygon(v, b) && !onLoopBoundary(v, b, depth));
+}
+
+/** Edges of `loop` whose box meets `box`. */
+function edgesIn(loop: Polygon, box: LoopBbox): [Point, Point][] {
+  const out: [Point, Point][] = [];
+  for (let i = 0; i < loop.length; i++) {
+    const a = loop[i];
+    const b = loop[(i + 1) % loop.length];
+    if (Math.max(a.x, b.x) < box.minX || Math.min(a.x, b.x) > box.maxX || Math.max(a.y, b.y) < box.minY || Math.min(a.y, b.y) > box.maxY) continue;
+    out.push([a, b]);
+  }
+  return out;
+}
+
+/**
+ * Closed contours whose outlines cross another's: neither nested nor apart,
+ * so the even-odd grouping keeps each as its own part (an ArchiCAD export's
+ * screw circles straddling a panel edge came out as 11 small discs). The
+ * smaller of each crossing pair is counted.
+ */
+function countCrossingLoops(loops: Polygon[], boxes: LoopBbox[]): number {
+  const crossing = new Set<number>();
+  const areas = loops.map((l) => Math.abs(area(l)));
+  // Sweep along x: only loops whose x-ranges overlap are compared.
+  const byMinX = loops.map((_, k) => k).sort((p, q) => boxes[p].minX - boxes[q].minX);
+  for (let si = 0; si < byMinX.length; si++) {
+    const i = byMinX[si];
+    for (let sj = si + 1; sj < byMinX.length && boxes[byMinX[sj]].minX <= boxes[i].maxX; sj++) {
+      const j = byMinX[sj];
+      const a = boxes[i];
+      const b = boxes[j];
+      const overlap = { minX: Math.max(a.minX, b.minX), minY: Math.max(a.minY, b.minY), maxX: Math.min(a.maxX, b.maxX), maxY: Math.min(a.maxY, b.maxY) };
+      if (overlap.minX > overlap.maxX || overlap.minY > overlap.maxY) continue;
+      const smaller = areas[i] <= areas[j] ? i : j;
+      if (crossing.has(smaller)) continue;
+      const ei = edgesIn(loops[i], overlap);
+      const ej = edgesIn(loops[j], overlap);
+      if (!ei.some(([p, q]) => ej.some(([r, s]) => segmentsCrossProperly(p, q, r, s)))) continue;
+      // A curve tangent to an edge can cross it by a hair once both are tessellated: only a real overlap counts.
+      if (reachesInside(loops[i], loops[j], JOIN_TOLERANCE_MM) || reachesInside(loops[j], loops[i], JOIN_TOLERANCE_MM)) crossing.add(smaller);
+    }
+  }
+  return crossing.size;
+}
+
+function distanceToSegment(p: Point, a: Point, b: Point): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2));
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+
+function onLoopBoundary(p: Point, loop: Polygon, tolerance: number): boolean {
+  for (let i = 0; i < loop.length; i++) {
+    if (distanceToSegment(p, loop[i], loop[(i + 1) % loop.length]) <= tolerance) return true;
+  }
+  return false;
+}
+
+/**
+ * An open chain lying wholly along one closed loop's boundary (a line drawn
+ * twice, or one overlapping an edge) adds no cut. Checked at each vertex and
+ * at points along each segment, so a chord between two boundary points
+ * doesn't count.
+ */
+function liesOnSomeLoop(chain: Point[], loops: Polygon[], loopBoxes: LoopBbox[], tolerance: number): boolean {
+  const box = loopBbox(chain);
+  const samples: Point[] = [];
+  for (let i = 0; i + 1 < chain.length; i++) {
+    for (const t of [0, 0.25, 0.5, 0.75]) samples.push({ x: chain[i].x + (chain[i + 1].x - chain[i].x) * t, y: chain[i].y + (chain[i + 1].y - chain[i].y) * t });
+  }
+  samples.push(chain[chain.length - 1]);
+  return loops.some((loop, k) => {
+    const b = loopBoxes[k];
+    if (box.minX < b.minX - tolerance || box.maxX > b.maxX + tolerance || box.minY < b.minY - tolerance || box.maxY > b.maxY + tolerance) return false;
+    return samples.every((p) => onLoopBoundary(p, loop, tolerance));
+  });
 }
 
 interface LoopBbox {
@@ -452,7 +688,8 @@ function loopBbox(loop: Polygon): LoopBbox {
 
 /** Necessary (not sufficient) pre-filter — a real container's bbox must enclose the candidate's. Cheap, avoids the O(vertices) `pointInPolygon` call for obviously-unrelated loop pairs. */
 function bboxContains(outer: LoopBbox, inner: LoopBbox): boolean {
-  return outer.minX <= inner.minX && outer.minY <= inner.minY && outer.maxX >= inner.maxX && outer.maxY >= inner.maxY;
+  const t = JOIN_TOLERANCE_MM;
+  return outer.minX - t <= inner.minX && outer.minY - t <= inner.minY && outer.maxX + t >= inner.maxX && outer.maxY + t >= inner.maxY;
 }
 
 /**
@@ -469,8 +706,19 @@ function bboxContains(outer: LoopBbox, inner: LoopBbox): boolean {
  * that don't cross.
  */
 function loopFullyInside(inner: Polygon, outer: Polygon): boolean {
+  // A vertex on the outline counts as inside: a square inscribed in a circle
+  // touches it at its corners, and read strictly it came out as a second,
+  // overlapping part instead of a hole.
+  const within = (p: Point) => pointInPolygon(p, outer) || onLoopBoundary(p, outer, JOIN_TOLERANCE_MM);
   for (const v of inner) {
-    if (!pointInPolygon(v, outer)) return false;
+    if (!within(v)) return false;
+  }
+  // Every vertex on a concave outline can still leave the loop outside it
+  // (a triangle spanning a U's opening), so the edges' midpoints must be in too.
+  for (let i = 0; i < inner.length; i++) {
+    const a = inner[i];
+    const b = inner[(i + 1) % inner.length];
+    if (!within({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 })) return false;
   }
   return true;
 }
@@ -667,10 +915,20 @@ export function parseDXF(
 ): ParsedDXF {
   let polylines: { vertices: [number, number][]; layer?: DxfLayer }[];
   let scale: number;
+  let entityReport: EntityReadReport;
+  let paperSpaceCount: number;
+  let unitsUnstated: boolean;
+  let imperialMeasurement: boolean;
   try {
     const helper = new Helper(fileContents);
-    polylines = polylinesWithEntityLayers(helper);
-    scale = mmScaleFromInsUnits(helper.parsed.header?.insUnits);
+    const read = readEntityPolylines(helper, fileContents);
+    polylines = read.polylines;
+    entityReport = read.report;
+    paperSpaceCount = read.report.paperSpace;
+    const insUnits = helper.parsed.header?.insUnits;
+    scale = mmScaleFromInsUnits(insUnits);
+    unitsUnstated = insUnits === undefined || insUnits === 0;
+    imperialMeasurement = helper.parsed.header?.measurement === 0;
   } catch (err) {
     throw new Error(
       `Failed to parse "${sourceFileName}": ${err instanceof Error ? err.message : String(err)}`,
@@ -680,6 +938,7 @@ export function parseDXF(
   const closedLoops: { polygon: Polygon; role: LayerRole }[] = [];
   const openSegments: { points: Point[]; role: LayerRole; isCommonCut: boolean }[] = [];
   const rawBendLines: BendLine[] = [];
+  const annotationLayersSkipped = new Set<string>();
 
   // This app's own lossless round-trip layers (see this file's header
   // comment and writer.ts's SOURCE_OUTER_LAYER_NAME). When present, they're
@@ -723,7 +982,10 @@ export function parseDXF(
 
     // User chose to exclude annotations, title blocks, or mark lines from cut generation
     if (override === 'ignore' || override === 'mark') continue;
-    if (!override && isAnnotationLayer(layer)) continue;
+    if (!override && isAnnotationLayer(layer)) {
+      annotationLayersSkipped.add(rawLayerName);
+      continue;
+    }
 
     const points = vertices.map(([x, y]): Point => ({ x: x * scale, y: y * scale }));
     const isBend = override === 'bend' || (!override && isBendLineLayer(layer));
@@ -751,6 +1013,8 @@ export function parseDXF(
 
       if (isClosed(points, JOIN_TOLERANCE_MM)) {
         closedLoops.push({ polygon: points.slice(0, -1), role });
+      } else if (isDegenerateSegment(points, JOIN_TOLERANCE_MM)) {
+        // A zero-length line holds no geometry: nothing to report.
       } else {
         const isCommonCut = rawLayerName.toLowerCase() === COMMON_CUT_LAYER_NAME.toLowerCase();
         openSegments.push({ points, role, isCommonCut });
@@ -758,13 +1022,27 @@ export function parseDXF(
     }
   }
 
-  const { loops: chainedLoops, gaps } = chainIntoClosedLoops(openSegments, JOIN_TOLERANCE_MM);
-  closedLoops.push(...chainedLoops);
+  const { loops: chainedLoops, openChains } = chainIntoClosedLoops(openSegments, JOIN_TOLERANCE_MM);
+  for (const loop of chainedLoops) closedLoops.push(loop);
+  const { loops: gapClosedLoops, open: stillOpen, closedGaps } = closeSmallGaps(openChains, GAP_CLOSE_TOLERANCE_MM);
+  for (const loop of gapClosedLoops) closedLoops.push(loop);
 
   const significantLoops = closedLoops.filter((entry) => Math.abs(area(entry.polygon)) >= MIN_LOOP_AREA_MM2);
   const degenerateCount = closedLoops.length - significantLoops.length;
+  const { kept: uniqueLoops, removed: duplicateLoopCount } = removeDuplicateLoops(significantLoops, JOIN_TOLERANCE_MM);
 
-  const { parts: groupedParts, warnings: holeGroupingWarnings } = groupLoopsIntoParts(significantLoops);
+  const loopPolygons = uniqueLoops.map((l) => l.polygon);
+  const loopBoxes = loopPolygons.map(loopBbox);
+  const overlappingLines = new Set(stillOpen.filter((c) => liesOnSomeLoop(c.points, loopPolygons, loopBoxes, JOIN_TOLERANCE_MM)));
+  const gaps: OpenContourGap[] = stillOpen
+    .filter((c) => !overlappingLines.has(c))
+    .map((c) => {
+      const start = c.points[0];
+      const end = c.points[c.points.length - 1];
+      return { start, end, gapDistanceMM: Math.hypot(end.x - start.x, end.y - start.y) };
+    });
+
+  const { parts: groupedParts, warnings: holeGroupingWarnings } = groupLoopsIntoParts(uniqueLoops);
   const bendLinesByPart = assignBendLinesToParts(rawBendLines, groupedParts);
 
   const parts: Part[] = groupedParts.map(({ outline, holes }, i) => ({
@@ -778,22 +1056,55 @@ export function parseDXF(
     rotationAllowed: [0, 90, 180, 270],
   }));
 
-  // Only throw for the truly silent case — nothing at all was found to
-  // explain. A gap, a too-small loop, or an orphaned interior loop all
-  // already produce a specific warning below, which is strictly more useful
-  // than this generic message, so any one of them is enough to skip the
-  // throw even with zero real parts.
-  if (parts.length === 0 && gaps.length === 0 && degenerateCount === 0 && holeGroupingWarnings.length === 0) {
-    throw new Error(`No closed part outlines found in "${sourceFileName}"`);
-  }
-
+  const largestExtent = Math.max(0, ...parts.map((p) => Math.max(p.bbox.width, p.bbox.height)));
+  const crossingCount = countCrossingLoops(loopPolygons, loopBoxes);
+  const listedGaps = gaps.slice(0, MAX_LISTED_GAPS);
+  const moreGaps = gaps.slice(MAX_LISTED_GAPS);
   const warnings = [
-    ...gaps.map(formatGapWarning),
+    ...entityReportWarnings(entityReport, parts.length > 0),
+    ...listedGaps.map(formatGapWarning),
+    ...(moreGaps.length > 0
+      ? [
+          `…and ${moreGaps.length} more open contour(s), gaps from ${Math.min(...moreGaps.map((g) => g.gapDistanceMM)).toFixed(3)} to ${Math.max(...moreGaps.map((g) => g.gapDistanceMM)).toFixed(3)}mm, ` +
+            `were skipped the same way.`,
+        ]
+      : []),
+    ...(closedGaps.length > 0
+      ? [`Closed ${closedGaps.length} gap(s) of up to ${Math.max(...closedGaps).toFixed(3)}mm between contour ends to complete part outlines (under ${GAP_CLOSE_TOLERANCE_MM}mm, within a cut's kerf).`]
+      : []),
+    ...(duplicateLoopCount > 0 ? [`Ignored ${duplicateLoopCount} duplicate outline(s): the same shape drawn twice in the same place.`] : []),
+    ...(overlappingLines.size > 0 ? [`Ignored ${overlappingLines.size} line(s) lying along an outline already found (drawn twice or overlapping).`] : []),
     ...(degenerateCount > 0
       ? [`${degenerateCount} degenerate loop(s) smaller than ${MIN_LOOP_AREA_MM2}mm² were ignored as parsing noise.`]
       : []),
     ...holeGroupingWarnings,
+    ...(crossingCount > 0
+      ? [`${crossingCount} closed contour(s) cross another contour's outline and were each kept as a part of their own. If they are meant as notches or cut-outs, fix the drawing so contours don't overlap.`]
+      : []),
+    ...(unitsUnstated && imperialMeasurement && parts.length > 0
+      ? ['The file doesn’t state its units and uses imperial measurement; it was read as millimetres. If the parts look 25.4× too small, it was drawn in inches — set the drawing units in your CAD software and re-export.']
+      : []),
+    ...(paperSpaceCount > 0
+      ? [
+          parts.length === 0
+            ? `Left out ${paperSpaceCount} entit${paperSpaceCount === 1 ? 'y' : 'ies'} drawn on a paper-space layout: only model space is read as parts. Move the parts to model space in your CAD software and re-export.`
+            : `Left out ${paperSpaceCount} entit${paperSpaceCount === 1 ? 'y' : 'ies'} drawn on a paper-space layout (title blocks, layout frames); only model space is read as parts.`,
+        ]
+      : []),
+    ...(parts.length === 0 && annotationLayersSkipped.size > 0
+      ? [`Skipped layer(s) ${[...annotationLayersSkipped].slice(0, 5).map((n) => `"${n}"`).join(', ')} as drawing annotation (bend extents, tangent lines, title block, border). If parts are drawn there, set the layer to Outer in Layer Mapping.`]
+      : []),
+    ...(parts.length > 0 && largestExtent < 1
+      ? [`Every part is under 1mm across (largest ${largestExtent.toPrecision(2)}mm) — check the file’s units.`]
+      : []),
   ];
+
+  // Only throw for the truly silent case — nothing at all was found to
+  // explain. Any warning is strictly more useful than this generic message,
+  // so any one of them is enough to skip the throw even with zero real parts.
+  if (parts.length === 0 && warnings.length === 0) {
+    throw new Error(`No closed part outlines found in "${sourceFileName}"`);
+  }
 
   return { parts, warnings, layers: buildLayerInfo(polylines), isReimportedNestSheet: hasSourceLayers, reimportedSheetSize, reimportedPhysicalSheetSize };
 }
