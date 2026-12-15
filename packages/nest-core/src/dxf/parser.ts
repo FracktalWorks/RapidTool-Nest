@@ -310,6 +310,32 @@ function mmScaleFromInsUnits(insUnits: unknown): number {
   return typeof insUnits === 'number' && insUnits in INSUNITS_TO_MM ? INSUNITS_TO_MM[insUnits] : 1;
 }
 
+/** The drawing units a user can choose for a file that doesn't state its own. */
+export type DxfLengthUnit = 'mm' | 'cm' | 'in' | 'ft' | 'm';
+
+export const DXF_LENGTH_UNIT_TO_MM: Record<DxfLengthUnit, number> = { mm: 1, cm: 10, in: 25.4, ft: 304.8, m: 1000 };
+
+const INSUNITS_TO_LENGTH_UNIT: Partial<Record<number, DxfLengthUnit>> = { 1: 'in', 2: 'ft', 4: 'mm', 5: 'cm', 6: 'm' };
+
+export interface ParseDXFOptions {
+  /**
+   * The file's drawing units, chosen by the user. Replaces `$INSUNITS` —
+   * for a file that doesn't state its units (every R12 file, many older
+   * exporters), which is otherwise read as millimetres.
+   */
+  units?: DxfLengthUnit;
+}
+
+/** How a file's coordinates were scaled to millimetres. */
+export interface DxfUnits {
+  /** True when the file states its units: `$INSUNITS` present and nonzero (0 means unitless). */
+  stated: boolean;
+  /** The units the file was read in: the chosen ones, else the stated ones, else millimetres. Absent when the file states a unit outside `DxfLengthUnit` (yards, microns…) and none was chosen. */
+  unit?: DxfLengthUnit;
+  /** True when `ParseDXFOptions.units` set the scale. */
+  chosen: boolean;
+}
+
 let idCounter = 0;
 function generatePartId(): string {
   idCounter += 1;
@@ -896,6 +922,8 @@ export interface ParsedDXF {
   reimportedSheetSize?: { width: number; height: number };
   /** Present when this file carries the `RTK_SHEET_BOUNDARY_PHYSICAL` round-trip rectangle (writer.ts) — the physical stock size. The Import step restores this as the sheet size, so an export from a version that cropped the sheet after nesting comes back on its real stock. */
   reimportedPhysicalSheetSize?: { width: number; height: number };
+  /** How the file's coordinates were scaled to millimetres — whether it states its units, and the units used. */
+  units: DxfUnits;
 }
 
 function formatGapWarning(gap: OpenContourGap): string {
@@ -912,6 +940,7 @@ export function parseDXF(
   fileContents: string,
   sourceFileName: string,
   layerOverrides?: LayerOverrides,
+  options?: ParseDXFOptions,
 ): ParsedDXF {
   let polylines: { vertices: [number, number][]; layer?: DxfLayer }[];
   let scale: number;
@@ -919,6 +948,7 @@ export function parseDXF(
   let paperSpaceCount: number;
   let unitsUnstated: boolean;
   let imperialMeasurement: boolean;
+  let units: DxfUnits;
   try {
     const helper = new Helper(fileContents);
     const read = readEntityPolylines(helper, fileContents);
@@ -926,9 +956,15 @@ export function parseDXF(
     entityReport = read.report;
     paperSpaceCount = read.report.paperSpace;
     const insUnits = helper.parsed.header?.insUnits;
-    scale = mmScaleFromInsUnits(insUnits);
     unitsUnstated = insUnits === undefined || insUnits === 0;
     imperialMeasurement = helper.parsed.header?.measurement === 0;
+    const chosen = options?.units;
+    scale = chosen ? DXF_LENGTH_UNIT_TO_MM[chosen] : mmScaleFromInsUnits(insUnits);
+    units = {
+      stated: !unitsUnstated,
+      unit: chosen ?? (unitsUnstated ? 'mm' : INSUNITS_TO_LENGTH_UNIT[insUnits as number]),
+      chosen: chosen !== undefined,
+    };
   } catch (err) {
     throw new Error(
       `Failed to parse "${sourceFileName}": ${err instanceof Error ? err.message : String(err)}`,
@@ -1081,8 +1117,8 @@ export function parseDXF(
     ...(crossingCount > 0
       ? [`${crossingCount} closed contour(s) cross another contour's outline and were each kept as a part of their own. If they are meant as notches or cut-outs, fix the drawing so contours don't overlap.`]
       : []),
-    ...(unitsUnstated && imperialMeasurement && parts.length > 0
-      ? ['The file doesn’t state its units and uses imperial measurement; it was read as millimetres. If the parts look 25.4× too small, it was drawn in inches — set the drawing units in your CAD software and re-export.']
+    ...(unitsUnstated && !units.chosen && imperialMeasurement && parts.length > 0
+      ? ['The file doesn’t state its units and uses imperial measurement; it was read as millimetres. If the parts look 25.4× too small, it was drawn in inches — choose the file’s units in the Import step’s file list.']
       : []),
     ...(paperSpaceCount > 0
       ? [
@@ -1094,8 +1130,8 @@ export function parseDXF(
     ...(parts.length === 0 && annotationLayersSkipped.size > 0
       ? [`Skipped layer(s) ${[...annotationLayersSkipped].slice(0, 5).map((n) => `"${n}"`).join(', ')} as drawing annotation (bend extents, tangent lines, title block, border). If parts are drawn there, set the layer to Outer in Layer Mapping.`]
       : []),
-    ...(parts.length > 0 && largestExtent < 1
-      ? [`Every part is under 1mm across (largest ${largestExtent.toPrecision(2)}mm) — check the file’s units.`]
+    ...(parts.length > 0 && largestExtent < 1 && !units.chosen
+      ? [`Every part is under 1mm across (largest ${largestExtent.toPrecision(2)}mm) — check the file’s units${unitsUnstated ? ' (choose them in the Import step’s file list)' : ''}.`]
       : []),
   ];
 
@@ -1106,5 +1142,5 @@ export function parseDXF(
     throw new Error(`No closed part outlines found in "${sourceFileName}"`);
   }
 
-  return { parts, warnings, layers: buildLayerInfo(polylines), isReimportedNestSheet: hasSourceLayers, reimportedSheetSize, reimportedPhysicalSheetSize };
+  return { parts, warnings, layers: buildLayerInfo(polylines), isReimportedNestSheet: hasSourceLayers, reimportedSheetSize, reimportedPhysicalSheetSize, units };
 }

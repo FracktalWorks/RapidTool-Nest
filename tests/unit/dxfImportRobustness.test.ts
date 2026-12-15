@@ -186,6 +186,30 @@ describe('DXF import robustness', () => {
       expect(warnings).toEqual([]);
     });
 
+    it('reads a unitless file in the units chosen for it', () => {
+      // An R12-style file: no $INSUNITS, so it is read as millimetres unless told otherwise.
+      const content = dxf({ header: '9\n$MEASUREMENT\n70\n0', entities: [lwpolyline('0', rect(0, 0, 4, 2)), circle('0', [2, 1], 0.25)] });
+      const asRead = parseDXF(content, 'old.dxf');
+      expect(asRead.units).toEqual({ stated: false, unit: 'mm', chosen: false });
+      expect(asRead.parts[0].bbox.width).toBeCloseTo(4);
+
+      const inInches = parseDXF(content, 'old.dxf', undefined, { units: 'in' });
+      expect(inInches.units).toEqual({ stated: false, unit: 'in', chosen: true });
+      expect(inInches.parts).toHaveLength(1);
+      expect(inInches.parts[0].bbox.width).toBeCloseTo(101.6);
+      expect(inInches.parts[0].bbox.height).toBeCloseTo(50.8);
+      expect(inInches.parts[0].holes![0].every((p) => Math.hypot(p.x - 50.8, p.y - 25.4) < 6.36)).toBe(true);
+      // The choice answers the imperial-measurement warning.
+      expect(inInches.warnings).toEqual([]);
+    });
+
+    it('reports the units a file states', () => {
+      const content = dxf({ header: '9\n$INSUNITS\n70\n5', entities: [lwpolyline('0', rect(0, 0, 4, 2))] });
+      const { units, parts } = parseDXF(content, 'cm.dxf');
+      expect(units).toEqual({ stated: true, unit: 'cm', chosen: false });
+      expect(parts[0].bbox.width).toBeCloseTo(40);
+    });
+
     it('flags parts under 1 mm across', () => {
       const { warnings } = parseDXF(dxf({ entities: [lwpolyline('0', rect(0, 0, 0.03, 0.02))] }), 'tiny.dxf');
       expect(warnings.some((w) => /^Every part is under 1mm across/.test(w))).toBe(true);
