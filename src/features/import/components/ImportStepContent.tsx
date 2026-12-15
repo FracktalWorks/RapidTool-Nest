@@ -7,7 +7,7 @@
 import { useCallback, useRef, useState } from 'react';
 import { Upload, Trash2, Sparkles, Box } from 'lucide-react';
 import { Button } from '@rapidtool/cad-ui';
-import { parseDXF, inspectDXFLayers } from '@rapidtool/nest-core';
+import { parseDXF, inspectDXFLayers, type DxfLengthUnit, type DxfUnits } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
 import { useSheetStore, stockSheetSize, type SheetState } from '@/stores/sheetStore';
 import { dxfFileCache, dxfLayerInfoCache, useLayerOverridesStore, useImportMessagesStore } from '@/stores/dxfFileCache';
@@ -88,6 +88,8 @@ export function ImportStepContent() {
   const overrides = useLayerOverridesStore((s) => s.overrides);
   const setDetectedLayers = useLayerOverridesStore((s) => s.setDetectedLayers);
   const resetOverrides = useLayerOverridesStore((s) => s.resetOverrides);
+  const fileUnits = useLayerOverridesStore((s) => s.fileUnits);
+  const setFileUnits = useLayerOverridesStore((s) => s.setFileUnits);
 
   // Not local useState — AppHeader's Reset/New-file actions need to clear
   // this from outside this component tree (see useImportMessagesStore's own
@@ -111,7 +113,9 @@ export function ImportStepContent() {
       const allEntries: PartEntry[] = [];
       const exportedSheets: ExportedSheetFile[] = [];
       const readFileNames = new Set<string>();
+      const readUnits: Record<string, DxfUnits> = {};
       let everyFileIsAnExport = true;
+      useLayerOverridesStore.getState().clearUnitChoices(files.map((f) => f.name));
 
       for (const file of files) {
         if (file.size > MAX_FILE_SIZE_BYTES) {
@@ -125,8 +129,9 @@ export function ImportStepContent() {
           dxfFileCache.set(file.name, contents);
           readFileNames.add(file.name);
 
-          const { parts: extractedParts, warnings: fileWarnings, layers, isReimportedNestSheet, reimportedSheetSize, reimportedPhysicalSheetSize } = parseDXF(contents, file.name, overrides);
+          const { parts: extractedParts, warnings: fileWarnings, layers, isReimportedNestSheet, reimportedSheetSize, reimportedPhysicalSheetSize, units } = parseDXF(contents, file.name, overrides);
           dxfLayerInfoCache.set(file.name, layers);
+          readUnits[file.name] = units;
           const { errors: fileErrors, warnings: classifiedWarnings, entries } = ingestParsedParts(file.name, extractedParts, fileWarnings);
           if (isReimportedNestSheet) markRigidGroup(entries, file.name);
           newErrors.push(...fileErrors);
@@ -167,13 +172,14 @@ export function ImportStepContent() {
         useNestStore.getState().setResult(buildReimportedNestResult(ordered.map((s) => s.entries)));
       }
 
+      setFileUnits(readUnits);
       setDetectedLayers(mergeLayerInfo(dxfLayerInfoCache));
       setErrors(newErrors);
       setWarnings(newWarnings);
       setIsImporting(false);
       if (inputRef.current) inputRef.current.value = '';
     },
-    [addParts, overrides, setDetectedLayers, setErrors, setWarnings],
+    [addParts, overrides, setDetectedLayers, setErrors, setFileUnits, setWarnings],
   );
 
   const reparseAllFiles = useCallback(() => {
@@ -199,13 +205,15 @@ export function ImportStepContent() {
     // triggered this call. Reading the store directly here is what actually
     // guarantees this reparse sees the change that triggered it, independent
     // of how many renders have or haven't happened yet.
-    const { overrides: currentOverrides } = useLayerOverridesStore.getState();
+    const { overrides: currentOverrides, unitChoices } = useLayerOverridesStore.getState();
     const exportedSheets: { fileName: string; entries: PartEntry[] }[] = [];
+    const readUnits: Record<string, DxfUnits> = {};
     let everyFileIsAnExport = true;
 
     for (const [fileName, contents] of dxfFileCache.entries()) {
       try {
-        const { parts: extractedParts, warnings: fileWarnings, isReimportedNestSheet } = parseDXF(contents, fileName, currentOverrides);
+        const { parts: extractedParts, warnings: fileWarnings, isReimportedNestSheet, units } = parseDXF(contents, fileName, currentOverrides, { units: unitChoices[fileName] });
+        readUnits[fileName] = units;
         const savedConfig = currentSettings.get(fileName);
         const { errors: fileErrors, warnings: classifiedWarnings, entries } = ingestParsedParts(
           fileName,
@@ -236,11 +244,23 @@ export function ImportStepContent() {
     // `dxfLayerInfoCache`'s own comment), so the cache built up across
     // earlier imports is still valid here — no need to re-run
     // `inspectDXFLayers` just because the role overrides changed.
+    setFileUnits(readUnits);
     setDetectedLayers(mergeLayerInfo(dxfLayerInfoCache));
     setErrors(newErrors);
     setWarnings(newWarnings);
     setIsImporting(false);
-  }, [parts, resetStore, addParts, setDetectedLayers, setErrors, setWarnings]);
+  }, [parts, resetStore, addParts, setDetectedLayers, setErrors, setFileUnits, setWarnings]);
+
+  // Re-reads every file, not just this one: the same path "Apply Layer
+  // Rules" takes, which keeps quantities and rotations and pairs every
+  // geometryCache write with its store entry.
+  const handleChooseUnits = useCallback(
+    (fileName: string, unit: DxfLengthUnit) => {
+      useLayerOverridesStore.getState().chooseUnits(fileName, unit);
+      reparseAllFiles();
+    },
+    [reparseAllFiles],
+  );
 
   const handleClearAll = () => {
     resetStore();
@@ -266,11 +286,13 @@ export function ImportStepContent() {
     dxfLayerInfoCache.clear();
     resetOverrides();
 
+    const readUnits: Record<string, DxfUnits> = {};
     for (const file of fixtures) {
       try {
         dxfFileCache.set(file.name, file.content);
-        const { parts: extractedParts, warnings: fileWarnings, layers } = parseDXF(file.content, file.name, overrides);
+        const { parts: extractedParts, warnings: fileWarnings, layers, units } = parseDXF(file.content, file.name, overrides);
         dxfLayerInfoCache.set(file.name, layers);
+        readUnits[file.name] = units;
         const { errors: fileErrors, warnings: classifiedWarnings, entries } = ingestParsedParts(file.name, extractedParts, fileWarnings);
         newErrors.push(...fileErrors);
         newWarnings.push(...classifiedWarnings);
@@ -281,6 +303,7 @@ export function ImportStepContent() {
     }
 
     addParts(allEntries);
+    setFileUnits(readUnits);
     setDetectedLayers(mergeLayerInfo(dxfLayerInfoCache));
     setErrors(newErrors);
     setWarnings(newWarnings);
@@ -377,7 +400,15 @@ export function ImportStepContent() {
       {files.length > 0 && (
         <div className="space-y-1.5 max-h-64 overflow-y-auto pr-0.5">
           {files.map((file) => (
-            <ImportedFileRow key={file.fileName} fileName={file.fileName} parts={file.parts} onRemove={removeFile} />
+            <ImportedFileRow
+              key={file.fileName}
+              fileName={file.fileName}
+              parts={file.parts}
+              units={fileUnits[file.fileName]}
+              onRemove={removeFile}
+              onChooseUnits={handleChooseUnits}
+              disabled={isImporting}
+            />
           ))}
         </div>
       )}

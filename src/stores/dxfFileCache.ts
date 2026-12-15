@@ -4,7 +4,7 @@
  * overrides without re-uploading DXF files.
  */
 import { create } from 'zustand';
-import type { DxfLayerInfo, LayerRoleOverride } from '@rapidtool/nest-core';
+import type { DxfLayerInfo, DxfLengthUnit, DxfUnits, LayerRoleOverride } from '@rapidtool/nest-core';
 
 export const dxfFileCache = new Map<string, string>();
 
@@ -25,17 +25,38 @@ export const dxfFileCache = new Map<string, string>();
  */
 export const dxfLayerInfoCache = new Map<string, DxfLayerInfo[]>();
 
+/**
+ * Per-file reading choices, kept with the layer overrides because they share
+ * a lifecycle: every place that clears the uploaded files (Clear all,
+ * Quick-Load, Reset, New project, opening a project) calls `resetOverrides`.
+ */
 interface LayerOverridesState {
   overrides: Record<string, LayerRoleOverride>;
   detectedLayers: DxfLayerInfo[];
+  /** How each uploaded file was scaled to mm, from its last parse — keyed by file name. */
+  fileUnits: Record<string, DxfUnits>;
+  /** Units the user chose for a file that doesn't state its own — keyed by file name, passed to `parseDXF`. */
+  unitChoices: Record<string, DxfLengthUnit>;
   setOverride: (layerName: string, role: LayerRoleOverride) => void;
   setDetectedLayers: (layers: DxfLayerInfo[]) => void;
+  setFileUnits: (units: Record<string, DxfUnits>) => void;
+  chooseUnits: (fileName: string, unit: DxfLengthUnit) => void;
+  /** Forgets everything known about these files' units — for a removed file, or a re-uploaded one, which starts from what it states. */
+  clearUnitChoices: (fileNames: Iterable<string>) => void;
+  /**
+   * Puts back the choices an undo/redo snapshot was taken with, so a later
+   * re-read doesn't silently re-apply a choice the user undid, and the list
+   * shows the units the restored outlines are actually in.
+   */
+  restoreUnitChoices: (choices: Record<string, DxfLengthUnit>) => void;
   resetOverrides: () => void;
 }
 
 export const useLayerOverridesStore = create<LayerOverridesState>((set) => ({
   overrides: {},
   detectedLayers: [],
+  fileUnits: {},
+  unitChoices: {},
   setOverride: (layerName, role) =>
     set((state) => ({
       overrides: {
@@ -48,10 +69,34 @@ export const useLayerOverridesStore = create<LayerOverridesState>((set) => ({
     set(() => ({
       detectedLayers: layers,
     })),
+  setFileUnits: (units) => set((state) => ({ fileUnits: { ...state.fileUnits, ...units } })),
+  chooseUnits: (fileName, unit) => set((state) => ({ unitChoices: { ...state.unitChoices, [fileName]: unit } })),
+  clearUnitChoices: (fileNames) =>
+    set((state) => {
+      const unitChoices = { ...state.unitChoices };
+      const fileUnits = { ...state.fileUnits };
+      for (const name of fileNames) {
+        delete unitChoices[name];
+        delete fileUnits[name];
+      }
+      return { unitChoices, fileUnits };
+    }),
+  restoreUnitChoices: (choices) =>
+    set((state) => {
+      const fileUnits = { ...state.fileUnits };
+      for (const [name, units] of Object.entries(fileUnits)) {
+        if (units.stated) continue;
+        const chosen = choices[name];
+        fileUnits[name] = { stated: false, unit: chosen ?? 'mm', chosen: chosen !== undefined };
+      }
+      return { unitChoices: { ...choices }, fileUnits };
+    }),
   resetOverrides: () =>
     set(() => ({
       overrides: {},
       detectedLayers: [],
+      fileUnits: {},
+      unitChoices: {},
     })),
 }));
 

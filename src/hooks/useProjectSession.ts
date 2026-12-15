@@ -28,7 +28,7 @@ import {
   RAPIDTOOL_NEST_MIME_TYPE,
 } from '@rapidtool/storage';
 import type { RapidToolNestFile, SerializedPoint } from '@rapidtool/storage';
-import type { BendDirection } from '@rapidtool/nest-core';
+import type { BendDirection, DxfLengthUnit } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
 import type { PartMeta } from '@/stores/nestStore';
 import { useSheetStore, stockSheetSize, DEFAULT_SHEET } from '@/stores/sheetStore';
@@ -49,6 +49,8 @@ interface Snapshot {
   /** Only present for parts that actually have bend lines — mirrors bendLinesCache's own sparse Map. */
   bendLines: Record<string, { start: SerializedPoint; end: SerializedPoint; direction?: BendDirection }[]>;
   sheet: SheetState;
+  /** Units chosen for files that don't state theirs — what the outlines above were scaled by. Not written to project files: those hold millimetres and no source DXF. */
+  unitChoices: Record<string, DxfLengthUnit>;
 }
 
 function currentSheetState(): SheetState {
@@ -68,7 +70,7 @@ function takeSnapshot(): Snapshot {
     const partBendLines = bendLinesCache.get(part.id);
     if (partBendLines && partBendLines.length > 0) bendLines[part.id] = partBendLines;
   }
-  return { parts, outlines, holes, bendLines, sheet: currentSheetState() };
+  return { parts, outlines, holes, bendLines, sheet: currentSheetState(), unitChoices: { ...useLayerOverridesStore.getState().unitChoices } };
 }
 
 /** Applies a snapshot into nestStore/sheetStore/geometryCache/holesCache/bendLinesCache — the one place both undo/redo and file-load restore through. */
@@ -85,6 +87,7 @@ function restoreSnapshot(snapshot: Snapshot): void {
   }
   useNestStore.getState().restoreParts(snapshot.parts);
   useSheetStore.getState().updateSheet(snapshot.sheet);
+  useLayerOverridesStore.getState().restoreUnitChoices(snapshot.unitChoices);
   // The Import step lists uploaded files from `dxfFileCache` and "Apply Layer
   // Rules" re-parses it — a file whose parts this restore removed (undoing
   // its import) must leave both, or it lingers and its parts come back.
@@ -143,7 +146,7 @@ function fileToSnapshot(file: RapidToolNestFile): Snapshot {
     stripWidth: stripWidth ?? DEFAULT_SHEET.stripWidth,
     stripLength: stripLength ?? null,
   };
-  return { parts, outlines, holes, bendLines, sheet: { ...stock, ...sheet, ...stockSheetSize(sheet, preTightenSize) } };
+  return { parts, outlines, holes, bendLines, sheet: { ...stock, ...sheet, ...stockSheetSize(sheet, preTightenSize) }, unitChoices: {} };
 }
 
 export function useProjectSession() {

@@ -10,6 +10,7 @@ export function useRemoveImportedFile() {
     for (const p of parts) if (p.sourceFileName === fileName) removePart(p.id);
     dxfFileCache.delete(fileName);
     dxfLayerInfoCache.delete(fileName);
+    useLayerOverridesStore.getState().clearUnitChoices([fileName]);
     useLayerOverridesStore.getState().setDetectedLayers(mergeLayerInfo(dxfLayerInfoCache));
   }, []);
 }
