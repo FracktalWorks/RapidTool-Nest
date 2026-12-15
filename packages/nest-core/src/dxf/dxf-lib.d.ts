@@ -1,6 +1,6 @@
 /**
  * Minimal ambient types for the `dxf` npm package (v5), which ships no
- * types of its own. Only the surface parser.ts actually uses.
+ * types of its own. Only the surface parser.ts and entities.ts actually use.
  */
 declare module 'dxf' {
   export interface DxfLayer {
@@ -20,11 +20,76 @@ declare module 'dxf' {
     measurement?: number;
   }
 
+  export interface DxfPoint {
+    x: number;
+    y: number;
+  }
+
+  /** One parsed entity. Only the fields entities.ts reads are listed; the package's tessellator reads the rest. */
+  export interface DxfEntity {
+    type: string;
+    layer?: string;
+    /** Group 67: 1 when the entity is in paper space. */
+    paperSpace?: number;
+    // INSERT
+    block?: string;
+    x?: number;
+    y?: number;
+    scaleX?: number;
+    scaleY?: number;
+    scaleZ?: number;
+    rotation?: number;
+    rowCount?: number;
+    columnCount?: number;
+    rowSpacing?: number;
+    columnSpacing?: number;
+    extrusionX?: number;
+    extrusionY?: number;
+    extrusionZ?: number;
+    // POLYLINE (group 70 flags 16 and 64)
+    polygonMesh?: boolean;
+    polyfaceMesh?: boolean;
+    // LINE, polylines, SPLINE
+    start?: DxfPoint;
+    end?: DxfPoint;
+    vertices?: DxfPoint[];
+    controlPoints?: DxfPoint[];
+    fitPoints?: DxfPoint[];
+  }
+
+  export interface DxfBlock {
+    name: string;
+    /** Base point. */
+    x?: number;
+    y?: number;
+    entities: DxfEntity[];
+  }
+
+  export interface DxfTransform {
+    x?: number;
+    y?: number;
+    scaleX?: number;
+    scaleY?: number;
+    scaleZ?: number;
+    rotation?: number;
+    extrusionX?: number;
+    extrusionY?: number;
+    extrusionZ?: number;
+  }
+
+  export interface DxfParsed {
+    header?: DxfHeader;
+    entities?: DxfEntity[];
+    blocks?: DxfBlock[];
+    tables?: { layers?: Record<string, DxfLayer> };
+  }
+
   export class Helper {
     constructor(contents: string);
     toPolylines(): { polylines: DxfPolyline[] };
-    readonly parsed: { header?: DxfHeader };
-    /** The same entity list `toPolylines()` maps 1:1, in order — each entity still carries its own raw layer NAME even when the file's LAYER table never declared it. */
-    readonly denormalised: { layer?: string }[];
+    readonly parsed: DxfParsed;
   }
+
+  /** Tessellates every entity of `parsed` (INSERTs expanded) into point lists, one polyline per entity, in order. */
+  export function toPolylines(parsed: DxfParsed): { polylines: DxfPolyline[] };
 }

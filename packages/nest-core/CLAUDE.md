@@ -22,7 +22,7 @@ If a WASM engine is adopted later (`docs/PRD.md` §9.2 flags this as the v1.1 qu
 
 | Module | Role |
 |---|---|
-| DXF parser | Reads closed polylines/entities (including arc/spline tessellation) into part outline polygons. |
+| DXF parser | Reads closed polylines/entities (including arc/spline tessellation) into part outline polygons. `dxf/entities.ts` reads model space one entity at a time — its own INSERT expansion (AutoCAD's layer rule for block contents, nested base points, a depth limit), paper space left out — and reports entities it can't use; `dxf/parser.ts` chains, closes gaps up to 0.1 mm, drops duplicates and groups loops into parts with holes. Nothing is skipped silently: entities, paper space, gaps and duplicates come back as warnings, and annotation layers (bend extents, tangent lines, title block, border, Defpoints) show as Ignore in the Import step's Layer Mapping; `tests/unit/publicDxfCorpus.test.ts` pins the results on public files from several CAD exporters. |
 | DXF writer | Writes a `NestResult`'s placements back out as per-sheet DXF. |
 | `dxf/dxfCommon` | Shared DXF-writing primitives (`writeDxfHeader` — DXF R12/`AC1009`, deliberately not R2000+, see its own comment — `formatCoord`, `writePolylineR12`) used by both the DXF writer and the remnant exporter — one place for the HEADER section, coordinate precision, and polyline entity format instead of each writer keeping its own. |
 | SVG export (`export/svgWriter`) | Cut-ready, multi-layer SVG export mirroring the DXF writer's layer/tab/common-cut handling. |
