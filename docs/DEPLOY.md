@@ -84,6 +84,16 @@ The script can't sign in, so after a release a person does this once:
 3. Import a real DXF job, or use Quick-Load. Nest it, then export the DXF.
 4. Open the exported DXF in the shop's CAM or CAD software, or re-import it into Nest. It should show every part.
 
+## Supported browsers
+
+| Browser | Engine | Project files |
+|---|---|---|
+| Chrome, Edge (and other Chromium browsers) | Chromium | New / Open / Save to a file on disk, with autosave and "Resume" after a reload (File System Access API) |
+| Firefox | Gecko | Open project (file picker) and Download project — no autosave to disk |
+| Safari | WebKit | Same as Firefox |
+
+Everything else works the same in all three: DXF import, nesting in Web Workers with the clipper WASM module, and the DXF, SVG and cut-ticket exports. CI's `browsers` job runs the whole browser suite (`tests/e2e`) in each engine on every pull request. Locally, `npm run test:e2e` runs all three. Playwright's Firefox crashes on some pre-release Windows builds even on a blank page; there, run `npx playwright test --project=chromium --project=webkit` and let CI cover Firefox.
+
 ## Not set up yet
 
 - **Security headers.** The site sends `X-Content-Type-Options: nosniff` but no `Strict-Transport-Security`, `Referrer-Policy` or framing policy. A `public/_headers` file (Cloudflare Pages reads it) would add them.

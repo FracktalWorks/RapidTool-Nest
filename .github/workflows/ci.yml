@@ -29,3 +29,37 @@ jobs:
 
       - name: Real-DXF e2e suite
         run: npm run test
+
+  # The browser tests (tests/e2e) in each engine customers use: Chromium
+  # (Chrome, Edge), Firefox and WebKit (Safari). Firefox and Safari have no
+  # File System Access API, so Save/Open takes its download/file-input path
+  # there; tests/e2e/project-file-fallback.spec.ts covers it in all three.
+  browsers:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - run: npm ci
+
+      - name: Install ${{ matrix.browser }}
+        run: npx playwright install --with-deps ${{ matrix.browser }}
+
+      - name: Browser tests (${{ matrix.browser }})
+        run: npx playwright test --project=${{ matrix.browser }}
+
+      - name: Keep the failure traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-${{ matrix.browser }}
+          path: test-results/
+          retention-days: 7

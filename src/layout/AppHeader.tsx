@@ -17,7 +17,9 @@
  * a FolderPlus icon reads as "blank project" to a user regardless of what
  * the underlying file-picker call technically does.
  */
+import { useRef } from 'react';
 import { Download, FolderOpen, FolderPlus, Redo2, RotateCcw, Save, Undo2 } from 'lucide-react';
+import { RAPIDTOOL_NEST_FILE_EXTENSION } from '@rapidtool/storage';
 import { Button, useWorkflowStore } from '@rapidtool/cad-ui';
 import { RapidToolLogo } from '@/components/RapidToolLogo';
 import { ThemeToggle } from '@/components/ThemeToggle';
@@ -31,6 +33,7 @@ const iconButtonClass = 'h-8 w-8 text-muted-foreground';
 
 export function AppHeader() {
   const { undo, redo, canUndo, canRedo, fileSession, clearHistoryAndFile } = useProjectSession();
+  const projectInputRef = useRef<HTMLInputElement>(null);
 
   const handleReset = async () => {
     if (!window.confirm('Reset the current session? This clears all imported parts, quantities, and sheet settings.')) {
@@ -129,10 +132,36 @@ export function AppHeader() {
             )}
           </>
         ) : (
-          <Button variant="outline" size="sm" onClick={fileSession.download} className="gap-1.5">
-            <Download className="w-3.5 h-3.5" />
-            Download project
-          </Button>
+          // Without the File System Access API (Firefox, Safari) a project is
+          // saved as a download and opened through an ordinary file input.
+          <>
+            <input
+              ref={projectInputRef}
+              type="file"
+              accept={RAPIDTOOL_NEST_FILE_EXTENSION}
+              aria-label="Project file to open"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (file) void fileSession.loadFromFile(file);
+              }}
+            />
+            <Button variant="outline" size="sm" onClick={() => projectInputRef.current?.click()} className="gap-1.5">
+              <FolderOpen className="w-3.5 h-3.5" />
+              Open project
+            </Button>
+            <Button variant="outline" size="sm" onClick={fileSession.download} className="gap-1.5">
+              <Download className="w-3.5 h-3.5" />
+              Download project
+            </Button>
+            {fileSession.fileName && <span className="text-xs text-muted-foreground min-w-0 truncate max-w-40">{fileSession.fileName}</span>}
+            {fileSession.status === 'error' && fileSession.error && (
+              <span className="text-xs text-destructive min-w-0 truncate max-w-60" title={fileSession.error}>
+                {fileSession.error}
+              </span>
+            )}
+          </>
         )}
       </div>
 

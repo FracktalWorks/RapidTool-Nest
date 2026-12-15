@@ -178,9 +178,16 @@ export function useProjectSession() {
     getSnapshot: () => snapshotToFile(takeSnapshot(), 'Nest Project'),
     suggestedName: () => 'nest-project',
     onLoad: (file) => {
+      // Built first: a file of the wrong shape throws here, before the flag
+      // is set or anything is restored — a flag left set would stop undo
+      // history and autosave for the rest of the session.
+      const snapshot = fileToSnapshot(file);
       isRestoringRef.current = true;
-      restoreSnapshot(fileToSnapshot(file));
-      isRestoringRef.current = false;
+      try {
+        restoreSnapshot(snapshot);
+      } finally {
+        isRestoringRef.current = false;
+      }
       // A saved project file doesn't carry raw DXF content or import
       // warnings (restoreSnapshot's own doc comment: parts/outlines/holes/
       // bendLines/sheet only) — so without this, opening a different

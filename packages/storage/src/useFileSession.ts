@@ -15,9 +15,10 @@
  *   - Expose `save()` for manual/forced saves (e.g. before export)
  *   - Expose `fileName`, `status`, `lastSavedAt`, `needsPermission` for the UI
  *
- * Firefox fallback:
- *   session.isSupported === false → show a manual "Download" button.
- *   Use session.download() for that path.
+ * Fallback where the File System Access API is missing (Firefox, Safari):
+ *   session.isSupported === false → offer "Download project" (session.download())
+ *   to save, and an ordinary file input that hands the chosen file to
+ *   session.loadFromFile() to open one.
  */
 
 import { useState, useEffect, useCallback, useRef } from 'react';
@@ -70,6 +71,12 @@ export interface UseFileSessionResult<TFile> {
   downloadSnapshot: (data: TFile) => void;
   /** Firefox fallback convenience: builds the snapshot via `getSnapshot` and downloads it. */
   download: () => void;
+  /**
+   * Opens a project file the user picked through an ordinary file input —
+   * the open path where the File System Access API is missing. Nothing is
+   * kept to save back to: saving stays a download.
+   */
+  loadFromFile: (file: File) => Promise<void>;
   /** Detach from the current file (new session, clear IDB handle). */
   detach: () => Promise<void>;
 }
@@ -196,6 +203,22 @@ export function useFileSession<TFile>({
     downloadSnapshot(getSnapshotRef.current());
   }, [downloadSnapshot]);
 
+  const loadFromFile = useCallback(
+    async (file: File) => {
+      try {
+        const data = JSON.parse(await file.text()) as TFile;
+        onLoad?.(data, file.name);
+        setFileName(file.name);
+        setStatus('idle');
+        setError(null);
+      } catch (err) {
+        setStatus('error');
+        setError(`Couldn't open ${file.name}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [onLoad],
+  );
+
   const detach = useCallback(async () => {
     await autoSave.detach();
     setStatus('idle');
@@ -221,6 +244,7 @@ export function useFileSession<TFile>({
     markDirty,
     downloadSnapshot,
     download,
+    loadFromFile,
     detach,
   };
 }
