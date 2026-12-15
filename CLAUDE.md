@@ -125,6 +125,7 @@ npm test                   # the real-DXF end-to-end suite (tests/real-dxf/e2e-r
 npm run test:unit          # vitest — small, focused unit tests (tests/unit/*.test.ts)
 npm run test:e2e           # Playwright — tests/e2e/*.spec.ts, drives the real app in a browser
 npm run bench / bench:job  # engine measurement — scripts/README.md (bench:job takes a DXF folder: real jobs stay out of the repo)
+npm run check:deploy       # checks the live site from outside after a release — docs/DEPLOY.md (hosting, env vars, rollback, manual sign-in check)
 ```
 
 The `nest-verifier` agent (in `.claude/agents/`) runs the typecheck plus an invariant + anti-pattern grep. Invoke via `/verify` after non-trivial changes.
