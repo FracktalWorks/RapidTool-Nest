@@ -11,7 +11,7 @@ test.describe('Import step — stale dxfFileCache regression', () => {
     const industrialButton = page.getByRole('button', { name: /Industrial Sheet Metal/ });
 
     // Simulate a leftover upload from earlier in the session.
-    await page.locator('input[type="file"]').setInputFiles(BAUHAUS_FIXTURE);
+    await page.locator('input[type="file"][accept=".dxf"]').setInputFiles(BAUHAUS_FIXTURE);
     await expect(page.getByText('6 files · 6 parts').first()).toBeVisible();
 
     // Re-clicking Quick-Load must fully purge the foreign file, not just
