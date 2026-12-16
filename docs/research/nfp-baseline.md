@@ -478,3 +478,29 @@ On main the fixtures job's first pass used the whole budget, so no search ran an
 **Suite at 20 s CPU**, seeds 1–3: every ESICUP instance at 2000 mm and the fixtures within 0.03 points of main (these single-sheet jobs rarely reach the change).
 
 Commands: `npx tsx scripts/nest-benchmark/runBenchmark.ts --jobs fixtures:72,mix:8 --cpu 72000 --seeds 2`; `… --cpu 20000 --seeds 3` for the suite.
+
+## Region corners as a last resort (#1508, 2026-12-16)
+
+`findBestFit` takes its candidates from the corners of each rotation's feasible region and keeps the ones `insideRegion` (a rightward ray cast) calls inside. That test calls a region's own corners inside or outside more or less at random: a corner on a top edge never counts, and a lower-left corner fails once the bottom edge rises a few µm. A clean gap could then offer no candidate, and the part went to another sheet or a new one (on fixtures ×72's first pass, 1,412 of 2,963 calls ended that way). `tests/unit/nfpRegionCorners.test.ts` builds the smallest case: a plate whose top edge rises 0.01 mm across a 100 mm sheet leaves a clean 40 mm gap; main returns no position for a 40 × 30 block, this places it touching the plate.
+
+Three fixes were measured at equal work (frozen clock, 20 layouts / 150 compaction attempts, seeds 1–3 unless noted):
+
+- **A** — accept every region corner without the inside test.
+- **B** — A, plus snap points within 1 µm of a region edge.
+- **C** (shipped) — keep the inside test; only when it leaves no position on the sheet at all, try every rotation's region corners lowest first, each through `verifyNoRealCollision`.
+
+**A and B rejected.** The extra corners score well locally and pack worse: the real 31-part job ×3 ended with a longer last sheet on every seed (mean 750 → 797–800 mm), the job ×1 was 1.6% longer, and the last-sheet settling test failed (a slat stood in the U part's shadow). B matched A on every job where both finished.
+
+**C**, main → C:
+
+| Job | Main | C |
+|---|---|---|
+| Real 31-part ×1; MS 1.2 ×1, ×4; MS 1.5 ×1, ×3; MS 2; acrylic ×1, ×3; fixtures ×1; ESICUP albano, jakobs1, jakobs2, shapes0, shapes1 (2000 mm); the suite's LAHC 420 × 420 case | — | identical layouts on every seed |
+| Real 31-part ×3 (102 instances), seeds 1–6: last sheet / offcut | 759.8 mm / 2.1691 m² | 755.0 mm / 2.1750 m² |
+| Fixtures ×3 (54), seeds 1–6: offcut | 2.7374 m² | 2.7177 m² |
+| Fixtures ×72 (1,224), 3 layouts / 20 attempts, seeds 1–2: sheets, density, first layout | 27, 74.01%, 21.3 s | 26–27, 74.51%, 18.4 s |
+| ESICUP mix ×8 (1,280), same: sheets, density, first layout | 6, 71.40%, 16.5 s | 6, 71.84%, 9.7 s |
+
+On the two jobs that differ at the suite's size the fallback is rare (31 placements in a whole real 31-part ×3 run of thousands), but it sends the search down another path; seeds 1–3 and 4–6 disagree on which side is ahead, so both are within seed noise. On the large multi-sheet jobs, where main turned gaps away most, layouts get denser and the first layout comes sooner, since fewer sheets are opened. CPU is unchanged: on a quiet machine MS 1.5 ×3 (6 sheets, so many placements find no room on earlier sheets) took 45.3 and 48.1 s on main, 45.5 and 47.3 s with C.
+
+Commands: `npx tsx scripts/nest-benchmark/measureJob.ts --dir <folder> --sheet 1250x2500 --mult 3 --work 20/150 --seeds 1,2,3`; `npx tsx scripts/nest-benchmark/runBenchmark.ts --jobs albano,jakobs1,jakobs2,shapes0,shapes1 --work 20/150 --seeds 3`; `… --jobs fixtures:72,mix:8 --work 3/20 --seeds 2`.

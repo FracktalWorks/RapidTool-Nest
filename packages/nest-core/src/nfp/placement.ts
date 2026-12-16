@@ -258,6 +258,7 @@ export function findBestFit(
   // skipping its NFP here can't exclude anything Phase B would otherwise
   // have kept.
   const rotationSets: RotationCandidateSet[] = [];
+  const regionCorners: RegionCornerSet[] = [];
   let runningBandFloor: number | null = null;
   let anyRoom = false;
 
@@ -363,6 +364,13 @@ export function findBestFit(
     });
     const allVertices = [...feasible.flat(), ...edgeAlignSnapPoints];
     const vertices = (clipRange === range ? allVertices : allVertices.map(onRange)).sort((a, b) => primaryOf(a) - primaryOf(b) || secondaryOf(a) - secondaryOf(b));
+    // A widened exact-fit range's corners lie up to EXACT_FIT_RANGE_MM off
+    // the sheet, so only regions clipped to the range itself qualify.
+    const cornerSet: RegionCornerSet | null =
+      !skipContainmentCheck && clipRange === range
+        ? { rotationDeg, rotatedTrueOutline, rotatedTrueHull, primaryOffset: localMinOffset, secondaryOffset: axisIsWidth ? rotatedMin.y : rotatedMin.x, feasible, searched: false }
+        : null;
+    if (cornerSet) regionCorners.push(cornerSet);
     let localMinPrimary: number | null = null;
     for (const v of vertices) {
       if (!skipContainmentCheck && !insideRegion(v, feasible)) continue;
@@ -372,12 +380,13 @@ export function findBestFit(
     if (localMinPrimary === null) continue; // every vertex failed containment — nothing usable from this rotation
 
     rotationSets.push({ rotationDeg, rotatedSimplified, rotatedTrueOutline, rotatedTrueHull, localMinOffset, feasible, skipContainmentCheck, vertices, localMinPrimary, candidateTrueSegments });
+    if (cornerSet) cornerSet.searched = true;
     runningBandFloor = runningBandFloor === null ? localMinPrimary : Math.min(runningBandFloor, localMinPrimary);
   }
 
   if (rotationSets.length === 0) {
     if (!anyRoom) onNoRoom?.();
-    return null;
+    return regionCornerFallback(regionCorners, instance, state, sheet, axisIsWidth, preferBy);
   }
 
   // Phase B — now that every rotation's own minimum is known, the true
@@ -512,6 +521,70 @@ export function findBestFit(
       if (!verifyNoRealCollision(rs.rotatedTrueOutline, rs.rotatedTrueHull, instance.collisionIsConcave, instance.hasBendLines, v.x, v.y, state, sheet)) continue;
       return { x: v.x, y: v.y, rotationDeg: rs.rotationDeg };
     }
+  }
+  return regionCornerFallback(regionCorners, instance, state, sheet, axisIsWidth, preferBy);
+}
+
+/** One rotation's feasible-region corners, kept for `regionCornerFallback`. */
+interface RegionCornerSet {
+  rotationDeg: number;
+  rotatedTrueOutline: Polygon;
+  rotatedTrueHull: Polygon;
+  primaryOffset: number;
+  secondaryOffset: number;
+  feasible: Polygon[];
+  /** Its inside-test-passed corners were already tried and failed the true-outline check. */
+  searched: boolean;
+}
+
+/**
+ * Last resort when no candidate passed: the ray-cast inside test calls a
+ * region's own corners inside or outside more or less at random (a corner on
+ * a top edge never counts, a lower-left corner fails once the bottom edge
+ * rises a few µm), so a clean gap could offer no candidate at all and the part
+ * went to another sheet (#1508). A region corner is a touching position, so
+ * it needs no inside test; `verifyNoRealCollision` still checks the true
+ * outline. Only reached when the search found no position on this sheet, so
+ * every position it does find is chosen as before — accepting the corners
+ * everywhere packed a real 31-part job about 6% longer. Lowest corner first,
+ * or, given `preferBy`, ranked like the search: used length, then offcut.
+ */
+function regionCornerFallback(
+  sets: RegionCornerSet[],
+  instance: Instance,
+  state: NfpSheetState,
+  sheet: SheetConfig,
+  axisIsWidth: boolean,
+  preferBy?: (trueBox: Bbox) => OffcutCost,
+): Fit | null {
+  const usedPrimary = state.placed.reduce((max, p) => Math.max(max, axisIsWidth ? p.bbox.maxX : p.bbox.maxY), 0);
+  const candidates: Array<{ set: RegionCornerSet; v: Point; primary: number; secondary: number; usedAfter: number; offcut: OffcutCost | null }> = [];
+  for (const set of sets) {
+    const trueBox = preferBy ? outlineBbox(set.rotatedTrueOutline) : null;
+    for (const v of set.feasible.flat()) {
+      if (set.searched && insideRegion(v, set.feasible)) continue;
+      const box = trueBox ? offsetBbox(trueBox, v.x, v.y) : null;
+      candidates.push({
+        set,
+        v,
+        primary: set.primaryOffset + (axisIsWidth ? v.x : v.y),
+        secondary: set.secondaryOffset + (axisIsWidth ? v.y : v.x),
+        usedAfter: box ? Math.max(usedPrimary, axisIsWidth ? box.maxX : box.maxY) : 0,
+        offcut: box && preferBy ? preferBy(box) : null,
+      });
+    }
+  }
+  candidates.sort((a, b) => {
+    if (a.offcut && b.offcut) {
+      if (Math.abs(a.usedAfter - b.usedAfter) > HEIGHT_TIE_EPSILON_MM) return a.usedAfter - b.usedAfter;
+      const byOffcut = compareOffcut(a.offcut, b.offcut);
+      if (byOffcut !== 0) return byOffcut;
+    }
+    return a.primary - b.primary || a.secondary - b.secondary;
+  });
+  for (const { set, v } of candidates) {
+    if (!verifyNoRealCollision(set.rotatedTrueOutline, set.rotatedTrueHull, instance.collisionIsConcave, instance.hasBendLines, v.x, v.y, state, sheet)) continue;
+    return { x: v.x, y: v.y, rotationDeg: set.rotationDeg };
   }
   return null;
 }
