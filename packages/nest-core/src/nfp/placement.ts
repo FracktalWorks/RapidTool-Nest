@@ -14,6 +14,14 @@ import { compareOffcut, type OffcutCost } from './offcut';
 const SCORE_EPSILON_EDGE_ALIGN = 1.5;
 
 /**
+ * A sheet range thinner than this on an axis is an exact fit (the part spans
+ * the usable sheet). Its no-fit difference is taken on a strip this much
+ * wider on each side — ten of clipper's 1 µm grid steps, so it survives
+ * rounding — and every candidate is moved back onto the range.
+ */
+const EXACT_FIT_RANGE_MM = 0.01;
+
+/**
  * Phase 3 scoring weights — starting points, not a derived optimum; tuned
  * against the acceptance tests (a T-part seating into a U-frame, two
  * C/L-notched parts interlocking) and the real 31-part benchmark job, the
@@ -301,7 +309,27 @@ export function findBestFit(
       }
     }
 
-    const sheetRect = rectPolygon(range);
+    // A part exactly as tall (or wide) as the usable sheet has a range of
+    // zero height (or width): a line, which a polygon difference drops
+    // whole, so only the first copy (placed on the empty sheet, below) ever
+    // fit. Clip a thin strip around the line instead, and put every
+    // candidate back on it: on `range`, so the part stays on the usable
+    // sheet, and `insideRegion` below still requires it outside every no-fit
+    // polygon before `verifyNoRealCollision` checks it against the parts. On a
+    // slanted no-fit edge the moved candidate can sit short of the tightest
+    // spot by about EXACT_FIT_RANGE_MM times the edge's slope (under 0.5 mm on
+    // the trapezoids and triangles in tests/unit/nestExactFit.test.ts).
+    const exactFitX = range.maxX - range.minX < EXACT_FIT_RANGE_MM;
+    const exactFitY = range.maxY - range.minY < EXACT_FIT_RANGE_MM;
+    const clipRange = exactFitX || exactFitY
+      ? {
+          minX: exactFitX ? range.minX - EXACT_FIT_RANGE_MM : range.minX,
+          maxX: exactFitX ? range.maxX + EXACT_FIT_RANGE_MM : range.maxX,
+          minY: exactFitY ? range.minY - EXACT_FIT_RANGE_MM : range.minY,
+          maxY: exactFitY ? range.maxY + EXACT_FIT_RANGE_MM : range.maxY,
+        }
+      : range;
+    const sheetRect = rectPolygon(forbiddenPaths.length === 0 ? range : clipRange);
     // Deliberately NOT `differencePolygons2(sheetRect, unionPolygons2(forbiddenPaths))`
     // — see `differencePolygons2`'s own comment in `clipper2Interop.ts` for
     // why a pre-union pass can seal an enclosed feasible pocket shut.
@@ -329,7 +357,12 @@ export function findBestFit(
     // anywhere along a long straight run between two such vertices, not just
     // at its ends — see `generateEdgeAlignSnapPoints`'s own comment.
     const edgeAlignSnapPoints = generateEdgeAlignSnapPoints(feasible, candidateLocalSegments, primaryOf, range);
-    const vertices = [...feasible.flat(), ...edgeAlignSnapPoints].sort((a, b) => primaryOf(a) - primaryOf(b) || secondaryOf(a) - secondaryOf(b));
+    const onRange = (p: Point): Point => ({
+      x: exactFitX ? Math.min(range.maxX, Math.max(range.minX, p.x)) : p.x,
+      y: exactFitY ? Math.min(range.maxY, Math.max(range.minY, p.y)) : p.y,
+    });
+    const allVertices = [...feasible.flat(), ...edgeAlignSnapPoints];
+    const vertices = (clipRange === range ? allVertices : allVertices.map(onRange)).sort((a, b) => primaryOf(a) - primaryOf(b) || secondaryOf(a) - secondaryOf(b));
     let localMinPrimary: number | null = null;
     for (const v of vertices) {
       if (!skipContainmentCheck && !insideRegion(v, feasible)) continue;
