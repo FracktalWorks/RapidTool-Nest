@@ -35,16 +35,30 @@ test('a full job runs under the security headers without a policy violation', as
   expect(problems, problems.join('; ')).toEqual([]);
 });
 
-test('another site cannot frame the app', async ({ page }) => {
-  // The same page renders when it isn't framed, so the framed check below
-  // can't pass just because the page failed to load.
+test('the app cannot be framed', async ({ page }) => {
+  // The page renders when it isn't framed, so the framed check below can't
+  // pass just because the app failed to load.
   await page.goto('/');
   await expect(page.getByRole('button', { name: /Industrial Sheet Metal/ })).toBeVisible();
   const response = await page.request.get('/');
   expect(response.headers()['content-security-policy']).toMatch(/frame-ancestors 'none'/);
-  await page.goto('about:blank');
-  // Firefox never fires `load` for a frame that frame-ancestors blocks, so wait for the outer page only.
-  await page.setContent('<iframe id="f" src="http://localhost:4173/" style="width:400px;height:300px"></iframe>', { waitUntil: 'domcontentloaded' });
-  const frame = page.frameLocator('#f');
-  await expect(frame.getByRole('button', { name: /Industrial Sheet Metal/ })).toHaveCount(0, { timeout: 5000 });
+
+  // A frame of the app inside itself: same origin, so its document is
+  // readable, and frame-ancestors 'none' must still block it. Read from the
+  // page rather than through a frame locator, which waits forever on a
+  // blocked frame in Firefox.
+  await page.evaluate(() => {
+    const frame = document.createElement('iframe');
+    frame.id = 'framed-app';
+    frame.src = '/';
+    document.body.appendChild(frame);
+  });
+  const framedAppRendered = () =>
+    page.evaluate(() => {
+      const doc = (document.getElementById('framed-app') as HTMLIFrameElement | null)?.contentDocument;
+      return !!doc?.getElementById('root')?.childElementCount;
+    });
+  // Unblocked, the app renders in the frame within a second or two; give it five.
+  await page.waitForTimeout(5000);
+  expect(await framedAppRendered()).toBe(false);
 });
