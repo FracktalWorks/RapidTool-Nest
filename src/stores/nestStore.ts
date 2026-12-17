@@ -24,6 +24,8 @@ export interface PartMeta {
 interface NestState {
   parts: PartMeta[];
   result: NestResult | null;
+  /** `result` is a first pass's layout so far (shown while it runs, or kept on Stop): the pass hadn't ended, so the parts missing from it aren't known not to fit. */
+  resultUnfinished: boolean;
   /**
    * True for the duration of any real (non-preview) `nestBLF` worker run,
    * from whichever of `useNest()`'s several independent call sites (Nest
@@ -50,7 +52,7 @@ interface NestActions {
   setRotationAllowed: (id: string, rotationAllowed: number[] | 'free') => void;
   setAllQuantities: (quantity: number) => void;
   setAllRotationAllowed: (rotationAllowed: number[] | 'free') => void;
-  setResult: (result: NestResult | null) => void;
+  setResult: (result: NestResult | null, unfinished?: boolean) => void;
   setIsNesting: (isNesting: boolean) => void;
   setFastNest: (fastNest: boolean) => void;
   setRunFinish: (runFinish: NestState['runFinish']) => void;
@@ -69,6 +71,7 @@ interface NestActions {
 const initialState: NestState = {
   parts: [],
   result: null,
+  resultUnfinished: false,
   isNesting: false,
   fastNest: false,
   runFinish: null,
@@ -107,6 +110,7 @@ export const useNestStore = create<NestState & NestActions>()(
             const room = Math.max(0, MAX_PROJECT_INSTANCES - totalCopies(state.parts));
             state.parts.push(meta.quantity <= room ? meta : { ...meta, quantity: room });
             state.result = null; // any part change invalidates the last nest result
+            state.resultUnfinished = false;
           }),
 
         addParts: (entries) => {
@@ -123,6 +127,7 @@ export const useNestStore = create<NestState & NestActions>()(
               state.parts.push(quantity === meta.quantity ? meta : { ...meta, quantity });
             }
             state.result = null;
+            state.resultUnfinished = false;
           });
           return trimmed;
         },
@@ -134,6 +139,7 @@ export const useNestStore = create<NestState & NestActions>()(
             bendLinesCache.delete(id);
             state.parts = state.parts.filter((p) => p.id !== id);
             state.result = null;
+            state.resultUnfinished = false;
           }),
 
         setQuantity: (id, quantity) =>
@@ -143,6 +149,7 @@ export const useNestStore = create<NestState & NestActions>()(
             const others = totalCopies(state.parts) - part.quantity;
             part.quantity = Math.min(Math.max(0, Math.round(quantity) || 0), Math.max(0, MAX_PROJECT_INSTANCES - others));
             state.result = null;
+            state.resultUnfinished = false;
           }),
 
         setRotationAllowed: (id, rotationAllowed) =>
@@ -150,6 +157,7 @@ export const useNestStore = create<NestState & NestActions>()(
             const part = state.parts.find((p) => p.id === id);
             if (part) part.rotationAllowed = rotationAllowed;
             state.result = null;
+            state.resultUnfinished = false;
           }),
 
         setAllQuantities: (quantity) =>
@@ -159,6 +167,7 @@ export const useNestStore = create<NestState & NestActions>()(
               part.quantity = q;
             }
             state.result = null;
+            state.resultUnfinished = false;
           }),
 
         setAllRotationAllowed: (rotationAllowed) =>
@@ -167,11 +176,13 @@ export const useNestStore = create<NestState & NestActions>()(
               part.rotationAllowed = rotationAllowed;
             }
             state.result = null;
+            state.resultUnfinished = false;
           }),
 
-        setResult: (result) =>
+        setResult: (result, unfinished = false) =>
           set((state) => {
             state.result = result;
+            state.resultUnfinished = result !== null && unfinished;
             // The finish message describes the run that produced the layout; any new layout replaces it.
             state.runFinish = null;
           }),
@@ -195,6 +206,7 @@ export const useNestStore = create<NestState & NestActions>()(
           set((state) => {
             state.parts = parts;
             state.result = null;
+            state.resultUnfinished = false;
           }),
 
         reset: () =>
@@ -204,6 +216,7 @@ export const useNestStore = create<NestState & NestActions>()(
             bendLinesCache.clear();
             state.parts = [];
             state.result = null;
+            state.resultUnfinished = false;
           }),
       })),
     ),

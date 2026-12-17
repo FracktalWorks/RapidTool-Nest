@@ -12,6 +12,9 @@
  * before its deadline, so more independent searches beat more time for one,
  * at no extra waiting. A large job doesn't vary by seed and runs one search
  * (`nfpSearchCount`, src/utils/nestRouting.ts).
+ * Only the first worker reports its first pass as it grows: the first pass
+ * doesn't depend on the seed, and a view flipping between two axes' partial
+ * layouts would show nothing useful.
  * Every other search packs along the sheet's shorter side, so the run keeps
  * whichever axis leaves the larger offcut (`compareNestResultCosts`). Which
  * axis wins shows only in finished layouts — the first pass's offcut
@@ -33,15 +36,24 @@ import type { NestRequest, NestWorkerResponse } from './protocol';
 
 export interface NestRun {
   promise: Promise<NestResult>;
-  /** Stops every worker; returns the best layout reported so far, or `null` if none yet. */
-  cancel: () => NestResult | null;
+  /** Stops every worker; returns the best layout reported so far, or `null` if none yet. `unfinished`: it is a first pass's layout so far — that pass hadn't ended, so the parts missing from it aren't known not to fit. */
+  cancel: () => { result: NestResult; unfinished: boolean } | null;
   /**
    * Why the finished run ended: `time_limit` if any search was cut short by
    * its budget, `converged` if every one stopped improving on its own. `null`
    * until the promise resolves, after Stop, or when a search failed.
    */
   stopReason: () => NestStopReason | null;
+  /** Whether the resolved layout is a first pass's layout so far — only when its search failed before that pass ended. */
+  resolvedUnfinished: () => boolean;
 }
+
+/**
+ * Least real time between two unfinished first-pass layouts handed to
+ * `onProgress`. Drawing one blocks the page for up to 0.5 s on a slow
+ * computer at a thousand parts (#1527); the newest is still kept for Stop.
+ */
+const UNFINISHED_PROGRESS_GAP_MS = 2500;
 
 function logicalCores(): number {
   return typeof navigator !== 'undefined' && navigator.hardwareConcurrency ? navigator.hardwareConcurrency : 2;
@@ -51,8 +63,8 @@ export function runNestInWorker(
   parts: NestablePart[],
   sheet: SheetConfig,
   algorithm?: 'blf' | 'nfp',
-  /** Called with each better layout found across all workers while the run continues (`nestNFP` only). */
-  onProgress?: (result: NestResult) => void,
+  /** Called with each better layout found across all workers while the run continues (`nestNFP` only); `unfinished` as in `cancel`. */
+  onProgress?: (result: NestResult, unfinished: boolean) => void,
   /**
    * Strip (coil) stock (src/utils/stock.ts): one sheet packed along its
    * length (x) only, and an open length (`width: Infinity`) sized to the
@@ -88,21 +100,27 @@ export function runNestInWorker(
   // then compared across the two: one axis ranks by used length first, two
   // axes by offcut, and keeping them apart stops a layout along one axis from
   // replacing the other axis's best on a measure that axis isn't ranked by.
-  // Equal costs go to the lower worker index.
-  type Entry = { result: NestResult; cost: NestResultCost; index: number };
+  // Equal costs go to the lower worker index, and from one worker a finished
+  // layout replaces an unfinished one it ties with: the first pass's last
+  // report and the finished pass can be the same layout.
+  type Entry = { result: NestResult; cost: NestResultCost; index: number; unfinished: boolean };
   const bestByAxis = new Map<SqueezeAxis, Entry>();
   let best: Entry | null = null;
   const order = (a: Entry, b: Entry) => compareNestResultCosts(a.cost, b.cost) || a.index - b.index;
-  const offer = (result: NestResult, cost: NestResultCost, index: number): boolean => {
-    const entry = { result, cost, index };
+  const offer = (result: NestResult, cost: NestResultCost, index: number, unfinished: boolean): boolean => {
+    const entry = { result, cost, index, unfinished };
     const kept = bestByAxis.get(cost.squeezeAxis);
-    if (kept && order(entry, kept) >= 0) return false;
+    if (kept) {
+      const rank = order(entry, kept);
+      if (rank > 0 || (rank === 0 && !(kept.unfinished && !unfinished))) return false;
+    }
     bestByAxis.set(cost.squeezeAxis, entry);
     const next = [...bestByAxis.values()].sort(order)[0];
     if (next === best) return false;
     best = next;
     return true;
   };
+  let unfinishedShownAt = -Infinity;
   const terminateAll = () => {
     for (const w of workers) w.terminate();
   };
@@ -138,13 +156,19 @@ export function runNestInWorker(
         if (answered || settled) return;
         const data = event.data;
         if (data.type === 'progress') {
-          if (offer(data.result, data.cost, i)) onProgress?.(expand(data.result));
+          if (!offer(data.result, data.cost, i, data.unfinished)) return;
+          if (data.unfinished) {
+            const now = performance.now();
+            if (now - unfinishedShownAt < UNFINISHED_PROGRESS_GAP_MS) return;
+            unfinishedShownAt = now;
+          }
+          onProgress?.(expand(data.result), data.unfinished);
           return;
         }
         answered = true;
         worker.terminate();
         if (data.type === 'success') {
-          offer(data.result, data.cost, i);
+          offer(data.result, data.cost, i, false);
           stopReason = stopReason === 'time_limit' || data.stopReason === 'time_limit' ? 'time_limit' : 'converged';
         } else {
           firstError ??= data.message;
@@ -160,19 +184,24 @@ export function runNestInWorker(
         anyFailed = true;
         finishOne();
       };
-      const request: NestRequest = { parts: nestParts, sheet: cleanSheet, algorithm, seed: i < 2 ? undefined : i, squeezeAxis: axisOf(i) };
+      const request: NestRequest = { parts: nestParts, sheet: cleanSheet, algorithm, seed: i < 2 ? undefined : i, squeezeAxis: axisOf(i), firstPassProgress: algorithm === 'nfp' && i === 0 };
       worker.postMessage(request);
     });
   });
 
-  const cancel = (): NestResult | null => {
+  const cancel = (): { result: NestResult; unfinished: boolean } | null => {
     if (!settled) {
       settled = true;
       terminateAll();
     }
-    const kept: { result: NestResult } | null = best;
-    return kept ? expand(kept.result) : null;
+    const kept: Entry | null = best;
+    return kept ? { result: expand(kept.result), unfinished: kept.unfinished } : null;
   };
 
-  return { promise, cancel, stopReason: () => (resolved && !anyFailed ? stopReason : null) };
+  return {
+    promise,
+    cancel,
+    stopReason: () => (resolved && !anyFailed ? stopReason : null),
+    resolvedUnfinished: () => resolved && (best as Entry | null)?.unfinished === true,
+  };
 }

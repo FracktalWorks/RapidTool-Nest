@@ -28,7 +28,7 @@ ctx.onmessage = async (event) => {
     // `nestNFP` is async (its own `clipper2-wasm` module load), `nestBLF`
     // isn't — `await` on a plain, already-resolved value is a no-op, so this
     // handles both without branching on which path was taken.
-    const { parts, sheet, algorithm, seed, squeezeAxis } = event.data;
+    const { parts, sheet, algorithm, seed, squeezeAxis, firstPassProgress } = event.data;
     let stopReason: NestStopReason = 'converged';
     const result = algorithm === 'nfp'
       ? await nestNFP(parts, sheet, {
@@ -37,7 +37,10 @@ ctx.onmessage = async (event) => {
         onFinish: (reason) => {
           stopReason = reason;
         },
-        onImprovement: (progress) => ctx.postMessage({ type: 'progress', result: progress, cost: nestResultCost(progress, parts, sheet) }),
+        onImprovement: (progress) => ctx.postMessage({ type: 'progress', result: progress, cost: nestResultCost(progress, parts, sheet), unfinished: false }),
+        onFirstPassProgress: firstPassProgress
+          ? (partial) => ctx.postMessage({ type: 'progress', result: partial, cost: nestResultCost(partial, parts, sheet), unfinished: partial.placed < partial.requested })
+          : undefined,
       })
       : squeezeAxis ? nestBLFAlong(squeezeAxis, parts, sheet) : nestBLF(parts, sheet);
     ctx.postMessage({ type: 'success', result, cost: nestResultCost(result, parts, sheet), stopReason });

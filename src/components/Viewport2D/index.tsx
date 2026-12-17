@@ -51,6 +51,8 @@ export function Viewport2D() {
   const activeStep = useWorkflowStore(selectActiveStep);
   const parts = useNestStore((s) => s.parts);
   const result = useNestStore((s) => s.result);
+  // The first pass's layout so far: it hadn't ended, so the parts missing from it may still fit.
+  const unfinished = useNestStore((s) => s.result !== null && s.resultUnfinished);
   const stock = useStockState();
   const isStrip = stock.stockMode === 'strip';
   const [requestedSheetIndex, setRequestedSheetIndex] = useState(0);
@@ -331,7 +333,7 @@ export function Viewport2D() {
                   ? 'No solution found'
                   : result.placed === result.requested
                     ? 'All parts placed'
-                    : `${result.placed} of ${result.requested} placed`}
+                    : `${result.placed} of ${result.requested} placed${unfinished && isNestingGlobally ? ' so far' : ''}`}
             </span>
 
             {sheetsCount > 1 && (
@@ -623,11 +625,13 @@ export function Viewport2D() {
             <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0" />
             <div className="min-w-0">
               <span className="font-semibold text-amber-700 dark:text-amber-400">
-                {totalUnplacedCount} of {result ? result.requested : parts.reduce((s, p) => s + p.quantity, 0)} parts unplaced
+                {totalUnplacedCount} of {result ? result.requested : parts.reduce((s, p) => s + p.quantity, 0)} parts {unfinished ? (isNestingGlobally ? 'still to place' : 'not placed yet') : 'unplaced'}
               </span>
-              <span className="text-[11px] text-muted-foreground ml-2 hidden sm:inline">
-                ({unplacedParts.map(({ part, unplaced }) => `${unplaced}× ${part.sourceFileName}`).join(', ')})
-              </span>
+              {!unfinished && (
+                <span className="text-[11px] text-muted-foreground ml-2 hidden sm:inline">
+                  ({unplacedParts.map(({ part, unplaced }) => `${unplaced}× ${part.sourceFileName}`).join(', ')})
+                </span>
+              )}
             </div>
           </div>
 
@@ -644,6 +648,18 @@ export function Viewport2D() {
                 className="h-7 text-xs gap-1.5 px-3 cursor-pointer"
               >
                 Cancel Nesting
+              </Button>
+            ) : unfinished ? (
+              <Button
+                type="button"
+                size="sm"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  generate();
+                }}
+                className="h-7 text-xs gap-1.5 px-3 bg-primary text-primary-foreground hover:bg-primary/90 font-medium cursor-pointer"
+              >
+                Nest Again
               </Button>
             ) : isStrip ? (
               <span className="text-[11px] text-muted-foreground">Raise or remove the coil length limit in Sheet Setup</span>

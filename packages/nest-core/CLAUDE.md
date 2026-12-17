@@ -60,7 +60,7 @@ interface NestResult {
 }
 ```
 
-No silent partial results — if the algorithm can't place a part, it's reflected in `requested` vs. `placed` and, when nothing at all could be placed, `failureReason`. Callers (the review viewport, the exporter) should never need engine-specific branching. One ordering contract every engine must preserve once hole sub-nesting is involved: a sub-nested instance's entry in `placements` must come *before* its host's — `writer.ts`/`svgWriter.ts` emit entities in array order with no other cut-sequencing concept, so a wrong order means a real job could cut the host's hole away before freeing the part nested inside it.
+No silent partial results — if the algorithm can't place a part, it's reflected in `requested` vs. `placed` and, when nothing at all could be placed, `failureReason`. One exception, and it is never returned: `nestNFP`'s `onFirstPassProgress` reports its first pass as it grows, in this same shape. There, `placed < requested` means the pass hasn't ended, not that the rest don't fit, so the app marks such a layout (`nestStore.resultUnfinished`) and doesn't tell the user those parts didn't fit. Callers (the review viewport, the exporter) should never need engine-specific branching. One ordering contract every engine must preserve once hole sub-nesting is involved: a sub-nested instance's entry in `placements` must come *before* its host's — `writer.ts`/`svgWriter.ts` emit entities in array order with no other cut-sequencing concept, so a wrong order means a real job could cut the host's hole away before freeing the part nested inside it.
 
 ## Performance
 

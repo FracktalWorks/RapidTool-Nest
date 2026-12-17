@@ -14,6 +14,8 @@ function formatSeconds(seconds: number): string {
 export function NestStepContent() {
   const { status, error, generate, cancel, hasRunLayout } = useNest();
   const result = useNestStore((s) => s.result);
+  // The first pass's layout so far: it hadn't ended, so the parts missing from it may still fit.
+  const unfinished = useNestStore((s) => s.result !== null && s.resultUnfinished);
   const parts = useNestStore((s) => s.parts);
   // Store-global (src/stores/nestStore.ts) — a run started from Viewport2D's
   // or the Review step's own `useNest()` instance wouldn't otherwise show up
@@ -41,7 +43,7 @@ export function NestStepContent() {
     [parts, sheet, result],
   );
 
-  const isPartial = result && result.placed < result.requested;
+  const isPartial = result && result.placed < result.requested && !unfinished;
   const isFull = result && result.placed === result.requested && result.placed > 0;
 
   return (
@@ -79,15 +81,30 @@ export function NestStepContent() {
 
       {isNestingGlobally && (
         <p className="text-xs text-muted-foreground animate-pulse">
-          {hasRunLayout
-            ? 'Improving… the best layout so far is shown, and kept if you stop.'
-            : 'Nesting… running in the background worker, safe to cancel.'}
+          {unfinished && result
+            ? `Placing parts… ${result.placed} of ${result.requested} placed so far, kept if you stop.`
+            : hasRunLayout
+              ? 'Improving… the best layout so far is shown, and kept if you stop.'
+              : 'Nesting… running in the background worker, safe to cancel.'}
         </p>
       )}
-      {status === 'cancelled' && (
+      {status === 'cancelled' && !(unfinished && result) && (
         <p className="text-xs text-muted-foreground">
           {hasRunLayout ? 'Stopped — kept the best layout found so far.' : 'Nest cancelled.'}
         </p>
+      )}
+      {unfinished && result && !isNestingGlobally && (
+        <Card className="p-3.5 space-y-2.5 bg-muted/30 border-border">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-foreground">Stopped while placing parts</span>
+            <Badge variant="secondary" className="text-[10px] font-mono">
+              {result.placed} / {result.requested} placed
+            </Badge>
+          </div>
+          <p className="text-xs text-muted-foreground leading-relaxed">
+            The layout keeps the {result.placed} parts placed so far. The other {result.requested - result.placed} aren't placed yet — nest again to place them.
+          </p>
+        </Card>
       )}
       {runFinish && result && !isNestingGlobally && (
         <p className="text-xs text-muted-foreground">
