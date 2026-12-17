@@ -1,0 +1,21 @@
+# Security headers for Cloudflare Pages (docs/SECURITY.md, docs/DEPLOY.md).
+# `npm run check:deploy` checks the live site sends them; the built app is
+# tested under them in every browser (tests/e2e-headers, `vite preview`
+# applies this file the same way).
+#
+# connect-src lists the suite's backend: sign-in calls it from the page.
+# The nesting worker gets its own policy below: the clipper2 WASM engine's
+# bindings build functions at run time (`new Function`), which the page's
+# policy doesn't allow.
+
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://rapi.appliedadditive.com; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+
+/assets/nest.worker-*
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; connect-src 'self'; object-src 'none'; base-uri 'self'

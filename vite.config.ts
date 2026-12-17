@@ -2,10 +2,13 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { fileURLToPath, URL } from 'node:url';
+import { pagesHeadersPreview } from './scripts/deploy/pagesHeaders';
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  // `vite preview` sends public/_headers the way Cloudflare Pages does, so the
+  // built app is tested under its real security headers (tests/e2e-headers).
+  plugins: [react(), tailwindcss(), pagesHeadersPreview(fileURLToPath(new URL('./public/_headers', import.meta.url)))],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),

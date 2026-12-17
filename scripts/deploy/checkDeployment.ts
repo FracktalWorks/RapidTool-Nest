@@ -16,6 +16,8 @@
  *
  * Exits 1 when any check fails.
  */
+import { fileURLToPath } from 'node:url';
+import { headersForPath, readPagesHeaders } from './pagesHeaders';
 
 interface Check {
   name: string;
@@ -40,14 +42,26 @@ const check = (name: string, ok: boolean, detail: string) => checks.push({ name,
 const TIMEOUT_MS = 15000;
 const timeout = () => AbortSignal.timeout(TIMEOUT_MS);
 
-async function text(path: string): Promise<{ status: number; type: string; body: string }> {
+async function text(path: string): Promise<{ status: number; type: string; body: string; headers: Headers }> {
   const res = await fetch(path, { redirect: 'manual', signal: timeout() });
-  return { status: res.status, type: res.headers.get('content-type') ?? '', body: await res.text() };
+  return { status: res.status, type: res.headers.get('content-type') ?? '', body: await res.text(), headers: res.headers };
+}
+
+const headerRules = readPagesHeaders(fileURLToPath(new URL('../../public/_headers', import.meta.url)));
+const squash = (v: string) => v.replace(/\s+/g, ' ').trim();
+
+/** The live response carries every header public/_headers gives this path, with the same value. */
+function checkHeaders(label: string, path: string, headers: Headers) {
+  for (const { name, value } of headersForPath(headerRules, path).values()) {
+    const live = headers.get(name);
+    check(`${label}: ${name}`, live !== null && squash(live) === squash(value), live === null ? 'missing' : squash(live) === squash(value) ? 'as in public/_headers' : `differs from public/_headers: ${live}`);
+  }
 }
 
 async function main() {
   const page = await text(`${url}/`);
   check('page loads', page.status === 200 && page.type.includes('text/html'), `${page.status} ${page.type}`);
+  checkHeaders('page', '/', page.headers);
   const entry = /src="(\/assets\/[^"]+\.js)"/.exec(page.body)?.[1];
   check('page names its script', entry !== undefined, entry ?? 'no /assets/*.js script tag');
   if (!entry) return;
@@ -65,6 +79,7 @@ async function main() {
   if (worker) {
     const w = await text(`${url}/${worker}`);
     check('nesting worker loads', w.status === 200 && w.type.includes('javascript'), `${w.status} ${w.type}`);
+    checkHeaders('worker', `/${worker}`, w.headers);
     const wasm = /assets\/[\w.-]+\.wasm/.exec(w.body)?.[0];
     if (wasm) {
       const res = await fetch(`${url}/${wasm}`, { signal: timeout() });
@@ -92,6 +107,9 @@ async function main() {
   const allowOrigin = pre.headers.get('access-control-allow-origin');
   const allowCreds = pre.headers.get('access-control-allow-credentials');
   check('backend allows this origin with credentials', allowOrigin === url && allowCreds === 'true', `allow-origin ${allowOrigin ?? '(none)'}, allow-credentials ${allowCreds ?? '(none)'}`);
+  const foreign = await fetch(`${api}/api/auth/me`, { method: 'OPTIONS', headers: { Origin: 'https://not-a-rapidtool-site.example', 'Access-Control-Request-Method': 'GET' }, signal: timeout() });
+  const foreignAllowed = foreign.headers.get('access-control-allow-origin');
+  check('backend refuses other origins', foreignAllowed === null, foreignAllowed === null ? `${foreign.status}, no allow-origin` : `allow-origin ${foreignAllowed}`);
 
   const login = await fetch(`${portal}/auth/login?returnTo=${encodeURIComponent(url + '/')}`, { signal: timeout() });
   check('Portal sign-in page loads', login.status === 200, `${login.status}`);
