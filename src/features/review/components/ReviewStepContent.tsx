@@ -23,6 +23,8 @@ import { useNest } from '@/features/nest/hooks/useNest';
 
 export function ReviewStepContent() {
   const result = useNestStore((s) => s.result);
+  // Kept from a run stopped while placing parts: the rest may still fit.
+  const unfinished = useNestStore((s) => s.result !== null && s.resultUnfinished);
   const parts = useNestStore((s) => s.parts);
   const stock = useStockState();
   const isStrip = stock.stockMode === 'strip';
@@ -185,6 +187,19 @@ export function ReviewStepContent() {
               >
                 Cancel Nesting
               </Button>
+            ) : unfinished ? (
+              <div className="space-y-2">
+                <p className="text-[11px] text-muted-foreground">
+                  Nesting was stopped while placing parts — the other {result.requested - result.placed} aren't placed yet.
+                </p>
+                <Button
+                  size="sm"
+                  onClick={() => generate()}
+                  className="w-full text-xs gap-1.5 h-8 bg-primary text-primary-foreground hover:bg-primary/90 font-medium cursor-pointer"
+                >
+                  Nest Again
+                </Button>
+              </div>
             ) : isStrip ? (
               <p className="text-[11px] text-muted-foreground">
                 The coil length available is too short — raise or remove the limit in Sheet Setup.

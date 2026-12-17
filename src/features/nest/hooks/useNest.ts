@@ -101,6 +101,9 @@ export function useNest() {
     // needs a shared flag to pause against, not this instance's own status.
     useNestStore.getState().setIsNesting(true);
     useNestStore.getState().setRunFinish(null);
+    // A layout kept from a run stopped mid-pass would read as this run's
+    // progress; this run rebuilds it within seconds, so Stop before then keeps nothing.
+    if (useNestStore.getState().resultUnfinished) setResult(null);
     const startedAt = performance.now();
     try {
       // Resolved here, not by each caller — every button that starts a full
@@ -137,9 +140,9 @@ export function useNest() {
       };
       // Each better layout found mid-search goes straight to the viewport, so a
       // long true-shape run shows its progress instead of a blank wait.
-      const run = runNestInWorker(fullParts, sheetConfig, algorithm, (progress) => {
+      const run = runNestInWorker(fullParts, sheetConfig, algorithm, (progress, unfinished) => {
         if (isStale()) return;
-        setResult(progress);
+        setResult(progress, unfinished);
         setHasRunLayout(true);
       }, { strip });
       // Registered globally (src/stores/nestStore.ts), not just kept in a
@@ -153,7 +156,7 @@ export function useNest() {
         // shouldn't throw away what it already found.
         const kept = run.cancel();
         if (kept && !isStale()) {
-          setResult(kept);
+          setResult(kept.result, kept.unfinished);
           setHasRunLayout(true);
         }
         // `generate()`'s own `await run.promise` below never resumes once
@@ -179,6 +182,13 @@ export function useNest() {
         return false;
       }
 
+      if (run.resolvedUnfinished()) {
+        setResult(result, true);
+        setHasRunLayout(true);
+        setStatus('error');
+        setError(`Nesting failed while placing parts — kept the ${result.placed} of ${result.requested} placed so far.`);
+        return false;
+      }
       setResult(result);
 
       if (result.failureReason === 'plate_too_small') {

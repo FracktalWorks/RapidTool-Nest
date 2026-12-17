@@ -88,7 +88,7 @@ import { buildInstanceOrderings, usableSheetConfig, expandInstancesRaw, ORDERING
 import { nfpEpsilonForSpacing } from './safeSimplify';
 import { NfpCache } from './nfpConstruct';
 import { ensureClipper2ModuleLoaded } from './clipper2Interop';
-import type { NfpPassResult } from './nfpCommon';
+import type { NfpPassResult, NfpSheetState } from './nfpCommon';
 import { partFitsSheetInSomeRotation } from './placement';
 import { backfillTopIntoHoles, computeHoleStatsByPart } from './holes';
 import { runOneNfpPass } from './nfpPass';
@@ -168,8 +168,22 @@ export interface NestNFPOptions {
   seed?: number;
   /** Called once, just before the result is returned, with why the run ended — see `NestStopReason`. */
   onFinish?: (reason: NestStopReason) => void;
+  /**
+   * Called while the first pass runs, with its layout so far — a large job's
+   * first pass takes minutes on a slow computer, and nothing else reports
+   * before it ends. `placed` counts the parts placed so far: the rest aren't
+   * placed yet, and may still fit — the pass hasn't ended. At most once per
+   * `firstPassProgressIntervalMs`, and never when the pass ends sooner. Timed
+   * by `performance.now`, not `clock`, and only reads the pass, so the search
+   * and its result are the same with or without it.
+   */
+  onFirstPassProgress?: (partial: NestResult) => void;
+  /** Least time between `onFirstPassProgress` calls, in ms. Default `FIRST_PASS_PROGRESS_INTERVAL_MS`. */
+  firstPassProgressIntervalMs?: number;
 }
 
+/** Often enough that a first layout shows within a few seconds; each report copies the layout so far, and the app draws fewer of them (`runNestInWorker`). */
+export const FIRST_PASS_PROGRESS_INTERVAL_MS = 1500;
 
 /**
  * Async — unlike `nestBLF` — because `nfpConstruct.ts`'s Minkowski-sum/
@@ -226,10 +240,15 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
     limited = true;
   };
 
-  function runPass(label: string, instances: Instance[], usePocketScoring: boolean): NfpPassResult {
+  const toNestSheets = (sheetsState: readonly NfpSheetState[]): NestSheet[] =>
+    sheetsState
+      .filter((state) => state.placements.length > 0)
+      .map((state) => ({ placements: state.placements.map((p) => ({ ...p, x: p.x + borderGap, y: p.y + borderGap })) }));
+
+  function runPass(label: string, instances: Instance[], usePocketScoring: boolean, onPlaced?: (sheetsState: readonly NfpSheetState[], placedCount: number) => void): NfpPassResult {
     const t0 = performance.now();
     const before = nfpCache.stats;
-    const result = runOneNfpPass(instances, parts, partsById, usableSheet, epsilon, baseSimplifiedCache, nfpCache, maxSheets, usePocketScoring, axisIsWidth, holeStatsByPart, holeInnerFitCache);
+    const result = runOneNfpPass(instances, parts, partsById, usableSheet, epsilon, baseSimplifiedCache, nfpCache, maxSheets, usePocketScoring, axisIsWidth, holeStatsByPart, holeInnerFitCache, onPlaced);
     const after = nfpCache.stats;
     options?.onPassComplete?.({
       label,
@@ -249,7 +268,15 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
   // below tracks its own `best` starting from this result, so the final
   // output can never be worse than what this single pass alone would have
   // produced.
-  const anchorPass = runPass('area-desc/pure-blf', areaDescOrdering, false);
+  const onFirstPassProgress = options?.onFirstPassProgress;
+  const progressInterval = options?.firstPassProgressIntervalMs ?? FIRST_PASS_PROGRESS_INTERVAL_MS;
+  let lastProgressAt = performance.now();
+  const anchorPass = runPass('area-desc/pure-blf', areaDescOrdering, false, onFirstPassProgress && ((sheetsState, placedCount) => {
+    const at = performance.now();
+    if (at - lastProgressAt < progressInterval) return;
+    lastProgressAt = at;
+    onFirstPassProgress({ sheets: toNestSheets(sheetsState), requested, placed: placedCount, failureReason: null, squeezeAxis });
+  }));
   // Compaction hands over every layout it keeps, and those can rank below
   // what the sequence search already reported, so only a better one is passed on.
   let reportedCost: PassCost | null = null;
@@ -259,9 +286,7 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
     if (reportedCost && compareCost(cost, reportedCost) >= 0) return;
     reportedCost = cost;
     options.onImprovement({
-      sheets: pass.sheetsState
-        .filter((state) => state.placements.length > 0)
-        .map((state) => ({ placements: state.placements.map((p) => ({ ...p, x: p.x + borderGap, y: p.y + borderGap })) })),
+      sheets: toNestSheets(pass.sheetsState),
       requested,
       placed: pass.placedCount,
       failureReason: null,

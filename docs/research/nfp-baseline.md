@@ -545,6 +545,18 @@ The stand-in assumes a slower computer is slower evenly. Memory bandwidth, therm
 
 The cost is geometry, not start-up. On one core the 31-file job's first pass takes about 5 s warm, and loading the WASM takes 0.05 s. Its 31 parts have 39,691 vertices and 487 holes, and the no-fit polygons between them are built once per pass. Neither knob below shortens this wait, so it goes to **#1526**: show the layout as pass #1 places it.
 
+**Fixed by #1526 (2026-12-17).** `nestNFP` now reports its first pass as it grows (`onFirstPassProgress`, every 1.5 s of engine time, from the first search only). The page draws a partial layout at most every 2.5 s, and Stop keeps the newest one. Measured the same way, at 4× slower with 4 logical cores:
+
+| Job | First layout before | First layout now | Lag p95 | Longest task |
+|---|---|---|---|---|
+| 31-file (31) | 24.2 s | 2.4 s | 26 ms | 616 ms |
+| 31-file ×33 (1,023) | 121.7 s | 3.0 s | 8 ms | 422 ms |
+| 31-file ×96 (2,976) | 440.6 s | 2.0 s | 7 ms | 448 ms |
+
+Drawing every partial layout the engine sent was too much: at 1,023 parts the lag p95 rose to 234 ms, with 40 long tasks over 200 ms. The stand-in overstates this, because its sped-up worker clock sends reports 4× as often in real time as a slow computer would. So the page now limits how often it draws them, by real time. With that limit the lag p95 is 8 ms, against 5 ms before #1526. The reports leave the search unchanged. At equal work (`clock: () => 0`, `workLimits`), final layouts are byte-identical to main on the fixtures (×1, ×3), the 31-file job, MS 1.2 and acrylic. Copying the layout costs no measurable time: the ×33 first pass took 22.1 and 23.0 s on one core without reports, and 23.2 and 23.1 s with 14 reports each.
+
+Jobs above `NFP_AUTO_ROUTE_MAX_INSTANCES` still go to `nestBLF`, which reports nothing until it ends. Forced on 2,976 parts it took 1,004 s (table below), so a job just above the cutoff waits about that long. That is **#1528**.
+
 **Routing cutoff (`NFP_AUTO_ROUTE_MAX_INSTANCES` = 3,000): unchanged.** On these real parts, above about 100 instances `nestBLF`'s whole run takes longer than `nestNFP`'s first layout, and by 4–7× on 1,000+ part jobs, so routing a large job to it only lengthens the wait. One core, this machine:
 
 | Job | `nestNFP` first layout | `nestBLF` whole run |

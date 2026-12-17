@@ -31,6 +31,8 @@ export function runOneNfpPass(
   axisIsWidth: boolean,
   holeStatsByPart: Map<string, HoleStats>,
   holeInnerFitCache: Map<string, Polygon[]>,
+  /** Called after each instance is placed, with the sheets so far. Read only: every placement in them is final for this pass, sub-nested ones already before their host. */
+  onPlaced?: (sheetsState: readonly NfpSheetState[], placedCount: number) => void,
 ): NfpPassResult {
   const exactHoleFill: ExactHoleFill = { nfpCache, axisIsWidth, innerFitCache: holeInnerFitCache };
   const sheetsState: NfpSheetState[] = [];
@@ -147,6 +149,7 @@ export function runOneNfpPass(
         placedCount++;
         placedOnExisting = true;
         afterHostCommitted(state, state.placements[state.placements.length - 1]);
+        onPlaced?.(sheetsState, placedCount);
         break;
       }
     }
@@ -162,6 +165,7 @@ export function runOneNfpPass(
         placedCount++;
         placedOnNewSheet = true;
         afterHostCommitted(newSheet, newSheet.placements[newSheet.placements.length - 1]);
+        onPlaced?.(sheetsState, placedCount);
       }
     }
     if (!placedOnNewSheet) unplacedInstances.push(instance);
