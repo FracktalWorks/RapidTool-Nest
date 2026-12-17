@@ -504,3 +504,67 @@ Three fixes were measured at equal work (frozen clock, 20 layouts / 150 compacti
 On the two jobs that differ at the suite's size the fallback is rare (31 placements in a whole real 31-part ×3 run of thousands), but it sends the search down another path; seeds 1–3 and 4–6 disagree on which side is ahead, so both are within seed noise. On the large multi-sheet jobs, where main turned gaps away most, layouts get denser and the first layout comes sooner, since fewer sheets are opened. CPU is unchanged: on a quiet machine MS 1.5 ×3 (6 sheets, so many placements find no room on earlier sheets) took 45.3 and 48.1 s on main, 45.5 and 47.3 s with C.
 
 Commands: `npx tsx scripts/nest-benchmark/measureJob.ts --dir <folder> --sheet 1250x2500 --mult 3 --work 20/150 --seeds 1,2,3`; `npx tsx scripts/nest-benchmark/runBenchmark.ts --jobs albano,jakobs1,jakobs2,shapes0,shapes1 --work 20/150 --seeds 3`; `… --jobs fixtures:72,mix:8 --work 3/20 --seeds 2`.
+
+## On a slower computer (#1520, 2026-12-17)
+
+Every earlier timing came from the development machine, a 2017 workstation with 4 cores and 8 threads at 3.6 GHz. Nesting runs entirely in the customer's browser, so these are the same real jobs driven through the built app in Chromium (`scripts/nest-benchmark/measureBrowser.ts`), as on a computer 2.5× and 4× slower.
+
+**Chrome's CPU throttling can't stand in for a slower computer here.** It slows the page's main thread and refuses Web Workers ("only supported for pages"). Measured on a fixed loop: page 905 → 3,738 ms at 4×, a worker 807 → 822 ms. Nesting runs only in workers, so a DevTools-throttled run measures this machine's nesting speed. The tool uses a stand-in instead:
+- the page is throttled for real;
+- each nesting worker's clock runs K× fast, so the time-budgeted search does the work a K× slower CPU fits into its budget, and worker-side waits are read in that clock;
+- `navigator.hardwareConcurrency` is set to 4, so the app starts the 2 parallel searches a 2-core, 4-thread laptop gets.
+
+The stand-in assumes a slower computer is slower evenly. Memory bandwidth, thermal throttling and other programs on a real laptop aren't modelled.
+
+**Setup.**
+- Sheet: 1219 × 2438, spacing 3, border 5, 100 sheets available. The app starts at 1 sheet, which leaves a multi-sheet job partly placed.
+- Quantities as the app imports them: 1 each. So the 31-file job is 31 instances here, not 34 as in earlier sections, which read quantities from the file names.
+- Runs: one per cell. On this machine three runs of the 31-file job gave a first layout of 4.9, 7.3 and 8.6 s.
+- What's measured:
+  - **Read:** importing the DXFs.
+  - **First layout:** from pressing Nest until a layout appears.
+  - **Run ends:** the end of the run.
+  - **Longest task:** the page's longest single main-thread task while nesting.
+  - **Memory:** the renderer process's peak working set (page, workers and their WASM).
+
+| Job (instances) | This machine, 4 searches: first layout / run ends | 2.5×, 2 searches | 4×, 2 searches | Sheets (all three) | Read at 4× | Longest main-thread task: here / 4× | Memory: here / 4× |
+|---|---|---|---|---|---|---|---|
+| MS 2 (2) | 0.2 / 0.3 s | 0.6 / 0.8 s | 0.4 / 0.6 s | 1 | 0.7 s | 0 / 76 ms | 135 / 132 MB |
+| Acrylic (8) | 0.8 / 1.4 s | 1.6 / 2.7 s | 3.9 / 7.8 s | 1 | 0.7 s | 0 / 104 ms | 192 / 166 MB |
+| MS 1.5 (10) | 1.3 / 5.3 s | 2.8 / 5.4 s | 5.1 / 6.1 s | 2 | 2.6 s | 55 / 181 ms | 389 / 256 MB |
+| MS 1.2 (13) | 1.8 / 5.7 s | 3.9 / 6.2 s | 6.5 / 10.0 s | 1 | 1.1 s | 66 / 253 ms | 382 / 228 MB |
+| 31-file (31) | 8.6 / 49.5 s | 13.3 / 53.9 s | **24.2** / 73.0 s | 1 | 3.7 s | 257 / 537 ms | 928 / 498 MB |
+| 31-file ×3 (93) | 9.9 / 72.7 s | 19.2 / 74.3 s | **26.8** / 75.3 s | 3 | 3.1 s | 175 / 717 ms | 957 / 520 MB |
+| 31-file ×33 (1,023), 1 search | 38.9 / 75.6 s | 65.6 / 117.8 s | **121.7** / 133.1 s | 28 | 3.9 s | 185 / 697 ms | 345 / 313 MB |
+| 31-file ×96 (2,976), 1 search | 119.1 / 131.2 s | — | **440.6** / 482.1 s | 82 | 2.4 s | 183 / 663 ms | 334 / 325 MB |
+
+**First layout is the wait that grows.** Until `nestNFP`'s first pass ends, the viewport shows an empty sheet: the pre-nest preview switches off while nesting, and nothing is reported before pass #1 ends. On a 4× slower laptop that means:
+- 24 s for an ordinary 31-file job;
+- 2 minutes at 1,000 parts;
+- 7 minutes near the routing cutoff.
+
+The cost is geometry, not start-up. On one core the 31-file job's first pass takes about 5 s warm, and loading the WASM takes 0.05 s. Its 31 parts have 39,691 vertices and 487 holes, and the no-fit polygons between them are built once per pass. Neither knob below shortens this wait, so it goes to **#1526**: show the layout as pass #1 places it.
+
+**Routing cutoff (`NFP_AUTO_ROUTE_MAX_INSTANCES` = 3,000): unchanged.** On these real parts, above about 100 instances `nestBLF`'s whole run takes longer than `nestNFP`'s first layout, and by 4–7× on 1,000+ part jobs, so routing a large job to it only lengthens the wait. One core, this machine:
+
+| Job | `nestNFP` first layout | `nestBLF` whole run |
+|---|---|---|
+| 31-file (31) | 5.1 s, 1 sheet | 1.3 s, 1 sheet |
+| 31-file ×3 (93) | 6.7 s, 3 sheets | 6.0 s, 3 sheets |
+| 31-file ×33 (1,023) | 30.6 s, 28 sheets | 121.7 s, 32 sheets |
+| 31-file ×96 (2,976) | 149.6 s, 82 sheets | 1,004.2 s, 91 sheets |
+
+A slower computer scales both engines alike, so the comparison holds at any speed. Single runs vary: the 2,976-part first layout took 149.6 s here in Node and 119.1 s in the browser. A first 4× run that overlapped other work on this machine took 787 s; rerun on a quiet machine it took 440.6 s (the table), 3.7× the browser's own time here. Below about 100 instances `nestBLF` is sooner, but it ends the run there. `nestNFP` keeps improving, and the earlier wait is what #1526 addresses.
+
+**72 s budget: unchanged.** It doesn't bound the first pass, so lowering it wouldn't shorten the empty-sheet wait. Every job above ends within about 75 s on every machine, except the 1,000+ jobs, whose first pass alone runs past the budget at 2.5× and 4×. On the slower machines the search does less work in the same time: acrylic converges on this machine (run ends 1.1 s with 4 searches, 0.9 s with 2) and stops at its time limit at 4× (3.7 s, 2 searches) — the tool's `stopReason`, from three runs after the table's. Sheet counts were the same at every speed on every job. Offcut quality at each speed wasn't compared; equal-work benchmarks (`--work`) remain the way to judge engine changes.
+
+**Page responsiveness.** Between layouts the page stays responsive: 95th-percentile event-loop lag (the tool's `lagP95Ms`) is 5–142 ms at 4×. When a better layout arrives, its render runs as one long task (table), 6 and 8 of them over 200 ms on the 31-file and ×3 jobs at 4×. Filed as **#1527** (low).
+
+**Memory.** Peak renderer memory follows the number of parallel searches (table):
+- 928 and 957 MB with 4 searches on this 8-thread machine (31-file jobs);
+- about 0.5 GB with 2 searches;
+- about 0.3 GB on 1,000+ part jobs, which run one search.
+
+An 8-thread laptop with 8 GB of RAM starts 4 searches, so about 1 GB for the tab; workable, but the largest single cost a user sees in Task Manager.
+
+Commands: `npx tsx scripts/nest-benchmark/measureBrowser.ts --dir <folder> [--qty N] --slowdown 4 --cores 4` (add `--url` to reuse a running build). The one-core engine comparison was a throwaway script calling `nestNFP` (`timeBudgetMs: 1`, first `onImprovement`) and `nestBLF` on the same parts.
