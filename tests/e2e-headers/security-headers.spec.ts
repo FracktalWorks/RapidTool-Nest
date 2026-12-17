@@ -43,7 +43,8 @@ test('another site cannot frame the app', async ({ page }) => {
   const response = await page.request.get('/');
   expect(response.headers()['content-security-policy']).toMatch(/frame-ancestors 'none'/);
   await page.goto('about:blank');
-  await page.setContent('<iframe id="f" src="http://localhost:4173/" style="width:400px;height:300px"></iframe>');
+  // Firefox never fires `load` for a frame that frame-ancestors blocks, so wait for the outer page only.
+  await page.setContent('<iframe id="f" src="http://localhost:4173/" style="width:400px;height:300px"></iframe>', { waitUntil: 'domcontentloaded' });
   const frame = page.frameLocator('#f');
   await expect(frame.getByRole('button', { name: /Industrial Sheet Metal/ })).toHaveCount(0, { timeout: 5000 });
 });
