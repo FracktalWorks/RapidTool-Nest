@@ -65,11 +65,12 @@ To make previews usable, choose one:
 This script (`scripts/deploy/checkDeployment.ts`) checks the live site from outside, with no login. It checks that:
 
 - the page and its script load;
+- the page and the nesting worker send every header in `public/_headers`, with the same values (security headers: `docs/SECURITY.md`);
 - the bundle was built with the production backend and Portal URLs and with sign-in on;
 - the nesting worker and its clipper WASM load, the WASM as `application/wasm`;
 - `http` redirects to `https`;
 - the backend answers a signed-out `/api/auth/me` with 401;
-- the backend's CORS allows this origin with credentials;
+- the backend's CORS allows this origin with credentials, and refuses other origins;
 - Portal's sign-in page loads;
 - the site is served under `.appliedadditive.com`.
 
@@ -96,5 +97,4 @@ Everything else works the same in all three: DXF import, nesting in Web Workers 
 
 ## Not set up yet
 
-- **Security headers.** The site sends `X-Content-Type-Options: nosniff` but no `Strict-Transport-Security`, `Referrer-Policy` or framing policy. A `public/_headers` file (Cloudflare Pages reads it) would add them.
 - **Error reporting.** A crash in a customer's browser reaches no one.

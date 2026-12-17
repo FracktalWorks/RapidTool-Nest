@@ -14,6 +14,7 @@
     "test": "tsx --tsconfig ./tsconfig.app.json tests/real-dxf/e2e-real-dxf.test.ts",
     "test:unit": "vitest run",
     "test:e2e": "playwright test",
+    "test:e2e:headers": "playwright test -c playwright.headers.config.ts",
     "test:e2e:ui": "playwright test --ui",
     "bench": "tsx scripts/nest-benchmark/runBenchmark.ts",
     "bench:job": "tsx scripts/nest-benchmark/measureJob.ts",

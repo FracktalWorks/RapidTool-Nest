@@ -39,12 +39,30 @@ export interface EntityReadReport {
   missingBlocks: Set<string>;
   /** INSERTs skipped for nesting deeper than `MAX_BLOCK_DEPTH`. */
   tooDeep: number;
+  /** Reading stopped at `MAX_EXPANDED_ENTITIES` or `MAX_OUTLINE_POINTS`; the rest of the drawing was left out. */
+  truncated: boolean;
+  /** SPLINEs above `MAX_SPLINE_DEGREE`, skipped. */
+  highDegreeSplines: number;
   /** Paper-space (layout) entities left out, viewports not counted. */
   paperSpace: number;
 }
 
 /** Deeper than any real drawing nests blocks; stops a block that inserts itself from hanging the import. */
 const MAX_BLOCK_DEPTH = 16;
+
+/**
+ * Entities (skipped ones included) plus block copies visited in one file. The largest of 111 real job
+ * files expands to under 500; a few KB of blocks that each insert the next ten
+ * times, or one MINSERT with a billion rows, would otherwise expand past what
+ * the tab's memory holds and crash it.
+ */
+export const MAX_EXPANDED_ENTITIES = 100_000;
+
+/** Points tessellated from one file; real job files measured for the security review give under 12,000 (docs/SECURITY.md). Bounds memory where a few entities are huge (a long polyline copied thousands of times) — not time: each entity is drawn before it is counted. */
+const MAX_OUTLINE_POINTS = 1_000_000;
+
+/** Real files use degree 2–3; tessellation cost grows with the square of the degree, so a degree in the hundreds takes minutes. */
+const MAX_SPLINE_DEGREE = 11;
 
 /** Annotation and view entities: never part geometry, so leaving them out is not worth a warning. */
 const ANNOTATION_TYPES = new Set([
@@ -116,8 +134,17 @@ function expand(
   depth: number,
   leaves: Leaf[],
   report: EntityReadReport,
+  budget: { left: number },
+  blockContents: Map<DxfBlock, DxfEntity[]>,
 ): void {
   for (const e of entities) {
+    // Every entity visited is charged, skipped ones too: a block of thousands
+    // of references to a missing block, inserted many times, costs the work
+    // even though it draws nothing.
+    if (budget.left-- <= 0) {
+      report.truncated = true;
+      return;
+    }
     if (e.paperSpace) {
       if (depth === 0 && e.type !== 'VIEWPORT') report.paperSpace++;
       continue;
@@ -138,13 +165,23 @@ function expand(
     }
     const rows = e.rowCount ?? 1;
     const columns = e.columnCount ?? 1;
+    // An empty array draws nothing; looping over a billion rows of zero columns would charge nothing.
+    if (!(rows >= 1 && columns >= 1)) continue;
     // A rectangular array (MINSERT) turns with the insert but doesn't scale with it — the package's own reading.
     const angle = ((e.rotation ?? 0) * Math.PI) / 180;
     const rowStep = { x: -Math.sin(angle) * (e.rowSpacing ?? 0), y: Math.cos(angle) * (e.rowSpacing ?? 0) };
     const columnStep = { x: Math.cos(angle) * (e.columnSpacing ?? 0), y: Math.sin(angle) * (e.columnSpacing ?? 0) };
-    const contents = block.entities.map((be) => relativeToBase(be, block.x ?? 0, block.y ?? 0));
+    let contents = blockContents.get(block);
+    if (!contents) {
+      contents = block.entities.map((be) => relativeToBase(be, block.x ?? 0, block.y ?? 0));
+      blockContents.set(block, contents);
+    }
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < columns; c++) {
+        if (--budget.left < 0) {
+          report.truncated = true;
+          return;
+        }
         const t: DxfTransform = {
           x: (e.x ?? 0) + rowStep.x * r + columnStep.x * c,
           y: (e.y ?? 0) + rowStep.y * r + columnStep.y * c,
@@ -156,7 +193,7 @@ function expand(
           extrusionZ: e.extrusionZ,
           rotation: e.rotation,
         };
-        expand(contents, blocks, outerFirst.concat(t), layer, depth + 1, leaves, report);
+        expand(contents, blocks, outerFirst.concat(t), layer, depth + 1, leaves, report, budget, blockContents);
       }
     }
   }
@@ -221,14 +258,19 @@ function unparsedEntityTypes(contents: string): Map<string, number> {
 
 export function readEntityPolylines(helper: Helper, contents: string): { polylines: EntityPolyline[]; report: EntityReadReport } {
   const parsed: DxfParsed = helper.parsed;
-  const report: EntityReadReport = { unsupported: unparsedEntityTypes(contents), unreadable: new Map(), missingBlocks: new Set(), tooDeep: 0, paperSpace: 0 };
+  const report: EntityReadReport = { unsupported: unparsedEntityTypes(contents), unreadable: new Map(), missingBlocks: new Set(), tooDeep: 0, truncated: false, highDegreeSplines: 0, paperSpace: 0 };
   const blocks = new Map((parsed.blocks ?? []).map((b) => [b.name, b]));
   const leaves: Leaf[] = [];
-  expand(parsed.entities ?? [], blocks, [], undefined, 0, leaves, report);
+  expand(parsed.entities ?? [], blocks, [], undefined, 0, leaves, report, { left: MAX_EXPANDED_ENTITIES }, new Map());
 
   const layerTable = parsed.tables?.layers ?? {};
   const polylines: EntityPolyline[] = [];
+  let points = 0;
   for (const { entity, transforms } of leaves) {
+    if (entity.type === 'SPLINE' && (entity.degree ?? 3) > MAX_SPLINE_DEGREE) {
+      report.highDegreeSplines++;
+      continue;
+    }
     let vertices: [number, number][];
     try {
       const raw = toPolylines({ entities: [entity], blocks: [], tables: parsed.tables, header: {} }).polylines[0]?.vertices ?? [];
@@ -240,6 +282,11 @@ export function readEntityPolylines(helper: Helper, contents: string): { polylin
     if (vertices.length < 2) {
       if (!ANNOTATION_TYPES.has(entity.type)) count(report.unsupported, typeLabel(entity));
       continue;
+    }
+    points += vertices.length;
+    if (points > MAX_OUTLINE_POINTS) {
+      report.truncated = true;
+      break;
     }
     const name = entity.layer;
     polylines.push({ vertices, layer: name === undefined ? undefined : (layerTable[name] ?? { name }) });
@@ -275,6 +322,15 @@ export function entityReportWarnings(report: EntityReadReport, partsFound: boole
   }
   if (report.tooDeep > 0) {
     warnings.push(`Skipped ${plural(report.tooDeep, 'block reference', 'block references')} nested more than ${MAX_BLOCK_DEPTH} levels deep.`);
+  }
+  if (report.highDegreeSplines > 0) {
+    warnings.push(`Skipped ${plural(report.highDegreeSplines, 'spline', 'splines')} of degree over ${MAX_SPLINE_DEGREE}: CAD programs don't draw these, so the file is likely damaged.`);
+  }
+  if (report.truncated) {
+    warnings.push(
+      `Stopped reading part-way: the drawing goes past ${MAX_EXPANDED_ENTITIES.toLocaleString('en-US')} entities and block copies or ${MAX_OUTLINE_POINTS.toLocaleString('en-US')} outline points. The rest was left out, so parts may be missing. ` +
+        'This much usually means blocks inserted inside each other or a huge array; explode or simplify them in your CAD software and re-import.',
+    );
   }
   return warnings;
 }

@@ -56,6 +56,11 @@ jobs:
       - name: Browser tests (${{ matrix.browser }})
         run: npx playwright test --project=${{ matrix.browser }}
 
+      # The built app under public/_headers (Content-Security-Policy and the
+      # rest), served by `vite preview` the way Cloudflare Pages serves it.
+      - name: Security headers on the built app (${{ matrix.browser }})
+        run: npx playwright test -c playwright.headers.config.ts --project=${{ matrix.browser }}
+
       - name: Keep the failure traces
         if: failure()
         uses: actions/upload-artifact@v4

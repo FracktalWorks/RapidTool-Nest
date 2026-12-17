@@ -22,6 +22,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   UndoRedoManager,
+  parseProjectFile,
   useFileSession,
   RAPIDTOOL_NEST_FILE_EXTENSION,
   RAPIDTOOL_NEST_FILE_VERSION,
@@ -178,6 +179,7 @@ export function useProjectSession() {
       mimeType: RAPIDTOOL_NEST_MIME_TYPE,
       description: 'RapidTool Nest Project File',
     },
+    parse: parseProjectFile,
     getSnapshot: () => snapshotToFile(takeSnapshot(), 'Nest Project'),
     suggestedName: () => 'nest-project',
     onLoad: (file) => {

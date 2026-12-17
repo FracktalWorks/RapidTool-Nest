@@ -27,6 +27,7 @@ export type {
   FileSessionState,
 } from './types';
 export { RAPIDTOOL_NEST_FILE_VERSION, RAPIDTOOL_NEST_FILE_EXTENSION, RAPIDTOOL_NEST_MIME_TYPE } from './types';
+export { MAX_PROJECT_INSTANCES, parseProjectFile } from './parseProjectFile';
 
 export { FileAutoSave } from './FileAutoSave';
 export type { FileAutoSaveOptions, SaveStatus } from './FileAutoSave';

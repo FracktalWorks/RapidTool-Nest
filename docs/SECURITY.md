@@ -1,0 +1,96 @@
+# Security review
+
+What Nest was checked for before public release, how, and what was found. Repeat the review on each release candidate (Metorite #1515): the automated checks run in CI and in `npm run check:deploy`; the written checks below say what to look at again.
+
+**Last review:** 2026-12-16, on `main` at 2b91f46 plus the fixes listed here.
+
+## What Nest is exposed to
+
+Nest runs entirely in the user's browser. It takes untrusted files (DXF drawings, `.rtnest` project files), signs in through the suite's shared `.appliedadditive.com` cookie, and writes DXF/SVG files that go to cutting machines. It has no server of its own: the backend (`RapidTool-Backend`) is used for sign-in only.
+
+So the realistic attacks are: a hostile file that runs code, crashes or freezes the tab, or corrupts a saved project; another site framing Nest or riding the sign-in cookie; and anything sensitive shipped in the bundle.
+
+**The sign-in gate is not a security boundary.** `AuthGate` runs in the browser, and so does all of Nest's work; anyone can run the bundle's code without signing in. It protects nothing a visitor couldn't reach anyway: there is no server-side data behind it. Anything that must be enforced (a paid tier, usage limits) has to be enforced by the backend, not by Nest's front end.
+
+## Findings
+
+| # | Finding | Severity | Status |
+|---|---|---|---|
+| 1 | A DXF of blocks that insert each other (a few KB), one block array (MINSERT) with billions of copies, or an array of a block full of references to a missing block expanded or looped without limit: out of memory, or minutes of work with the page frozen | High | **Fixed** — reading stops with a warning after 100,000 entities visited (skipped ones included) plus block copies, or 1,000,000 outline points; arrays of zero rows or columns are skipped; each block's contents are prepared once (`dxf/entities.ts`; `tests/unit/dxfHostileInput.test.ts`). These caps bound memory and how much is read, not the time each piece takes — see finding 5 |
+| 2 | Opening a `.rtnest` attached auto-save to the file before its contents were checked; a file that then failed to load stayed attached and the next edit overwrote it with the current session | Medium | **Fixed** — files are parsed and checked before anything is attached or restored (`FileAutoSave.read`) |
+| 3 | `.rtnest` contents were restored unchecked: a part id like `constructor` read the prototype's value, unknown sheet keys were `Object.assign`ed into the sheet store (including over its functions), huge quantities and malformed points reached the engine | Medium | **Fixed** — `parseProjectFile` checks every field, copies only known ones, refuses ids named after `Object.prototype` members, repeats, non-numeric points, more than 100,000 copies in all, newer formats (and `FileAutoSave.read` refuses files over 100 MB before reading them); holes of under 3 points are dropped. Nest itself never makes a job over 100,000 copies (`MAX_PROJECT_INSTANCES`): the quantity controls stop there, and imports past it are trimmed with a warning, so every project it saves opens again (`tests/unit/parseProjectFile.test.ts`, `tests/unit/projectInstanceCap.test.ts`, `tests/e2e/project-file-fallback.spec.ts`) |
+| 4 | No Content-Security-Policy, HSTS or framing protection: any site could frame Nest | Medium | **Fixed** — `public/_headers`; tested on the built app in every browser (`tests/e2e-headers`), checked on the live site by `npm run check:deploy` |
+| 5 | DXF parsing runs on the main thread, and some work isn't bounded by finding 1's caps: grouping outlines grows with the square of their number (10,000 separate outlines ≈ 6 s; 200,000, or 3,000 concentric, over a minute), joining open lines into outlines does too (one open chain of 80,000 LINEs, about 9 MB: 19 s); and one entity can be costly on its own — a spline's drawing grows with the square of its control points (4,000 points, about 100 KB: 23 s) and is redone for every copy of a block holding it. Finding 1's caps count what is read and drawn, so they bound memory, not this time. The page is frozen meanwhile | Medium | Filed: Metorite #1521 (parse in a worker, stopped from outside — `terminate()` — at a time limit, with Cancel: one long synchronous step can't be interrupted from inside). Splines over degree 11 (real files use 2–3) are skipped with a warning now |
+| 6 | `npm audit`: 1 critical, 4 high (cross-spawn, vite's dev-server editor launch, brace-expansion, zod, source-map-js) | Low — all build and dev tooling, none in the shipped bundle | **Fixed** — `npm audit fix`, lockfile only; 0 left |
+| 7 | The backend answers a disallowed origin's preflight with 500 instead of a refusal (it is refused) | Low | Filed: Metorite #1522 (backend repo) |
+| 8 | A DXF entity with non-numeric coordinates is skipped but reported as an unsupported entity type | Low | Filed: Metorite #1523 |
+| 9 | Pull-request previews (`*.rapidtool-nest.pages.dev`) are built with sign-in off, so anyone with a preview link can use that build | Accepted | The member's decision (2026-12-15, docs/DEPLOY.md "Previews"); given the note above, it exposes nothing the production site doesn't |
+| 10 | Re-reading DXFs (Apply Layer Rules, units choice) gives every part of a file the last part's quantity and rotation | Medium — wrong quantities, not a security hole | Filed: Metorite #1524 (found during this review) |
+
+## Areas checked
+
+### Sign-in and session
+
+| Check | How | Result |
+|---|---|---|
+| No sign-in bypass in a production build | `check:deploy` "sign-in on": the live bundle has no mock user (`VITE_DISABLE_AUTH` unset); `.env.production` doesn't exist and `.env.example` documents the flag as local-only | Pass |
+| `returnTo` can't become an open redirect | Nest sends only its own `window.location.href`; Portal's `utils/trustedReturn.ts` accepts only exact origins from its env (`new URL(url).origin`), so `javascript:`, other hosts and look-alike subdomains are refused | Pass |
+| The 401 → refresh → retry interceptor can't loop | `services/api/client.ts`: each request retries once (`_retry`), login/refresh calls are never retried, the refresh call bypasses the interceptor, concurrent 401s share one refresh | Pass |
+| Logout clears the session | `authStore.logout` calls `/auth/logout`, which revokes the refresh token and clears both httpOnly cookies with the domain options they were set with; Nest then drops the user and `AuthGate` sends the browser to Portal | Pass |
+| Backend CORS allows only the suite, with credentials | `check:deploy`: Nest's origin gets `allow-origin` + `allow-credentials: true`; a foreign origin gets no `allow-origin` (finding 7 for the status code) | Pass |
+| No tokens in browser storage | Sign-in uses httpOnly cookies; browser storage holds only the theme choice and the project file's handle (IndexedDB) | Pass |
+
+### Untrusted DXF input
+
+| Check | How | Result |
+|---|---|---|
+| File text is never rendered as HTML | No `dangerouslySetInnerHTML`, `innerHTML`, `insertAdjacentHTML`, `document.write`, `eval` or `new Function` in `src/` or `packages/`; layer, block and file names reach the page only as React text | Pass |
+| Self-inserting blocks | Stopped at 16 levels with a warning | Pass |
+| Block fan-out, huge arrays, empty arrays, references to missing blocks, huge polylines copied many times | Finding 1 | Fixed |
+| Huge coordinates, `NaN`/`Infinity` | Parsed without crashing; non-finite vertices dropped (finding 8 for the message) | Pass |
+| Large files, high-degree splines | 50 MB upload limit; splines over degree 11 skipped; parse time not bounded (finding 5) | Filed |
+
+### Untrusted project files (`.rtnest`)
+
+| Check | How | Result |
+|---|---|---|
+| Loading can't run code | Plain `JSON.parse`; nothing evaluated; no HTML sinks | Pass |
+| Prototype pollution | `JSON.parse` makes `__proto__` an own key; `parseProjectFile` copies only known fields into fresh objects and refuses prototype-named ids (finding 3) | Fixed |
+| Malformed or oversized files | Refused with a reason before anything is restored or attached: over 100 MB by `FileAutoSave.read`, malformed by `parseProjectFile` (findings 2, 3) | Fixed |
+
+### Exported files
+
+| Check | How | Result |
+|---|---|---|
+| SVG | `export/svgWriter.ts` writes only numbers and fixed class names; nothing from a file or the user reaches it | Pass |
+| DXF | `dxf/writer.ts` and the remnant/common-cut writers write fixed layer names and numbers; no part or file name is written, so no group-code injection | Pass |
+| Download names | Fixed patterns (`nest-sheet-N.dxf`, `sheet-N-remnant-…`) | Pass |
+| Cut tickets | Part names rendered by React as text | Pass |
+
+### Delivery
+
+| Check | How | Result |
+|---|---|---|
+| Security headers | `public/_headers` (below) | Fixed (finding 4) |
+| No secrets in the bundle | Built bundle searched for keys, tokens and private URLs: only the public backend and Portal origins | Pass |
+| Dependencies | `npm audit` | Fixed (finding 6) |
+
+## Security headers
+
+`public/_headers` (Cloudflare Pages) sends, on every path:
+
+- `Content-Security-Policy`: scripts, styles, fonts, workers and connections from Nest's own origin only, plus the backend for sign-in; `'wasm-unsafe-eval'` for the clipper WASM engine; `frame-ancestors 'none'`; no plugins (`object-src 'none'`); `base-uri` and `form-action` pinned. Styles allow `'unsafe-inline'` for style attributes.
+- `Strict-Transport-Security` (one year), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy` turning off camera, microphone, location, payment and USB.
+
+The nesting worker (`/assets/nest.worker-*`) gets its own policy with `'unsafe-eval'` as well: the clipper2 WASM bindings (Emscripten embind) build functions at run time with `new Function`. The page's policy doesn't allow it.
+
+**Changing the policy:** edit `public/_headers`, run `npm run test:e2e:headers` (builds the app and runs a full job under the headers in each browser, failing on any policy violation), and after the release `npm run check:deploy` (compares the live headers with the file). If the backend URL changes, update `connect-src`.
+
+## Repeating the review
+
+1. `npm audit --omit=dev` and `npm audit`: no high or critical left unexplained.
+2. `npm run test:unit`, `npm run test:e2e`, `npm run test:e2e:headers` (CI runs all three).
+3. After deploying: `npm run check:deploy`.
+4. Search `src/` and `packages/` for the HTML sinks listed above; any new one needs a reason here.
+5. Read the diff since the last review for new inputs (file types, URL parameters, messages from other windows), new places text reaches the page or an exported file, and new network calls (each needs `connect-src`).
+6. Update the table above and the date.

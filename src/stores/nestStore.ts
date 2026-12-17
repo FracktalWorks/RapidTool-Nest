@@ -9,6 +9,7 @@ import type { BendLine, NestResult, NestStopReason, Polygon } from '@rapidtool/n
 import { geometryCache } from './geometryCache';
 import { holesCache } from './holesCache';
 import { bendLinesCache } from './bendLinesCache';
+import { MAX_PROJECT_INSTANCES } from '@rapidtool/storage';
 
 export interface PartMeta {
   id: string;
@@ -39,8 +40,11 @@ interface NestState {
 
 interface NestActions {
   addPart: (meta: PartMeta, outline: Polygon, holes?: Polygon[], bendLines?: BendLine[]) => void;
-  /** Same per-entry cache pairing as `addPart` (Invariant 2, root CLAUDE.md), batched into one `set()` so importing a whole file batch costs one Zustand commit instead of one per part. */
-  addParts: (entries: { meta: PartMeta; outline: Polygon; holes?: Polygon[]; bendLines?: BendLine[] }[]) => void;
+  /**
+   * Same per-entry cache pairing as `addPart` (Invariant 2, root CLAUDE.md), batched into one `set()` so importing a whole file batch costs one Zustand commit instead of one per part.
+   * Quantities are trimmed so the job stays within `MAX_PROJECT_INSTANCES` (a saved project over it couldn't be opened again); returns the copies trimmed, 0 normally.
+   */
+  addParts: (entries: { meta: PartMeta; outline: Polygon; holes?: Polygon[]; bendLines?: BendLine[] }[]) => number;
   removePart: (id: string) => void;
   setQuantity: (id: string, quantity: number) => void;
   setRotationAllowed: (id: string, rotationAllowed: number[] | 'free') => void;
@@ -87,6 +91,8 @@ export function cancelActiveNestRun() {
   activeNestCancel?.();
 }
 
+const totalCopies = (parts: PartMeta[]) => parts.reduce((sum, p) => sum + p.quantity, 0);
+
 export const useNestStore = create<NestState & NestActions>()(
   devtools(
     subscribeWithSelector(
@@ -98,20 +104,28 @@ export const useNestStore = create<NestState & NestActions>()(
             geometryCache.set(meta.id, outline);
             if (holes && holes.length > 0) holesCache.set(meta.id, holes);
             if (bendLines && bendLines.length > 0) bendLinesCache.set(meta.id, bendLines);
-            state.parts.push(meta);
+            const room = Math.max(0, MAX_PROJECT_INSTANCES - totalCopies(state.parts));
+            state.parts.push(meta.quantity <= room ? meta : { ...meta, quantity: room });
             state.result = null; // any part change invalidates the last nest result
           }),
 
-        addParts: (entries) =>
+        addParts: (entries) => {
+          let trimmed = 0;
           set((state) => {
+            let room = Math.max(0, MAX_PROJECT_INSTANCES - totalCopies(state.parts));
             for (const { meta, outline, holes, bendLines } of entries) {
               geometryCache.set(meta.id, outline);
               if (holes && holes.length > 0) holesCache.set(meta.id, holes);
               if (bendLines && bendLines.length > 0) bendLinesCache.set(meta.id, bendLines);
-              state.parts.push(meta);
+              const quantity = Math.min(meta.quantity, room);
+              trimmed += meta.quantity - quantity;
+              room -= quantity;
+              state.parts.push(quantity === meta.quantity ? meta : { ...meta, quantity });
             }
             state.result = null;
-          }),
+          });
+          return trimmed;
+        },
 
         removePart: (id) =>
           set((state) => {
@@ -125,7 +139,9 @@ export const useNestStore = create<NestState & NestActions>()(
         setQuantity: (id, quantity) =>
           set((state) => {
             const part = state.parts.find((p) => p.id === id);
-            if (part) part.quantity = quantity;
+            if (!part) return;
+            const others = totalCopies(state.parts) - part.quantity;
+            part.quantity = Math.min(Math.max(0, Math.round(quantity) || 0), Math.max(0, MAX_PROJECT_INSTANCES - others));
             state.result = null;
           }),
 
@@ -138,7 +154,7 @@ export const useNestStore = create<NestState & NestActions>()(
 
         setAllQuantities: (quantity) =>
           set((state) => {
-            const q = Math.max(0, Math.round(quantity));
+            const q = Math.min(Math.max(0, Math.round(quantity) || 0), Math.floor(MAX_PROJECT_INSTANCES / Math.max(1, state.parts.length)));
             for (const part of state.parts) {
               part.quantity = q;
             }
