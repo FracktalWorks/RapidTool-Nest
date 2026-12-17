@@ -47,6 +47,19 @@ test.describe('Project files without the File System Access API', () => {
     await expect(page.getByText(/· 5 parts/).first()).toBeVisible();
   });
 
+  test('a hostile project file is refused with the reason, before anything is restored', async ({ page }, testInfo) => {
+    await withoutFileSystemAccess(page);
+    await loadIndustrialFixture(page);
+    const hostile = testInfo.outputPath('hostile.rtnest');
+    const square = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }];
+    const part = { id: '__proto__', sourceFileName: '<img src=x onerror=alert(1)>.dxf', outline: square, bbox: { width: 10, height: 10 }, quantity: 1, rotationAllowed: [0] };
+    writeFileSync(hostile, JSON.stringify({ version: 1, parts: [part], sheet: { width: 100, height: 100, spacing: 0, borderGap: 0, sheetCount: 1 } }));
+
+    await page.getByLabel('Project file to open').setInputFiles(hostile);
+    await expect(page.getByText(/Couldn't open hostile\.rtnest: Part 1 has no usable id/)).toBeVisible();
+    await expect(page.getByText(/· 5 parts/).first()).toBeVisible();
+  });
+
   test('a project file of the wrong shape is refused, and later edits still record', async ({ page }, testInfo) => {
     await withoutFileSystemAccess(page);
     await page.goto('/');

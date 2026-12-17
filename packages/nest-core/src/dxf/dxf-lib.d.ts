@@ -54,6 +54,8 @@ declare module 'dxf' {
     end?: DxfPoint;
     vertices?: DxfPoint[];
     controlPoints?: DxfPoint[];
+    /** SPLINE degree (group code 71). */
+    degree?: number;
     fitPoints?: DxfPoint[];
   }
 

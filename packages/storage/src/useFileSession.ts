@@ -29,6 +29,8 @@ import type { FileSessionStatus } from './types';
 export interface UseFileSessionOptions<TFile> {
   /** File extension, MIME type, and OS-picker description for this file type. */
   fileType: Pick<FileAutoSaveOptions, 'fileExtension' | 'mimeType' | 'description'>;
+  /** Parses and checks an opened file — see `FileAutoSaveOptions.parse`. */
+  parse: (text: string) => TFile;
   /**
    * Called to get the current project state whenever a save is triggered.
    * Must return a fully serialized, plain-JSON file object.
@@ -86,6 +88,7 @@ export function useFileSession<TFile>({
   getSnapshot,
   suggestedName,
   onLoad,
+  parse,
 }: UseFileSessionOptions<TFile>): UseFileSessionResult<TFile> {
   const isSupported = FileAutoSave.isSupported();
 
@@ -111,6 +114,7 @@ export function useFileSession<TFile>({
     () =>
       new FileAutoSave<TFile>({
         ...fileType,
+        parse,
         onStatusChange: (s, err) => {
           const mapped: FileSessionStatus = s === 'saving' ? 'saving' : s === 'saved' ? 'saved' : s === 'error' ? 'error' : 'idle';
           setStatus(mapped);
@@ -206,7 +210,7 @@ export function useFileSession<TFile>({
   const loadFromFile = useCallback(
     async (file: File) => {
       try {
-        const data = JSON.parse(await file.text()) as TFile;
+        const data = await autoSave.read(file);
         onLoad?.(data, file.name);
         setFileName(file.name);
         setStatus('idle');
@@ -216,7 +220,7 @@ export function useFileSession<TFile>({
         setError(`Couldn't open ${file.name}: ${err instanceof Error ? err.message : String(err)}`);
       }
     },
-    [onLoad],
+    [autoSave, onLoad],
   );
 
   const detach = useCallback(async () => {

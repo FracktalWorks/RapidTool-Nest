@@ -89,7 +89,7 @@ async function clearPersistedHandle(): Promise<void> {
 
 export type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
 
-export interface FileAutoSaveOptions {
+export interface FileAutoSaveOptions<TFile = unknown> {
   /** File extension, including the leading dot (e.g. ".rtnest"). */
   fileExtension: string;
   /** MIME type used for the save/open picker and the download fallback. */
@@ -100,6 +100,15 @@ export interface FileAutoSaveOptions {
   intervalMs?: number;
   onStatusChange?: (status: SaveStatus, error?: string) => void;
   onFileNameChange?: (name: string | null) => void;
+  /**
+   * Turns a file's text into project data, throwing an `Error` that says what's
+   * wrong when it can't. Runs before a file is attached for auto-save, so a
+   * refused file is never written over. Required: an opened file can come from
+   * anyone, so it is always checked.
+   */
+  parse: (text: string) => TFile;
+  /** Larger files are refused before they're read. Default: 100 MB. */
+  maxFileBytes?: number;
 }
 
 export class FileAutoSave<TFile> {
@@ -107,10 +116,10 @@ export class FileAutoSave<TFile> {
   private intervalId: ReturnType<typeof setInterval> | null = null;
   private pendingData: TFile | null = null;
   private status: SaveStatus = 'idle';
-  private options: Required<Pick<FileAutoSaveOptions, 'fileExtension' | 'mimeType' | 'description' | 'intervalMs'>> &
-    Pick<FileAutoSaveOptions, 'onStatusChange' | 'onFileNameChange'>;
+  private options: Required<Pick<FileAutoSaveOptions<TFile>, 'fileExtension' | 'mimeType' | 'description' | 'intervalMs' | 'parse' | 'maxFileBytes'>> &
+    Pick<FileAutoSaveOptions<TFile>, 'onStatusChange' | 'onFileNameChange'>;
 
-  constructor(opts: FileAutoSaveOptions) {
+  constructor(opts: FileAutoSaveOptions<TFile>) {
     this.options = {
       fileExtension: opts.fileExtension,
       mimeType: opts.mimeType,
@@ -118,7 +127,15 @@ export class FileAutoSave<TFile> {
       intervalMs: opts.intervalMs ?? 30_000,
       onStatusChange: opts.onStatusChange,
       onFileNameChange: opts.onFileNameChange,
+      parse: opts.parse,
+      maxFileBytes: opts.maxFileBytes ?? 100 * 1024 * 1024,
     };
+  }
+
+  /** Reads and parses a project file with this instance's `parse` and size limit. */
+  async read(file: File): Promise<TFile> {
+    if (file.size > this.options.maxFileBytes) throw new Error(`It's larger than ${Math.round(this.options.maxFileBytes / (1024 * 1024))} MB`);
+    return this.options.parse(await file.text());
   }
 
   // ── Public API ─────────────────────────────────────────────────────────────
@@ -153,7 +170,7 @@ export class FileAutoSave<TFile> {
     } catch (err) {
       // AbortError = user cancelled — not an error
       if (err instanceof Error && err.name === 'AbortError') return null;
-      this._setStatus('error', String(err));
+      this._setStatus('error', `Couldn't open the project: ${err instanceof Error ? err.message : String(err)}`);
       return null;
     }
   }
@@ -174,9 +191,7 @@ export class FileAutoSave<TFile> {
         multiple: false,
       });
 
-      const file = await handle.getFile();
-      const text = await file.text();
-      const data = JSON.parse(text) as TFile;
+      const data = await this.read(await handle.getFile());
 
       this.handle = handle;
       await persistHandle(handle);
@@ -208,8 +223,7 @@ export class FileAutoSave<TFile> {
       const perm = await handle.queryPermission({ mode: 'readwrite' });
 
       if (perm === 'granted') {
-        const file = await handle.getFile();
-        const data = JSON.parse(await file.text()) as TFile;
+        const data = await this.read(await handle.getFile());
         this.handle = handle;
         this._startLoop();
         this._emitFileName(handle.name);
@@ -241,8 +255,7 @@ export class FileAutoSave<TFile> {
       const perm = await handle.requestPermission({ mode: 'readwrite' });
       if (perm !== 'granted') return null;
 
-      const file = await handle.getFile();
-      const data = JSON.parse(await file.text()) as TFile;
+      const data = await this.read(await handle.getFile());
       this.handle = handle;
       this._startLoop();
       this._emitFileName(handle.name);

@@ -19,6 +19,7 @@ import { ingestParsedParts, type PartEntry } from '../utils/ingestParsedParts';
 import { mergeLayerInfo } from '../utils/mergeLayerInfo';
 import { useRemoveImportedFile } from '../hooks/useRemoveImportedFile';
 import { useImportedFiles } from '../hooks/useImportedFiles';
+import { MAX_PROJECT_INSTANCES } from '@rapidtool/storage';
 
 /**
  * No cap on file COUNT per batch — the browser's own file picker has none
@@ -32,6 +33,9 @@ import { useImportedFiles } from '../hooks/useImportedFiles';
  * once holes/tabs/common-cut lines are in verbose ASCII R12 DXF.
  */
 const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024;
+
+const copiesTrimmedWarning = (trimmed: number) =>
+  `Nest takes up to ${MAX_PROJECT_INSTANCES.toLocaleString('en-US')} copies in a job: ${trimmed.toLocaleString('en-US')} were left off, and the last parts added are at a lower quantity (some at 0). Remove parts or lower quantities before adding more.`;
 
 interface ExportedSheetFile {
   fileName: string;
@@ -165,8 +169,9 @@ export function ImportStepContent() {
         : undefined;
 
       if (sheetPatch) useSheetStore.getState().updateSheet(sheetPatch);
-      if (allEntries.length > 0) addParts(allEntries);
-      if (sheetPatch) {
+      const trimmed = allEntries.length > 0 ? addParts(allEntries) : 0;
+      if (trimmed > 0) newWarnings.push(copiesTrimmedWarning(trimmed));
+      if (sheetPatch && trimmed === 0) {
         // After `updateSheet` and `addParts` — both null `result`.
         const ordered = sortSheetFiles(exportedSheets);
         useNestStore.getState().setResult(buildReimportedNestResult(ordered.map((s) => s.entries)));
@@ -233,11 +238,12 @@ export function ImportStepContent() {
       }
     }
 
-    addParts(allEntries);
+    const trimmed = addParts(allEntries);
+    if (trimmed > 0) newWarnings.push(copiesTrimmedWarning(trimmed));
     // Same convenience `handleFiles` offers: a project made only of exported
     // nest sheets keeps their exact layout through a re-parse instead of
     // dropping back to "needs nesting".
-    if (everyFileIsAnExport && exportedSheets.length > 0 && newErrors.length === 0) {
+    if (everyFileIsAnExport && exportedSheets.length > 0 && newErrors.length === 0 && trimmed === 0) {
       useNestStore.getState().setResult(buildReimportedNestResult(sortSheetFiles(exportedSheets).map((s) => s.entries)));
     }
     // Layer detection itself doesn't depend on `overrides` (see
@@ -302,7 +308,8 @@ export function ImportStepContent() {
       }
     }
 
-    addParts(allEntries);
+    const trimmed = addParts(allEntries);
+    if (trimmed > 0) newWarnings.push(copiesTrimmedWarning(trimmed));
     setFileUnits(readUnits);
     setDetectedLayers(mergeLayerInfo(dxfLayerInfoCache));
     setErrors(newErrors);

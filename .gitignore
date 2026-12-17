@@ -27,3 +27,4 @@ scripts/nest-simulation/output/
 .claude/*.lock
 
 scripts/nest-benchmark/.cache/
+dist-headers-test

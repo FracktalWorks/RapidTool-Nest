@@ -44,6 +44,8 @@ export interface SerializedSheet {
   spacing: number;
   borderGap: number;
   sheetCount: number;
+  /** Extra spacing between two parts that both have bend lines. Files from before bend clearance have none. */
+  bendClearance?: number;
   /** `'strip'` nests onto a coil (`stripWidth` across, `stripLength` available, `null` open). Files from before strip mode have none of the three: a sheet. */
   stockMode?: 'sheet' | 'strip';
   stripWidth?: number;
