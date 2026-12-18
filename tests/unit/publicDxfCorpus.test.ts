@@ -84,6 +84,7 @@ function warningKind(w: string): string {
   const skipped = /^Skipped ((?:\d+ [A-Za-z0-9_ ]+?, )*\d+ [A-Za-z0-9_ ]+?) entit/.exec(w);
   if (skipped) return 'unsupported:' + skipped[1].split(', ').map((s) => s.replace(/^\d+ /, '')).join('+');
   if (/couldn't be read/.test(w)) return 'unreadable';
+  if (/had coordinates that aren't numbers/.test(w)) return 'non-numeric';
   if (/^Open contour/.test(w)) return 'open-contour';
   if (/^…and \d+ more open contour/.test(w)) return 'more-open-contours';
   if (/^Closed \d+ gap/.test(w)) return 'gaps-closed';

@@ -23,6 +23,8 @@ declare module 'dxf' {
   export interface DxfPoint {
     x: number;
     y: number;
+    /** Polyline vertices: group 42. */
+    bulge?: number;
   }
 
   /** One parsed entity. Only the fields entities.ts reads are listed; the package's tessellator reads the rest. */
@@ -57,6 +59,15 @@ declare module 'dxf' {
     /** SPLINE degree (group code 71). */
     degree?: number;
     fitPoints?: DxfPoint[];
+    knots?: number[];
+    weights?: number[];
+    // CIRCLE, ARC, ELLIPSE: x and y above are the centre
+    r?: number;
+    startAngle?: number;
+    endAngle?: number;
+    majorX?: number;
+    majorY?: number;
+    axisRatio?: number;
   }
 
   export interface DxfBlock {

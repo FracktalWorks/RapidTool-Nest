@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { parseDXF } from '../../packages/nest-core/src/dxf/parser';
 
 const pair = (code: number, value: string | number) => `${code}\n${value}\n`;
-const circle = (x: number, y: number, r: number) => pair(0, 'CIRCLE') + pair(8, '0') + pair(10, x) + pair(20, y) + pair(30, 0) + pair(40, r);
+const circle = (x: number | string, y: number | string, r: number | string) => pair(0, 'CIRCLE') + pair(8, '0') + pair(10, x) + pair(20, y) + pair(30, 0) + pair(40, r);
 const point = pair(0, 'POINT') + pair(8, '0') + pair(10, 0) + pair(20, 0) + pair(30, 0);
 const insert = (name: string, x = 0, extra = '') => pair(0, 'INSERT') + pair(8, '0') + pair(2, name) + pair(10, x) + pair(20, 0) + pair(30, 0) + extra;
 const block = (name: string, body: string) => pair(0, 'BLOCK') + pair(8, '0') + pair(2, name) + pair(70, 0) + pair(10, 0) + pair(20, 0) + pair(30, 0) + pair(3, name) + body + pair(0, 'ENDBLK');
@@ -86,5 +86,57 @@ describe('hostile DXF input', () => {
   it('skips a block that inserts itself', () => {
     const { parts } = parseDXF(dxf(block('A', insert('A') + circle(0, 0, 1)), insert('A') + circle(100, 100, 5)), 'selfref.dxf');
     expect(parts.length).toBeGreaterThanOrEqual(1);
+  });
+});
+
+// "NaN", "Infinity", "1e999" or text where a number belongs: the entity is skipped and the warning says why, not that its type isn't supported.
+describe("DXF entities with coordinates that aren't numbers", () => {
+  const line = (x1: number | string, y1: number | string, x2: number | string, y2: number | string) =>
+    pair(0, 'LINE') + pair(8, '0') + pair(10, x1) + pair(20, y1) + pair(30, 0) + pair(11, x2) + pair(21, y2) + pair(31, 0);
+  const lwpolyline = (points: [number | string, number | string][]) =>
+    pair(0, 'LWPOLYLINE') + pair(8, '0') + pair(90, points.length) + pair(70, 1) + points.map(([x, y]) => pair(10, x) + pair(20, y)).join('');
+  const arc = (endAngle: number | string) => pair(0, 'ARC') + pair(8, '0') + pair(10, 0) + pair(20, 0) + pair(30, 0) + pair(40, 5) + pair(50, 0) + pair(51, endAngle);
+  const solid3d = pair(0, '3DSOLID') + pair(8, '0');
+  const plate = circle(0, 0, 50);
+  const isUnsupported = (w: string) => w.includes('only lines, arcs, circles');
+
+  it('reports one CIRCLE with a NaN centre in the singular, not as an unsupported type', () => {
+    const { parts, warnings } = parseDXF(dxf('', plate + circle('NaN', 0, 5)), 'nan-circle.dxf');
+    expect(parts).toHaveLength(1);
+    expect(warnings).toContain("1 CIRCLE entity had coordinates that aren't numbers and was skipped.");
+    expect(warnings.some(isUnsupported)).toBe(false);
+  });
+
+  it('reports several in the plural', () => {
+    const { warnings } = parseDXF(dxf('', plate + circle('NaN', 0, 5) + circle(0, 'Infinity', 5) + circle(0, 0, 'abc')), 'nan-circles.dxf');
+    expect(warnings).toContain("3 CIRCLE entities had coordinates that aren't numbers and were skipped.");
+  });
+
+  it('skips a LINE and a polyline with an infinite coordinate', () => {
+    const square: [number | string, number | string][] = [[200, 0], [220, 0], ['1e999', 20], [200, 20]];
+    const { parts, warnings } = parseDXF(dxf('', plate + line(0, 0, 'Infinity', 10) + lwpolyline(square)), 'inf.dxf');
+    expect(parts).toHaveLength(1);
+    expect(warnings).toContain("1 LINE entity had coordinates that aren't numbers and was skipped.");
+    expect(warnings).toContain("1 LWPOLYLINE entity had coordinates that aren't numbers and was skipped.");
+  });
+
+  it('gives both warnings, each with its own count, when an unsupported type is in the file too', () => {
+    const { warnings } = parseDXF(dxf('', plate + circle('NaN', 0, 5) + circle('NaN', 1, 5) + solid3d), 'mixed.dxf');
+    expect(warnings).toContain("2 CIRCLE entities had coordinates that aren't numbers and were skipped.");
+    expect(warnings.filter(isUnsupported)).toEqual([expect.stringMatching(/^Skipped 1 3DSOLID entity: /)]);
+  });
+
+  it('skips an ARC with an infinite end angle instead of drawing it forever', () => {
+    const t0 = Date.now();
+    const { warnings } = parseDXF(dxf('', plate + arc('Infinity')), 'inf-arc.dxf');
+    expect(Date.now() - t0).toBeLessThan(5_000);
+    expect(warnings).toContain("1 ARC entity had coordinates that aren't numbers and was skipped.");
+  });
+
+  it('skips a block reference with a non-numeric scale, not the block contents it would have drawn', () => {
+    const { parts, warnings } = parseDXF(dxf(block('HOLE', circle(0, 0, 2)), plate + insert('HOLE', 10, pair(41, 'NaN'))), 'nan-insert.dxf');
+    expect(parts).toHaveLength(1);
+    expect(warnings).toContain("1 INSERT entity had coordinates that aren't numbers and was skipped.");
+    expect(warnings.some((w) => w.includes('CIRCLE'))).toBe(false);
   });
 });
