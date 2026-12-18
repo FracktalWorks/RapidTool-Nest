@@ -139,4 +139,60 @@ describe("DXF entities with coordinates that aren't numbers", () => {
     expect(warnings).toContain("1 INSERT entity had coordinates that aren't numbers and was skipped.");
     expect(warnings.some((w) => w.includes('CIRCLE'))).toBe(false);
   });
+
+  it('reports a CIRCLE without a radius and an ARC without an angle as missing a value, not as non-numeric or unsupported', () => {
+    const noRadius = pair(0, 'CIRCLE') + pair(8, '0') + pair(10, 0) + pair(20, 0) + pair(30, 0);
+    const noStart = pair(0, 'ARC') + pair(8, '0') + pair(10, 0) + pair(20, 0) + pair(30, 0) + pair(40, 5) + pair(51, 90);
+    const noEnd = pair(0, 'ARC') + pair(8, '0') + pair(10, 0) + pair(20, 0) + pair(30, 0) + pair(40, 5) + pair(50, 0);
+    const { parts, warnings } = parseDXF(dxf('', plate + noRadius + noStart + noEnd), 'missing.dxf');
+    expect(parts).toHaveLength(1);
+    expect(warnings).toEqual([
+      '1 CIRCLE entity was missing a value needed to draw it and was skipped.',
+      '2 ARC entities were missing values needed to draw them and were skipped.',
+    ]);
+  });
+
+  it('reports a SPLINE with control points but no knots as missing a value', () => {
+    const noKnots = pair(0, 'SPLINE') + pair(8, '0') + pair(70, 8) + pair(71, 1) + [[0, 0], [10, 0], [10, 10]].map(([x, y]) => pair(10, x) + pair(20, y) + pair(30, 0)).join('');
+    const { warnings } = parseDXF(dxf('', plate + noKnots), 'no-knots.dxf');
+    expect(warnings).toEqual(['1 SPLINE entity was missing a value needed to draw it and was skipped.']);
+  });
+
+  it('skips the whole polyline when an insert scale overflows some of its points, rather than cutting the rest', () => {
+    const shape = lwpolyline([[0, 0], [1, 0], [200, 1], [0, 1]]);
+    const { parts, warnings } = parseDXF(dxf(block('BIG', shape), plate + insert('BIG', 0, pair(41, '1e307'))), 'overflow.dxf');
+    expect(parts).toHaveLength(1);
+    expect(warnings).toEqual(['1 LWPOLYLINE entity had coordinates too large to draw and was skipped.']);
+  });
+});
+
+// Values the package has a default for, or degenerate geometry it draws as NaN, must import as before.
+describe('DXF entities that leave out optional values', () => {
+  const cleanImport = (entities: string, blocks = '') => {
+    const { parts, warnings } = parseDXF(dxf(blocks, entities), 'optional.dxf');
+    expect(warnings).toEqual([]);
+    return parts;
+  };
+
+  it('draws a polyline without bulges', () => {
+    const square = pair(0, 'LWPOLYLINE') + pair(8, '0') + pair(90, 4) + pair(70, 1) + [[0, 0], [10, 0], [10, 10], [0, 10]].map(([x, y]) => pair(10, x) + pair(20, y)).join('');
+    expect(cleanImport(square)).toHaveLength(1);
+  });
+
+  const spline = (weights: number[]) =>
+    pair(0, 'SPLINE') + pair(8, '0') + pair(70, weights.length > 0 ? 12 : 8) + pair(71, 1) + [0, 0, 1, 2, 3, 4, 4].map((k) => pair(40, k)).join('') +
+    weights.map((w) => pair(41, w)).join('') + [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]].map(([x, y]) => pair(10, x) + pair(20, y) + pair(30, 0)).join('');
+
+  it('draws a spline without weights', () => {
+    expect(cleanImport(spline([]))).toHaveLength(1);
+  });
+
+  it('still draws a spline whose zero weight leaves a point that is NaN, not infinite', () => {
+    expect(cleanImport(spline([1, 1, 0, 1, 1]))).toHaveLength(1);
+  });
+
+  it('draws a block reference without scale, rotation, row count or spacing', () => {
+    const parts = cleanImport(insert('PLATE', 100) + insert('PLATE', 300, pair(70, 2) + pair(44, 50)), block('PLATE', circle(0, 0, 10)));
+    expect(parts).toHaveLength(3);
+  });
 });
