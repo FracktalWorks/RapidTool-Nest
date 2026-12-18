@@ -364,6 +364,17 @@ function mergeRole(a: LayerRole, b: LayerRole): LayerRole {
   return a === b ? a : 'unknown';
 }
 
+function mergeLayers(a: string[], b: string[]): string[] {
+  return b.every((name) => a.includes(name)) ? a : [...a, ...b.filter((name) => !a.includes(name))];
+}
+
+/** A closed contour, with the layers of the entities it was drawn from. */
+interface Loop {
+  polygon: Polygon;
+  role: LayerRole;
+  layers: string[];
+}
+
 /**
  * Greedily chains open point-sequences end-to-end (matching either endpoint,
  * reversing segments as needed) into closed loops. A chain that never closes
@@ -385,20 +396,20 @@ function mergeRole(a: LayerRole, b: LayerRole): LayerRole {
  * a one-shot match, exactly as before.
  */
 function chainIntoClosedLoops(
-  openSegments: { points: Point[]; role: LayerRole; isCommonCut: boolean }[],
+  openSegments: (OpenChain & { isCommonCut: boolean })[],
   tolerance: number,
-): { loops: { polygon: Polygon; role: LayerRole }[]; openChains: OpenChain[] } {
-  type PoolEntry = { id: number; points: Point[]; role: LayerRole; isCommonCut: boolean };
-  const entries: PoolEntry[] = openSegments.map((s, id) => ({ id, points: s.points, role: s.role, isCommonCut: s.isCommonCut }));
+): { loops: Loop[]; openChains: OpenChain[] } {
+  type PoolEntry = OpenChain & { id: number; isCommonCut: boolean };
+  const entries: PoolEntry[] = openSegments.map((s, id) => ({ id, points: s.points, role: s.role, layers: s.layers, isCommonCut: s.isCommonCut }));
   const remaining: PoolEntry[] = entries.map((e) => ({ ...e, points: e.points.slice() }));
   const usesLeft = new Map<number, number>(entries.filter((e) => e.isCommonCut).map((e) => [e.id, 2]));
 
-  const loops: { polygon: Polygon; role: LayerRole }[] = [];
+  const loops: Loop[] = [];
   const openChains: OpenChain[] = [];
 
   while (remaining.length > 0) {
     const seed = remaining.shift()!;
-    let chain: { points: Point[]; role: LayerRole } = { points: seed.points, role: seed.role };
+    let chain: OpenChain = { points: seed.points, role: seed.role, layers: seed.layers };
     const consumedCommonCutIds: number[] = [];
     if (seed.isCommonCut) {
       consumedCommonCutIds.push(seed.id);
@@ -424,7 +435,7 @@ function chainIntoClosedLoops(
         } else {
           continue;
         }
-        chain = { points: newPoints, role: mergeRole(chain.role, seg.role) };
+        chain = { points: newPoints, role: mergeRole(chain.role, seg.role), layers: mergeLayers(chain.layers, seg.layers) };
         if (seg.isCommonCut) {
           consumedCommonCutIds.push(seg.id);
           usesLeft.set(seg.id, usesLeft.get(seg.id)! - 1);
@@ -436,7 +447,7 @@ function chainIntoClosedLoops(
     }
     const closed = isClosed(chain.points, tolerance);
     if (closed) {
-      loops.push({ polygon: chain.points.slice(0, -1), role: chain.role }); // drop the duplicated closing point
+      loops.push({ polygon: chain.points.slice(0, -1), role: chain.role, layers: chain.layers }); // drop the duplicated closing point
     } else if (chain.points.length >= 2) {
       openChains.push(chain);
     }
@@ -451,7 +462,7 @@ function chainIntoClosedLoops(
       for (const id of consumedCommonCutIds) {
         if ((usesLeft.get(id) ?? 0) > 0) {
           const original = entries[id];
-          remaining.push({ id, points: original.points.slice(), role: original.role, isCommonCut: true });
+          remaining.push({ id, points: original.points.slice(), role: original.role, layers: original.layers, isCommonCut: true });
         }
       }
     }
@@ -464,6 +475,7 @@ function chainIntoClosedLoops(
 interface OpenChain {
   points: Point[];
   role: LayerRole;
+  layers: string[];
 }
 
 /** Every point within `tolerance` of the first: a zero-length line or a point drawn as a line, not a contour. */
@@ -480,7 +492,7 @@ function isDegenerateSegment(points: Point[], tolerance: number): boolean {
 function closeSmallGaps(
   chains: OpenChain[],
   tolerance: number,
-): { loops: { polygon: Polygon; role: LayerRole }[]; open: OpenChain[]; closedGaps: number[] } {
+): { loops: Loop[]; open: OpenChain[]; closedGaps: number[] } {
   // End id 2i is chain i's start, 2i + 1 its end.
   const endPoint = (id: number) => {
     const pts = chains[id >> 1].points;
@@ -522,13 +534,14 @@ function closeSmallGaps(
     closedGaps.push(d);
   }
 
-  const loops: { polygon: Polygon; role: LayerRole }[] = [];
+  const loops: Loop[] = [];
   const open: OpenChain[] = [];
   const visited = new Set<number>();
   // Walks from end `entry` through its chain and on across each joined gap; returns whether it came back round.
-  const walk = (entry: number): { points: Point[]; role: LayerRole; closed: boolean } => {
+  const walk = (entry: number): OpenChain & { closed: boolean } => {
     const points: Point[] = [];
     let role: LayerRole | null = null;
+    let layers: string[] = [];
     let at = entry;
     for (;;) {
       const i = at >> 1;
@@ -536,22 +549,23 @@ function closeSmallGaps(
       const pts = at & 1 ? chains[i].points.slice().reverse() : chains[i].points;
       for (const p of pts) points.push(p);
       role = role === null ? chains[i].role : mergeRole(role, chains[i].role);
+      layers = mergeLayers(layers, chains[i].layers);
       const next = partner.get(at ^ 1);
-      if (next === undefined) return { points, role, closed: false };
-      if (next === entry) return { points, role, closed: true };
+      if (next === undefined) return { points, role, layers, closed: false };
+      if (next === entry) return { points, role, layers, closed: true };
       at = next;
     }
   };
   // Open paths first, from an end that joins nothing; whatever is left joins up in rings.
   for (let id = 0; id < chains.length * 2; id++) {
     if (visited.has(id >> 1) || partner.has(id)) continue;
-    const { points, role } = walk(id);
-    open.push({ points, role });
+    const { points, role, layers } = walk(id);
+    open.push({ points, role, layers });
   }
   for (let i = 0; i < chains.length; i++) {
     if (visited.has(i)) continue;
-    const { points, role } = walk(2 * i);
-    loops.push({ polygon: points, role });
+    const { points, role, layers } = walk(2 * i);
+    loops.push({ polygon: points, role, layers });
   }
   return { loops, open, closedGaps };
 }
@@ -750,6 +764,175 @@ function loopFullyInside(inner: Polygon, outer: Polygon): boolean {
 }
 
 /**
+ * Edges and ends this close (mm) count as touching. Under a kerf, so no real
+ * cut-out sits this near its own part's outline.
+ */
+const FRAME_TOUCH_TOLERANCE_MM = GAP_CLOSE_TOLERANCE_MM;
+
+/** A border ring's inner rectangle sits at most this fraction of the outer one's shorter side in from each of its edges. */
+const BORDER_RING_MAX_INSET = 0.1;
+
+function nearBoxEdge(p: Point, box: LoopBbox, tol: number): boolean {
+  if (p.x < box.minX - tol || p.x > box.maxX + tol || p.y < box.minY - tol || p.y > box.maxY + tol) return false;
+  return Math.abs(p.x - box.minX) <= tol || Math.abs(p.x - box.maxX) <= tol || Math.abs(p.y - box.minY) <= tol || Math.abs(p.y - box.maxY) <= tol;
+}
+
+function isAxisAlignedRectangle(loop: Polygon, box: LoopBbox, loopArea: number): boolean {
+  const tol = FRAME_TOUCH_TOLERANCE_MM;
+  const w = box.maxX - box.minX;
+  const h = box.maxY - box.minY;
+  return w > tol && h > tol && loopArea >= 0.999 * w * h && loop.every((p) => nearBoxEdge(p, box, tol));
+}
+
+/**
+ * An open chain drawn inside a frame from its edge — a title-block line or a
+ * margin tick: axis-aligned segments, inside the rectangle, an end on its
+ * edge. One straight line right across is left out: on a rectangular
+ * sheet-metal blank that is a bend line drawn on a plain layer.
+ */
+function isEdgeLine(chain: Point[], box: LoopBbox): boolean {
+  const tol = FRAME_TOUCH_TOLERANCE_MM;
+  const c = loopBbox(chain);
+  if (c.minX < box.minX - tol || c.maxX > box.maxX + tol || c.minY < box.minY - tol || c.maxY > box.maxY + tol) return false;
+  if (!nearBoxEdge(chain[0], box, tol) && !nearBoxEdge(chain[chain.length - 1], box, tol)) return false;
+  for (let i = 0; i + 1 < chain.length; i++) {
+    if (Math.abs(chain[i + 1].x - chain[i].x) > tol && Math.abs(chain[i + 1].y - chain[i].y) > tol) return false;
+  }
+  const across =
+    (c.maxY - c.minY <= tol && c.minX <= box.minX + tol && c.maxX >= box.maxX - tol) ||
+    (c.maxX - c.minX <= tol && c.minY <= box.minY + tol && c.maxY >= box.maxY - tol);
+  return !across;
+}
+
+/** Margin ticks along a frame's edge come in numbers; fewer straight lines from the edge could be bend lines stopping at relief holes. */
+const MIN_FRAME_EDGE_TICKS = 4;
+
+/** A title-block outline drawn from the edge, which turns a corner as no bend line does, or a row of margin ticks. */
+function hasFrameMarginLines(openChains: Point[][], box: LoopBbox): boolean {
+  const tol = FRAME_TOUCH_TOLERANCE_MM;
+  const lines = openChains.filter((chain) => isEdgeLine(chain, box));
+  const turnsCorner = (chain: Point[]) => {
+    const c = loopBbox(chain);
+    return c.maxX - c.minX > tol && c.maxY - c.minY > tol;
+  };
+  return lines.some(turnsCorner) || lines.length >= MIN_FRAME_EDGE_TICKS;
+}
+
+interface DrawingFrame {
+  index: number;
+  /** Title-block cells: closed rectangles against the frame's edge or each other, skipped with it. */
+  cells: number[];
+  /** Loops directly inside the frame that aren't its cells: the part outlines it was drawn round. */
+  contentCount: number;
+  contentLayers: Set<string>;
+}
+
+/**
+ * A drawing frame or title block drawn round the parts in model space
+ * encloses them all, so the even-odd rule reads it as one part with the real
+ * parts as its holes and their holes as parts of their own. A frame on its
+ * own named layer is caught by `ANNOTATION_LAYER_KEYWORDS`; this catches one
+ * on layer "0" or any other plain layer, where Layer Mapping can't separate
+ * it from the parts.
+ *
+ * A rectangular plate with cut-outs, or with a part nested in a cut-out, has
+ * the same containment shape, so every test must hold:
+ * - a root loop on a layer that says nothing about cut role (not tagged or
+ *   set Outer/Interior), and an axis-aligned rectangle;
+ * - something only a drawing sheet has: a rectangle cell meeting its edge
+ *   from inside (no cut-out can touch its own part's outline and still leave
+ *   material between), or `hasFrameMarginLines`;
+ * - at least one loop directly inside holds a solid loop of its own: read as
+ *   a hole, a part with holes would have turned its holes into parts;
+ * - and it isn't the outer edge of a border ring, a second rectangle just
+ *   inside it holding everything: the parts inside a ring already come out
+ *   right, and dropping the outer edge would make the inner one swallow them.
+ */
+function findDrawingFrames(
+  tree: {
+    loops: Polygon[];
+    roles: LayerRole[];
+    areas: number[];
+    bboxes: LoopBbox[];
+    containers: number[][];
+    directParent: (number | null)[];
+    resolvedState: ('solid' | 'hole')[];
+  },
+  openChains: Point[][],
+  layersOf: (i: number) => string[],
+): DrawingFrame[] {
+  const { loops, roles, areas, bboxes, containers, directParent, resolvedState } = tree;
+  const n = loops.length;
+  const tol = FRAME_TOUCH_TOLERANCE_MM;
+  const children: number[][] = Array.from({ length: n }, () => []);
+  const holdsSolid: boolean[] = new Array(n).fill(false);
+  for (let k = 0; k < n; k++) {
+    const p = directParent[k];
+    if (p === null) continue;
+    children[p].push(k);
+    if (resolvedState[k] === 'solid') holdsSolid[p] = true;
+  }
+
+  const frames: DrawingFrame[] = [];
+  for (let i = 0; i < n; i++) {
+    if (directParent[i] !== null || roles[i] !== 'unknown') continue;
+    const box = bboxes[i];
+    const holes = children[i].filter((j) => resolvedState[j] === 'hole');
+    if (!holes.some((j) => holdsSolid[j])) continue;
+    if (!isAxisAlignedRectangle(loops[i], box, areas[i])) continue;
+
+    // Cells grow outward from the frame's edge through cells touching cells.
+    const cellBoxes: LoopBbox[] = [box];
+    const cells: number[] = [];
+    let candidates = holes.filter((j) => !holdsSolid[j] && isAxisAlignedRectangle(loops[j], bboxes[j], areas[j]));
+    for (let grew = true; grew; ) {
+      grew = false;
+      candidates = candidates.filter((j) => {
+        const touching = loops[j].filter((p) => cellBoxes.some((b) => nearBoxEdge(p, b, tol))).length;
+        if (touching < 2) return true;
+        cells.push(j);
+        cellBoxes.push(bboxes[j]);
+        grew = true;
+        return false;
+      });
+    }
+    if (cells.length === 0 && !hasFrameMarginLines(openChains, box)) continue;
+
+    const content = holes.filter((j) => !cells.includes(j));
+    const minSide = Math.min(box.maxX - box.minX, box.maxY - box.minY);
+    const borderRing = content.some(
+      (j) =>
+        holdsSolid[j] &&
+        isAxisAlignedRectangle(loops[j], bboxes[j], areas[j]) &&
+        bboxes[j].minX - box.minX <= BORDER_RING_MAX_INSET * minSide &&
+        box.maxX - bboxes[j].maxX <= BORDER_RING_MAX_INSET * minSide &&
+        bboxes[j].minY - box.minY <= BORDER_RING_MAX_INSET * minSide &&
+        box.maxY - bboxes[j].maxY <= BORDER_RING_MAX_INSET * minSide,
+    );
+    if (borderRing) continue;
+
+    const contentLayers = new Set<string>();
+    for (let k = 0; k < n; k++) {
+      if (containers[k].includes(i) && !cells.includes(k)) for (const name of layersOf(k)) contentLayers.add(name);
+    }
+    frames.push({ index: i, cells, contentCount: content.length, contentLayers });
+  }
+  return frames;
+}
+
+function formatFrameWarning(frame: Loop, box: LoopBbox, { contentCount, contentLayers }: DrawingFrame): string {
+  const names = frame.layers.map((name) => `"${name}"`).join(', ');
+  const layerText = `${frame.layers.length === 1 ? 'layer' : 'layers'} ${names}`;
+  const undo = frame.layers.every((name) => !contentLayers.has(name))
+    ? `set ${layerText} to Outer in Layer Mapping`
+    : 'put it on a layer of its own in your CAD software and set that layer to Outer in Layer Mapping';
+  return (
+    `Skipped a drawing frame on ${layerText}: a ${(box.maxX - box.minX).toFixed(2)}×${(box.maxY - box.minY).toFixed(2)}mm rectangle with a title block or margin lines along its edge, ` +
+    `drawn round ${contentCount} outline(s) that were read as parts of their own. If the rectangle is a real part, ${undo}.`
+  );
+}
+
+/**
  * Groups closed loops into `{ outline, holes }` pairs — layer-tagged loops
  * (see `classifyLayerRole` and the header comment's rule (1) for exactly
  * when an outer tag is honored); untagged loops
@@ -758,7 +941,8 @@ function loopFullyInside(inner: Polygon, outer: Polygon): boolean {
  * comment for why this is safe).
  */
 function groupLoopsIntoParts(
-  loopEntries: { polygon: Polygon; role: LayerRole }[],
+  loopEntries: Loop[],
+  openChains: Point[][],
 ): { parts: { outline: Polygon; holes: Polygon[] }[]; warnings: string[] } {
   const loops = loopEntries.map((e) => e.polygon);
   const roles = loopEntries.map((e) => e.role);
@@ -824,6 +1008,17 @@ function groupLoopsIntoParts(
       while (anc !== null && resolvedState[anc] !== 'solid') anc = directParent[anc];
       attachTo[i] = anc; // null only for a malformed file — see the guard below
     }
+  }
+
+  const frames = findDrawingFrames({ loops, roles, areas, bboxes, containers, directParent, resolvedState }, openChains, (i) => loopEntries[i].layers);
+  if (frames.length > 0) {
+    const skipped = new Set(frames.flatMap((f) => [f.index, ...f.cells]));
+    const regrouped = groupLoopsIntoParts(
+      loopEntries.filter((_, i) => !skipped.has(i)),
+      openChains,
+    );
+    const frameWarnings = frames.map((f) => formatFrameWarning(loopEntries[f.index], bboxes[f.index], f));
+    return { parts: regrouped.parts, warnings: [...frameWarnings, ...regrouped.warnings] };
   }
 
   const warnings: string[] = [];
@@ -971,8 +1166,8 @@ export function parseDXF(
     );
   }
 
-  const closedLoops: { polygon: Polygon; role: LayerRole }[] = [];
-  const openSegments: { points: Point[]; role: LayerRole; isCommonCut: boolean }[] = [];
+  const closedLoops: Loop[] = [];
+  const openSegments: (OpenChain & { isCommonCut: boolean })[] = [];
   const rawBendLines: BendLine[] = [];
   const annotationLayersSkipped = new Set<string>();
 
@@ -1048,12 +1243,12 @@ export function parseDXF(
       }
 
       if (isClosed(points, JOIN_TOLERANCE_MM)) {
-        closedLoops.push({ polygon: points.slice(0, -1), role });
+        closedLoops.push({ polygon: points.slice(0, -1), role, layers: [rawLayerName] });
       } else if (isDegenerateSegment(points, JOIN_TOLERANCE_MM)) {
         // A zero-length line holds no geometry: nothing to report.
       } else {
         const isCommonCut = rawLayerName.toLowerCase() === COMMON_CUT_LAYER_NAME.toLowerCase();
-        openSegments.push({ points, role, isCommonCut });
+        openSegments.push({ points, role, layers: [rawLayerName], isCommonCut });
       }
     }
   }
@@ -1070,15 +1265,14 @@ export function parseDXF(
   const loopPolygons = uniqueLoops.map((l) => l.polygon);
   const loopBoxes = loopPolygons.map(loopBbox);
   const overlappingLines = new Set(stillOpen.filter((c) => liesOnSomeLoop(c.points, loopPolygons, loopBoxes, JOIN_TOLERANCE_MM)));
-  const gaps: OpenContourGap[] = stillOpen
-    .filter((c) => !overlappingLines.has(c))
-    .map((c) => {
-      const start = c.points[0];
-      const end = c.points[c.points.length - 1];
-      return { start, end, gapDistanceMM: Math.hypot(end.x - start.x, end.y - start.y) };
-    });
+  const looseChains = stillOpen.filter((c) => !overlappingLines.has(c));
+  const gaps: OpenContourGap[] = looseChains.map((c) => {
+    const start = c.points[0];
+    const end = c.points[c.points.length - 1];
+    return { start, end, gapDistanceMM: Math.hypot(end.x - start.x, end.y - start.y) };
+  });
 
-  const { parts: groupedParts, warnings: holeGroupingWarnings } = groupLoopsIntoParts(uniqueLoops);
+  const { parts: groupedParts, warnings: holeGroupingWarnings } = groupLoopsIntoParts(uniqueLoops, looseChains.map((c) => c.points));
   const bendLinesByPart = assignBendLinesToParts(rawBendLines, groupedParts);
 
   const parts: Part[] = groupedParts.map(({ outline, holes }, i) => ({
