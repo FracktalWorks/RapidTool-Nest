@@ -9,6 +9,7 @@ import { Upload, Trash2, Sparkles, Box } from 'lucide-react';
 import { Button } from '@rapidtool/cad-ui';
 import { parseDXF, inspectDXFLayers, type DxfLengthUnit, type DxfUnits } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
+import { geometryCache } from '@/stores/geometryCache';
 import { useSheetStore, stockSheetSize, type SheetState } from '@/stores/sheetStore';
 import { dxfFileCache, dxfLayerInfoCache, useLayerOverridesStore, useImportMessagesStore } from '@/stores/dxfFileCache';
 import { buildReimportedNestResult } from '@/utils/buildReimportedNestResult';
@@ -17,6 +18,7 @@ import { LayerMappingCard } from './LayerMappingCard';
 import { SAMPLE_SHEET_METAL_FIXTURES, type SampleFixture } from '../sampleFixtures';
 import { ingestParsedParts, type PartEntry } from '../utils/ingestParsedParts';
 import { mergeLayerInfo } from '../utils/mergeLayerInfo';
+import { matchReparsedParts, reparseScale, type PreviousPart } from '../utils/matchReparsedParts';
 import { useRemoveImportedFile } from '../hooks/useRemoveImportedFile';
 import { useImportedFiles } from '../hooks/useImportedFiles';
 import { MAX_PROJECT_INSTANCES } from '@rapidtool/storage';
@@ -194,11 +196,16 @@ export function ImportStepContent() {
     const newWarnings: string[] = [];
     const allEntries: PartEntry[] = [];
 
-    // Snapshot existing quantities/rotations by sourceFileName
-    const currentSettings = new Map<string, { quantity: number; rotationAllowed: number[] | 'free' }>();
-    for (const p of parts) {
-      currentSettings.set(p.sourceFileName, { quantity: p.quantity, rotationAllowed: p.rotationAllowed });
+    // Before `resetStore`, which clears geometryCache: the outlines are how each part is found again after the re-parse.
+    const previousParts = new Map<string, PreviousPart[]>();
+    for (const p of useNestStore.getState().parts) {
+      const outline = geometryCache.get(p.id);
+      if (!outline) continue;
+      const list = previousParts.get(p.sourceFileName) ?? [];
+      list.push({ outline, quantity: p.quantity, rotationAllowed: p.rotationAllowed });
+      previousParts.set(p.sourceFileName, list);
     }
+    const previousUnits = useLayerOverridesStore.getState().fileUnits;
 
     resetStore();
 
@@ -219,12 +226,16 @@ export function ImportStepContent() {
       try {
         const { parts: extractedParts, warnings: fileWarnings, isReimportedNestSheet, units } = parseDXF(contents, fileName, currentOverrides, { units: unitChoices[fileName] });
         readUnits[fileName] = units;
-        const savedConfig = currentSettings.get(fileName);
+        const kept = matchReparsedParts(
+          previousParts.get(fileName) ?? [],
+          extractedParts.map((p) => p.outline),
+          reparseScale(previousUnits[fileName]?.unit, units.unit),
+        );
         const { errors: fileErrors, warnings: classifiedWarnings, entries } = ingestParsedParts(
           fileName,
           extractedParts,
           fileWarnings,
-          savedConfig ? () => savedConfig : undefined,
+          (_, i) => kept[i],
         );
         if (isReimportedNestSheet) markRigidGroup(entries, fileName);
         if (isReimportedNestSheet && entries.length > 0) exportedSheets.push({ fileName, entries });
@@ -255,7 +266,7 @@ export function ImportStepContent() {
     setErrors(newErrors);
     setWarnings(newWarnings);
     setIsImporting(false);
-  }, [parts, resetStore, addParts, setDetectedLayers, setErrors, setFileUnits, setWarnings]);
+  }, [resetStore, addParts, setDetectedLayers, setErrors, setFileUnits, setWarnings]);
 
   // Re-reads every file, not just this one: the same path "Apply Layer
   // Rules" takes, which keeps quantities and rotations and pairs every
