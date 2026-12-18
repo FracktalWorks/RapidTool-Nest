@@ -85,6 +85,8 @@ function warningKind(w: string): string {
   if (skipped) return 'unsupported:' + skipped[1].split(', ').map((s) => s.replace(/^\d+ /, '')).join('+');
   if (/couldn't be read/.test(w)) return 'unreadable';
   if (/had coordinates that aren't numbers/.test(w)) return 'non-numeric';
+  if (/missing (a value|values) needed to draw/.test(w)) return 'missing-values';
+  if (/had coordinates too large to draw/.test(w)) return 'too-large';
   if (/^Open contour/.test(w)) return 'open-contour';
   if (/^…and \d+ more open contour/.test(w)) return 'more-open-contours';
   if (/^Closed \d+ gap/.test(w)) return 'gaps-closed';

@@ -37,6 +37,10 @@ export interface EntityReadReport {
   unreadable: Map<string, number>;
   /** Entities skipped because a coordinate, size or angle in the file isn't a finite number ("NaN", "Infinity", "1e999", text), by type. */
   nonNumeric: Map<string, number>;
+  /** Entities skipped because the file leaves out a value they can't be drawn without (a coordinate, radius, angle, spline degree or knots), by type. */
+  missingValues: Map<string, number>;
+  /** Entities skipped because finite values overflowed to infinity once drawn (a huge insert scale or offset), by type. */
+  tooLarge: Map<string, number>;
   /** Block names INSERTs referenced but the file doesn't define. */
   missingBlocks: Set<string>;
   /** INSERTs skipped for nesting deeper than `MAX_BLOCK_DEPTH`. */
@@ -90,7 +94,7 @@ function count(map: Map<string, number>, key: string): void {
   map.set(key, (map.get(key) ?? 0) + 1);
 }
 
-/** An absent field is left to the package's default; only a value the file gave counts. */
+/** Judges only values the file gave: an absent one is `missingRequiredValue`'s concern, or has a default (bulge, weights, an insert's position, scale, rotation, rows, columns and spacing). */
 const notFinite = (v: number | undefined): boolean => v !== undefined && !Number.isFinite(v);
 const pointNotFinite = (p: DxfPoint | undefined): boolean => p !== undefined && (notFinite(p.x) || notFinite(p.y));
 
@@ -119,6 +123,31 @@ function hasNonFiniteGeometry(e: DxfEntity): boolean {
       return false;
   }
 }
+
+/** Values the package draws with and has no default for: left out of the file, they draw as NaN. */
+function missingRequiredValue(e: DxfEntity): boolean {
+  const absent = (...values: (number | undefined)[]) => values.some((v) => v === undefined);
+  switch (e.type) {
+    case 'LINE':
+      return absent(e.start?.x, e.start?.y, e.end?.x, e.end?.y);
+    case 'LWPOLYLINE':
+    case 'POLYLINE':
+      return !e.polyfaceMesh && !e.polygonMesh && (e.vertices ?? []).some((v) => absent(v.x, v.y));
+    case 'CIRCLE':
+      return absent(e.x, e.y, e.r);
+    case 'ARC':
+      return absent(e.x, e.y, e.r, e.startAngle, e.endAngle);
+    case 'ELLIPSE':
+      return absent(e.x, e.y, e.majorX, e.majorY, e.axisRatio, e.startAngle, e.endAngle);
+    case 'SPLINE':
+      // One drawn from fit points alone has no control points either: that's a form the package doesn't draw, reported as unsupported.
+      return (e.controlPoints ?? []).length > 0 && (absent(e.degree) || (e.knots ?? []).length === 0);
+    default:
+      return false;
+  }
+}
+
+const isInfinite = (v: number): boolean => v === Infinity || v === -Infinity;
 
 function hasNonFiniteInsert(e: DxfEntity, block: DxfBlock): boolean {
   return [e.x, e.y, e.scaleX, e.scaleY, e.rotation, e.rowCount, e.columnCount, e.rowSpacing, e.columnSpacing, block.x, block.y].some(notFinite);
@@ -298,7 +327,7 @@ function unparsedEntityTypes(contents: string): Map<string, number> {
 
 export function readEntityPolylines(helper: Helper, contents: string): { polylines: EntityPolyline[]; report: EntityReadReport } {
   const parsed: DxfParsed = helper.parsed;
-  const report: EntityReadReport = { unsupported: unparsedEntityTypes(contents), unreadable: new Map(), nonNumeric: new Map(), missingBlocks: new Set(), tooDeep: 0, truncated: false, highDegreeSplines: 0, paperSpace: 0 };
+  const report: EntityReadReport = { unsupported: unparsedEntityTypes(contents), unreadable: new Map(), nonNumeric: new Map(), missingValues: new Map(), tooLarge: new Map(), missingBlocks: new Set(), tooDeep: 0, truncated: false, highDegreeSplines: 0, paperSpace: 0 };
   const blocks = new Map((parsed.blocks ?? []).map((b) => [b.name, b]));
   const leaves: Leaf[] = [];
   expand(parsed.entities ?? [], blocks, [], undefined, 0, leaves, report, { left: MAX_EXPANDED_ENTITIES }, new Map());
@@ -315,19 +344,27 @@ export function readEntityPolylines(helper: Helper, contents: string): { polylin
       count(report.nonNumeric, typeLabel(entity));
       continue;
     }
+    if (missingRequiredValue(entity)) {
+      count(report.missingValues, typeLabel(entity));
+      continue;
+    }
     let drawn: [number, number][];
-    let vertices: [number, number][];
     try {
       const raw = toPolylines({ entities: [entity], blocks: [], tables: parsed.tables, header: {} }).polylines[0]?.vertices ?? [];
       drawn = applyTransforms(raw, transforms);
-      vertices = drawn.filter(([x, y]) => Number.isFinite(x) && Number.isFinite(y));
     } catch {
       count(report.unreadable, typeLabel(entity));
       continue;
     }
+    // Infinity only comes from finite values overflowing; dropping those points would cut a different shape.
+    if (drawn.some(([x, y]) => isInfinite(x) || isInfinite(y))) {
+      count(report.tooLarge, typeLabel(entity));
+      continue;
+    }
+    // NaN points come from degenerate geometry, such as a spline control point of weight 0, and are dropped.
+    const vertices = drawn.filter(([x, y]) => !Number.isNaN(x) && !Number.isNaN(y));
     if (vertices.length < 2) {
-      // Drawn but not to numbers: a missing radius or centre, or an insert scale that overflows — not an unsupported type.
-      if (vertices.length < drawn.length) count(report.nonNumeric, typeLabel(entity));
+      if (vertices.length < drawn.length) count(report.unreadable, typeLabel(entity));
       else if (!ANNOTATION_TYPES.has(entity.type)) count(report.unsupported, typeLabel(entity));
       continue;
     }
@@ -367,6 +404,12 @@ export function entityReportWarnings(report: EntityReadReport, partsFound: boole
   }
   for (const [type, n] of report.nonNumeric) {
     warnings.push(`${plural(n, `${type} entity`, `${type} entities`)} had coordinates that aren't numbers and ${n === 1 ? 'was' : 'were'} skipped.`);
+  }
+  for (const [type, n] of report.missingValues) {
+    warnings.push(`${n === 1 ? `1 ${type} entity was missing a value needed to draw it and was` : `${n} ${type} entities were missing values needed to draw them and were`} skipped.`);
+  }
+  for (const [type, n] of report.tooLarge) {
+    warnings.push(`${plural(n, `${type} entity`, `${type} entities`)} had coordinates too large to draw and ${n === 1 ? 'was' : 'were'} skipped.`);
   }
   if (report.missingBlocks.size > 0) {
     warnings.push(`Skipped references to ${plural(report.missingBlocks.size, 'block', 'blocks')} the file doesn't define: ${[...report.missingBlocks].slice(0, 5).join(', ')}.`);
