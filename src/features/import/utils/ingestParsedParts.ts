@@ -37,19 +37,19 @@ export interface IngestResult {
  * `fileWarnings` as errors (if nothing from this file placed at all — the
  * user needs to know the whole file failed, not just see a warning they
  * might miss) or warnings (partial success — real parts came out, these are
- * advisory). `resolveConfig`, when given, overrides each part's own
- * quantity/rotation (used by re-parse, which restores the user's existing
- * settings for a file instead of resetting them to the freshly-parsed
- * defaults).
+ * advisory). `resolveConfig`, when given, overrides a part's own
+ * quantity/rotation wherever it returns settings (used by re-parse, which
+ * restores the user's existing settings for each part it can match instead
+ * of resetting them to the freshly-parsed defaults).
  */
 export function ingestParsedParts(
   fileName: string,
   extractedParts: Part[],
   fileWarnings: string[],
-  resolveConfig?: (part: Part) => { quantity: number; rotationAllowed: Part['rotationAllowed'] },
+  resolveConfig?: (part: Part, index: number) => { quantity: number; rotationAllowed: Part['rotationAllowed'] } | undefined,
 ): IngestResult {
-  const entries: PartEntry[] = extractedParts.map((part) => {
-    const config = resolveConfig?.(part) ?? { quantity: part.quantity, rotationAllowed: part.rotationAllowed };
+  const entries: PartEntry[] = extractedParts.map((part, index) => {
+    const config = resolveConfig?.(part, index) ?? { quantity: part.quantity, rotationAllowed: part.rotationAllowed };
     return {
       meta: {
         id: part.id,
