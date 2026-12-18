@@ -22,7 +22,7 @@
  * transforms applied afterwards in the package's own order.
  */
 import { toPolylines } from 'dxf';
-import type { DxfBlock, DxfEntity, DxfLayer, DxfParsed, DxfTransform, Helper } from 'dxf';
+import type { DxfBlock, DxfEntity, DxfLayer, DxfParsed, DxfPoint, DxfTransform, Helper } from 'dxf';
 
 export interface EntityPolyline {
   vertices: [number, number][];
@@ -35,6 +35,8 @@ export interface EntityReadReport {
   unsupported: Map<string, number>;
   /** Entities that threw while being read, by type. */
   unreadable: Map<string, number>;
+  /** Entities skipped because a coordinate, size or angle in the file isn't a finite number ("NaN", "Infinity", "1e999", text), by type. */
+  nonNumeric: Map<string, number>;
   /** Block names INSERTs referenced but the file doesn't define. */
   missingBlocks: Set<string>;
   /** INSERTs skipped for nesting deeper than `MAX_BLOCK_DEPTH`. */
@@ -86,6 +88,40 @@ function typeLabel(e: DxfEntity): string {
 
 function count(map: Map<string, number>, key: string): void {
   map.set(key, (map.get(key) ?? 0) + 1);
+}
+
+/** An absent field is left to the package's default; only a value the file gave counts. */
+const notFinite = (v: number | undefined): boolean => v !== undefined && !Number.isFinite(v);
+const pointNotFinite = (p: DxfPoint | undefined): boolean => p !== undefined && (notFinite(p.x) || notFinite(p.y));
+
+/**
+ * Whether a number the entity's outline is drawn from isn't finite. Checked
+ * before tessellating, not just filtered after: an infinite ARC or ELLIPSE end
+ * angle sends the package's arc loop on forever, and dropping one bad vertex
+ * from a polyline would cut a different shape.
+ */
+function hasNonFiniteGeometry(e: DxfEntity): boolean {
+  switch (e.type) {
+    case 'LINE':
+      return pointNotFinite(e.start) || pointNotFinite(e.end);
+    case 'LWPOLYLINE':
+    case 'POLYLINE':
+      return (e.vertices ?? []).some((v) => pointNotFinite(v) || notFinite(v.bulge));
+    case 'CIRCLE':
+      return [e.x, e.y, e.r].some(notFinite);
+    case 'ARC':
+      return [e.x, e.y, e.r, e.startAngle, e.endAngle].some(notFinite);
+    case 'ELLIPSE':
+      return [e.x, e.y, e.majorX, e.majorY, e.axisRatio, e.startAngle, e.endAngle].some(notFinite);
+    case 'SPLINE':
+      return notFinite(e.degree) || (e.controlPoints ?? []).some(pointNotFinite) || [...(e.knots ?? []), ...(e.weights ?? [])].some(notFinite);
+    default:
+      return false;
+  }
+}
+
+function hasNonFiniteInsert(e: DxfEntity, block: DxfBlock): boolean {
+  return [e.x, e.y, e.scaleX, e.scaleY, e.rotation, e.rowCount, e.columnCount, e.rowSpacing, e.columnSpacing, block.x, block.y].some(notFinite);
 }
 
 /** A block's contents are drawn relative to its base point: move them so the base point is the origin. */
@@ -157,6 +193,10 @@ function expand(
     const block = e.block === undefined ? undefined : blocks.get(e.block);
     if (!block) {
       report.missingBlocks.add(e.block ?? '(unnamed)');
+      continue;
+    }
+    if (hasNonFiniteInsert(e, block)) {
+      count(report.nonNumeric, 'INSERT');
       continue;
     }
     if (depth >= MAX_BLOCK_DEPTH) {
@@ -258,7 +298,7 @@ function unparsedEntityTypes(contents: string): Map<string, number> {
 
 export function readEntityPolylines(helper: Helper, contents: string): { polylines: EntityPolyline[]; report: EntityReadReport } {
   const parsed: DxfParsed = helper.parsed;
-  const report: EntityReadReport = { unsupported: unparsedEntityTypes(contents), unreadable: new Map(), missingBlocks: new Set(), tooDeep: 0, truncated: false, highDegreeSplines: 0, paperSpace: 0 };
+  const report: EntityReadReport = { unsupported: unparsedEntityTypes(contents), unreadable: new Map(), nonNumeric: new Map(), missingBlocks: new Set(), tooDeep: 0, truncated: false, highDegreeSplines: 0, paperSpace: 0 };
   const blocks = new Map((parsed.blocks ?? []).map((b) => [b.name, b]));
   const leaves: Leaf[] = [];
   expand(parsed.entities ?? [], blocks, [], undefined, 0, leaves, report, { left: MAX_EXPANDED_ENTITIES }, new Map());
@@ -271,16 +311,24 @@ export function readEntityPolylines(helper: Helper, contents: string): { polylin
       report.highDegreeSplines++;
       continue;
     }
+    if (hasNonFiniteGeometry(entity)) {
+      count(report.nonNumeric, typeLabel(entity));
+      continue;
+    }
+    let drawn: [number, number][];
     let vertices: [number, number][];
     try {
       const raw = toPolylines({ entities: [entity], blocks: [], tables: parsed.tables, header: {} }).polylines[0]?.vertices ?? [];
-      vertices = applyTransforms(raw, transforms).filter(([x, y]) => Number.isFinite(x) && Number.isFinite(y));
+      drawn = applyTransforms(raw, transforms);
+      vertices = drawn.filter(([x, y]) => Number.isFinite(x) && Number.isFinite(y));
     } catch {
       count(report.unreadable, typeLabel(entity));
       continue;
     }
     if (vertices.length < 2) {
-      if (!ANNOTATION_TYPES.has(entity.type)) count(report.unsupported, typeLabel(entity));
+      // Drawn but not to numbers: a missing radius or centre, or an insert scale that overflows — not an unsupported type.
+      if (vertices.length < drawn.length) count(report.nonNumeric, typeLabel(entity));
+      else if (!ANNOTATION_TYPES.has(entity.type)) count(report.unsupported, typeLabel(entity));
       continue;
     }
     points += vertices.length;
@@ -316,6 +364,9 @@ export function entityReportWarnings(report: EntityReadReport, partsFound: boole
   }
   for (const [type, n] of report.unreadable) {
     warnings.push(`${plural(n, `${type} entity`, `${type} entities`)} couldn't be read (malformed in the file) and ${n === 1 ? 'was' : 'were'} skipped.`);
+  }
+  for (const [type, n] of report.nonNumeric) {
+    warnings.push(`${plural(n, `${type} entity`, `${type} entities`)} had coordinates that aren't numbers and ${n === 1 ? 'was' : 'were'} skipped.`);
   }
   if (report.missingBlocks.size > 0) {
     warnings.push(`Skipped references to ${plural(report.missingBlocks.size, 'block', 'blocks')} the file doesn't define: ${[...report.missingBlocks].slice(0, 5).join(', ')}.`);
