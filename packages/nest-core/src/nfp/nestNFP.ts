@@ -172,7 +172,8 @@ export interface NestNFPOptions {
    * Called while the first pass runs, with its layout so far — a large job's
    * first pass takes minutes on a slow computer, and nothing else reports
    * before it ends. `placed` counts the parts placed so far: the rest aren't
-   * placed yet, and may still fit — the pass hasn't ended. At most once per
+   * placed yet, and may still fit — the pass hasn't ended. Never with every
+   * part placed: that layout isn't the result yet. At most once per
    * `firstPassProgressIntervalMs`, and never when the pass ends sooner. Timed
    * by `performance.now`, not `clock`, and only reads the pass, so the search
    * and its result are the same with or without it.
@@ -269,6 +270,9 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
   const progressInterval = options?.firstPassProgressIntervalMs ?? FIRST_PASS_PROGRESS_INTERVAL_MS;
   let lastProgressAt = performance.now();
   const anchorPass = runPass('area-desc/pure-blf', areaDescOrdering, false, onFirstPassProgress && ((sheetsState, placedCount) => {
+    // With every part placed a report would read as finished, but the pass
+    // and the end passes still change the layout; `onImprovement` reports it.
+    if (placedCount === requested) return;
     const at = performance.now();
     if (at - lastProgressAt < progressInterval) return;
     lastProgressAt = at;
