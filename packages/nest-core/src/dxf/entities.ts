@@ -94,7 +94,7 @@ function count(map: Map<string, number>, key: string): void {
   map.set(key, (map.get(key) ?? 0) + 1);
 }
 
-/** Judges only values the file gave: an absent one is `missingRequiredValue`'s concern, or has a default (bulge, weights, an insert's position, scale, rotation, rows, columns and spacing). */
+/** Judges only values the file gave; absent ones are `missingRequiredValue`'s concern. */
 const notFinite = (v: number | undefined): boolean => v !== undefined && !Number.isFinite(v);
 const pointNotFinite = (p: DxfPoint | undefined): boolean => p !== undefined && (notFinite(p.x) || notFinite(p.y));
 
@@ -140,7 +140,7 @@ function missingRequiredValue(e: DxfEntity): boolean {
     case 'ELLIPSE':
       return absent(e.x, e.y, e.majorX, e.majorY, e.axisRatio, e.startAngle, e.endAngle);
     case 'SPLINE':
-      // One drawn from fit points alone has no control points either: that's a form the package doesn't draw, reported as unsupported.
+      // One given by fit points alone has no control points, a form the package can't draw: without knots it draws nothing (unsupported), with them it throws (unreadable).
       return (e.controlPoints ?? []).length > 0 && (absent(e.degree) || (e.knots ?? []).length === 0);
     default:
       return false;
@@ -336,7 +336,7 @@ export function readEntityPolylines(helper: Helper, contents: string): { polylin
   const polylines: EntityPolyline[] = [];
   let points = 0;
   for (const { entity, transforms } of leaves) {
-    if (entity.type === 'SPLINE' && (entity.degree ?? 3) > MAX_SPLINE_DEGREE) {
+    if (entity.type === 'SPLINE' && entity.degree !== undefined && entity.degree > MAX_SPLINE_DEGREE) {
       report.highDegreeSplines++;
       continue;
     }
@@ -361,8 +361,8 @@ export function readEntityPolylines(helper: Helper, contents: string): { polylin
       count(report.tooLarge, typeLabel(entity));
       continue;
     }
-    // NaN points come from degenerate geometry, such as a spline control point of weight 0, and are dropped.
-    const vertices = drawn.filter(([x, y]) => !Number.isNaN(x) && !Number.isNaN(y));
+    // What's left that isn't finite (NaN, or a value the package left undefined) comes from degenerate geometry, such as a spline control point of weight 0: dropped.
+    const vertices = drawn.filter(([x, y]) => Number.isFinite(x) && Number.isFinite(y));
     if (vertices.length < 2) {
       if (vertices.length < drawn.length) count(report.unreadable, typeLabel(entity));
       else if (!ANNOTATION_TYPES.has(entity.type)) count(report.unsupported, typeLabel(entity));
