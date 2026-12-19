@@ -13,7 +13,7 @@
  * worth a second tsconfig just for this one file.
  */
 import { nestBLF, nestBLFAlong, nestNFP, nestResultCost } from '@rapidtool/nest-core';
-import type { NestStopReason } from '@rapidtool/nest-core';
+import type { NestResult, NestStopReason } from '@rapidtool/nest-core';
 import type { NestRequest, NestWorkerResponse } from './protocol';
 
 interface DedicatedWorkerScope {
@@ -30,6 +30,9 @@ ctx.onmessage = async (event) => {
     // handles both without branching on which path was taken.
     const { parts, sheet, algorithm, seed, squeezeAxis, firstPassProgress } = event.data;
     let stopReason: NestStopReason = 'converged';
+    const onFirstPassProgress = firstPassProgress
+      ? (partial: NestResult) => ctx.postMessage({ type: 'progress', result: partial, cost: nestResultCost(partial, parts, sheet), unfinished: partial.placed < partial.requested })
+      : undefined;
     const result = algorithm === 'nfp'
       ? await nestNFP(parts, sheet, {
         seed,
@@ -38,11 +41,9 @@ ctx.onmessage = async (event) => {
           stopReason = reason;
         },
         onImprovement: (progress) => ctx.postMessage({ type: 'progress', result: progress, cost: nestResultCost(progress, parts, sheet), unfinished: false }),
-        onFirstPassProgress: firstPassProgress
-          ? (partial) => ctx.postMessage({ type: 'progress', result: partial, cost: nestResultCost(partial, parts, sheet), unfinished: partial.placed < partial.requested })
-          : undefined,
+        onFirstPassProgress,
       })
-      : squeezeAxis ? nestBLFAlong(squeezeAxis, parts, sheet) : nestBLF(parts, sheet);
+      : squeezeAxis ? nestBLFAlong(squeezeAxis, parts, sheet, { onFirstPassProgress }) : nestBLF(parts, sheet, { onFirstPassProgress });
     ctx.postMessage({ type: 'success', result, cost: nestResultCost(result, parts, sheet), stopReason });
   } catch (err) {
     ctx.postMessage({ type: 'error', message: err instanceof Error ? err.message : String(err) });

@@ -16,7 +16,7 @@ export * from './export/svgWriter';
 // with the unrelated app-level `SheetState` in `src/stores/sheetStore.ts`
 // (sheet *config*, not nest-core's placement bookkeeping) — keeping this
 // barrel narrow avoids that landmine for anyone importing both.
-export { nestBLF, nestBLFAlong, DEFAULT_BEND_CLEARANCE_MM } from './algorithms/nestBLF';
+export { nestBLF, nestBLFAlong, DEFAULT_BEND_CLEARANCE_MM, type NestBLFOptions } from './algorithms/nestBLF';
 export * from './algorithms/holeSubNest';
 // `nestNFP` — the precision-over-speed alternative engine (same narrow,
 // explicit style as `nestBLF` above; its own internal `NfpPlacedInstance`/

@@ -15,6 +15,14 @@ import { nestUnits } from './nestUnits';
  * 521 s; 109 s against 156 s, both on a shared machine) and uses fewer sheets
  * (69 against 86; 19 against 22). The limit sits at the edge of those
  * measurements, not at a size where `nestBLF` was found to be better.
+ *
+ * Re-checked 2026-12-18 (#1528), after `nestBLF` stopped retrying full
+ * sheets: it now runs about 3–7× faster than `nestNFP`'s first pass, and
+ * both show parts within seconds. Kept at 3,000 for the sheets: on the
+ * 31-file job ×97 (3,007) `nestNFP` uses 82 against 92 and its whole run
+ * ends in about 8 minutes on a 4× slower computer. Its first pass grows
+ * faster than the job (161 s CPU at 3,007, 575 s at 6,014; `nestBLF` 44 s
+ * and 82 s), so past this a large job would wait 40 minutes and more.
  */
 export const NFP_AUTO_ROUTE_MAX_INSTANCES = 3000;
 

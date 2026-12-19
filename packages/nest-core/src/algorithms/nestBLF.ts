@@ -166,6 +166,7 @@ import {
   instancesFromPlacements,
   buildInstanceOrderings,
   usableSheetConfig,
+  FIRST_PASS_PROGRESS_INTERVAL_MS,
   ORDERING_STRATEGIES,
   rectsOverlap,
   spliceSubNestResultsBeforeHosts,
@@ -758,17 +759,42 @@ export function compactSheetPlacementsDownward(state: SheetState, sheet: SheetCo
  * ordering, keep the best" loop. Pulled out verbatim so the orderings loop
  * below can call it once per strategy without duplicating this logic.
  */
-function runWithInstances(instances: Instance[], parts: Part[], usableSheet: SheetConfig, maxSheets: number): SheetState[] {
+function runWithInstances(
+  instances: Instance[],
+  parts: Part[],
+  usableSheet: SheetConfig,
+  maxSheets: number,
+  /** Called after each instance the main pass places, with the sheets so far. Read only. No part sits in a hole yet: the hole passes run after the main pass. */
+  onPlaced?: (sheetsState: readonly SheetState[], placedCount: number) => void,
+): SheetState[] {
   const sheetsState: SheetState[] = [];
+  let placedCount = 0;
   // Instances the main shelf/column pass couldn't place anywhere at all —
   // handed to the hole sub-nesting pass below as the only candidates it's
   // allowed to try (it never reconsiders something the main pass already
   // placed, see holeSubNest.ts's header).
   const unplacedInstances: Instance[] = [];
 
+  // `tryPlaceOnSheet` depends only on the sheet and the part, and changes
+  // nothing when it fails, so a part that found no room on a sheet finds none
+  // again until something else is placed there. On a job of thousands of
+  // parts nearly every attempt on an earlier, full sheet is such a repeat:
+  // without this, time grew with parts × sheets. Keyed by how many parts the
+  // sheet held at the failed attempt.
+  const noRoomAt = new Map<SheetState, Map<string, number>>();
   for (const instance of instances) {
-    const placedOnExisting = sheetsState.some((state) => tryPlaceOnSheet(state, instance, usableSheet));
-    if (placedOnExisting) continue;
+    const placedOnExisting = sheetsState.some((state) => {
+      let noRoom = noRoomAt.get(state);
+      if (noRoom?.get(instance.partId) === state.placed.length) return false;
+      if (tryPlaceOnSheet(state, instance, usableSheet)) return true;
+      if (!noRoom) noRoomAt.set(state, (noRoom = new Map()));
+      noRoom.set(instance.partId, state.placed.length);
+      return false;
+    });
+    if (placedOnExisting) {
+      onPlaced?.(sheetsState, ++placedCount);
+      continue;
+    }
 
     let placedOnNewSheet = false;
     if (sheetsState.length < maxSheets) {
@@ -783,6 +809,7 @@ function runWithInstances(instances: Instance[], parts: Part[], usableSheet: She
       if (tryPlaceOnSheet(newSheet, instance, usableSheet)) {
         sheetsState.push(newSheet);
         placedOnNewSheet = true;
+        onPlaced?.(sheetsState, ++placedCount);
       }
     }
     // Sheet budget exhausted, or this instance doesn't fit even a brand-new
@@ -1044,25 +1071,47 @@ function usedHeightSum(sheetsState: SheetState[]): number {
  * sheet's longer side: a second run would double a time that is already
  * the longest of any job, to change only the last sheet's offcut.
  */
-export function nestBLF(parts: Part[], sheet: SheetConfig): NestResult {
+export function nestBLF(parts: Part[], sheet: SheetConfig, options?: NestBLFOptions): NestResult {
   const requested = parts.reduce((sum, p) => sum + Math.max(0, p.quantity), 0);
-  if (requested > MULTI_START_INSTANCE_LIMIT) return nestBLFAlong(longerSideAxis(sheet), parts, sheet);
-  const candidates = (['height', 'width'] as const).map((axis) => {
-    const result = nestBLFAlong(axis, parts, sheet);
+  if (requested > MULTI_START_INSTANCE_LIMIT) return nestBLFAlong(longerSideAxis(sheet), parts, sheet, options);
+  const candidates = (['height', 'width'] as const).map((axis, i) => {
+    const result = nestBLFAlong(axis, parts, sheet, i === 0 ? options : undefined);
     return { result, cost: nestResultCost(result, parts, sheet) };
   });
   candidates.sort((a, b) => compareNestResultCosts(a.cost, b.cost));
   return candidates[0].result;
 }
 
-/** One BLF nest packed along `axis` — what `nestBLF` compares. */
-export function nestBLFAlong(axis: SqueezeAxis, parts: Part[], sheet: SheetConfig): NestResult {
-  if (axis === 'height') return { ...nestAlongHeight(parts, sheet), squeezeAxis: 'height' };
-  const turned = turnedJob(parts, sheet);
-  return { ...unturnResult(nestAlongHeight(turned.parts, turned.sheet), parts, sheet), squeezeAxis: 'width' };
+export interface NestBLFOptions {
+  /**
+   * Called while the first pass places parts, with its layout so far — the
+   * same report as `NestNFPOptions.onFirstPassProgress`. A job of thousands
+   * of parts runs for minutes on a slow computer, and nothing else reports
+   * before it ends. `placed` counts the parts placed so far; the rest aren't
+   * placed yet and may still fit. The layout is the main pass's, before its
+   * compaction and hole passes, so it never has every part placed: that one
+   * isn't the result. At most once per `firstPassProgressIntervalMs`,
+   * timed by `performance.now`; it only reads the pass, so the result is the
+   * same with or without it.
+   */
+  onFirstPassProgress?: (partial: NestResult) => void;
+  /** Least time between `onFirstPassProgress` calls, in ms. Default `FIRST_PASS_PROGRESS_INTERVAL_MS`. */
+  firstPassProgressIntervalMs?: number;
 }
 
-function nestAlongHeight(parts: Part[], sheet: SheetConfig): NestResult {
+/** One BLF nest packed along `axis` — what `nestBLF` compares. */
+export function nestBLFAlong(axis: SqueezeAxis, parts: Part[], sheet: SheetConfig, options?: NestBLFOptions): NestResult {
+  const onProgress = options?.onFirstPassProgress;
+  if (axis === 'height') {
+    const report = onProgress && ((partial: NestResult) => onProgress({ ...partial, squeezeAxis: 'height' }));
+    return { ...nestAlongHeight(parts, sheet, report, options?.firstPassProgressIntervalMs), squeezeAxis: 'height' };
+  }
+  const turned = turnedJob(parts, sheet);
+  const report = onProgress && ((partial: NestResult) => onProgress({ ...unturnResult(partial, parts, sheet), squeezeAxis: 'width' }));
+  return { ...unturnResult(nestAlongHeight(turned.parts, turned.sheet, report, options?.firstPassProgressIntervalMs), parts, sheet), squeezeAxis: 'width' };
+}
+
+function nestAlongHeight(parts: Part[], sheet: SheetConfig, onFirstPassProgress?: (partial: NestResult) => void, progressIntervalMs = FIRST_PASS_PROGRESS_INTERVAL_MS): NestResult {
   const requested = parts.reduce((sum, p) => sum + Math.max(0, p.quantity), 0);
   if (requested === 0) {
     return { sheets: [], requested: 0, placed: 0, failureReason: 'no_solution' };
@@ -1089,8 +1138,23 @@ function nestAlongHeight(parts: Part[], sheet: SheetConfig): NestResult {
   let bestSheetCount = Infinity;
   let bestUsedHeight = Infinity;
 
-  for (const instances of orderings) {
-    const sheetsState = runWithInstances(instances, parts, usableSheet, maxSheets);
+  const toNestSheets = (sheetsState: readonly SheetState[]): NestSheet[] =>
+    sheetsState.map((state) => ({
+      placements: state.placements.map((p) => ({ ...p, x: p.x + borderGap, y: p.y + borderGap })),
+    }));
+  let lastProgressAt = performance.now();
+  const onPlaced = onFirstPassProgress && ((sheetsState: readonly SheetState[], placedCount: number) => {
+    // With every part placed a report would read as finished, but compaction
+    // and the hole passes still move parts; the result follows soon after.
+    if (placedCount === requested) return;
+    const at = performance.now();
+    if (at - lastProgressAt < progressIntervalMs) return;
+    lastProgressAt = at;
+    onFirstPassProgress({ sheets: toNestSheets(sheetsState), requested, placed: placedCount, failureReason: null });
+  });
+
+  for (const [i, instances] of orderings.entries()) {
+    const sheetsState = runWithInstances(instances, parts, usableSheet, maxSheets, i === 0 ? onPlaced : undefined);
     const placedCount = sheetsState.reduce((sum, s) => sum + s.placed.length, 0);
     const sheetCount = sheetsState.length;
     const height = usedHeightSum(sheetsState);
@@ -1109,9 +1173,7 @@ function nestAlongHeight(parts: Part[], sheet: SheetConfig): NestResult {
   // `orderings` always has at least one entry, so `bestSheetsState` is
   // always assigned by the loop above.
   const sheetsState = bestSheetsState as SheetState[];
-  const sheets: NestSheet[] = sheetsState.map((state) => ({
-    placements: state.placements.map((p) => ({ ...p, x: p.x + borderGap, y: p.y + borderGap })),
-  }));
+  const sheets = toNestSheets(sheetsState);
   const placed = bestPlaced;
 
   let failureReason: NestResult['failureReason'] = null;
