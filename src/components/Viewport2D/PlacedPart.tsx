@@ -1,11 +1,8 @@
 /**
- * PlacedPart — one placement's rendered shape on the Viewport2D sheet.
- * Split out of Viewport2D/index.tsx and wrapped in React.memo so that
- * hovering/selecting one part doesn't re-render every other placement.
- * The part's path is drawn in its own coordinates (`partPath`, cached per
- * part) and moved into place by an SVG transform, so a newly arrived layout
- * changes one short attribute per placement instead of rebuilding and
- * re-parsing every outline's vertices (#1527).
+ * PlacedPart — one placement's rendered shape on the Viewport2D sheet,
+ * memoised so hovering one part doesn't re-render the others. The path is
+ * drawn in the part's own coordinates and moved into place by an SVG
+ * transform, so a new layout changes one short attribute per placement.
  */
 import { memo } from 'react';
 import type { Placement, Point, Polygon } from '@rapidtool/nest-core';

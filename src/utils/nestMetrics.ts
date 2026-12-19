@@ -64,7 +64,7 @@ const partMetricsCache = new WeakMap<Polygon, { holes: Polygon[] | undefined; me
 
 /**
  * Computes true net cutting area (outline area minus any interior cutouts) and total perimeter.
- * Cached per outline: every arriving layout re-measures each placement, and a part's geometry doesn't change (#1527).
+ * Cached per outline: every arriving layout re-measures each placement, and a part's geometry doesn't change.
  */
 export function calculatePartMetrics(outline: Polygon, holes?: Polygon[]): { netAreaMM2: number; perimeterMM: number } {
   if (!outline || outline.length === 0) return { netAreaMM2: 0, perimeterMM: 0 };
