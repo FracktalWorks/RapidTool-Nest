@@ -766,29 +766,6 @@ function loopFullyInside(inner: Polygon, outer: Polygon): boolean {
 /** Edges this close (mm) count as touching: containment's own tolerance, so a cell that meets the frame's edge is also a loop inside it. */
 const FRAME_TOUCH_TOLERANCE_MM = JOIN_TOLERANCE_MM;
 
-/** Standard drawing sheets (mm, short side first): ISO A0–A4 and ANSI A–E. */
-const DRAWING_SHEETS_MM: [name: string, short: number, long: number][] = [
-  ['A0', 841, 1189],
-  ['A1', 594, 841],
-  ['A2', 420, 594],
-  ['A3', 297, 420],
-  ['A4', 210, 297],
-  ['ANSI A', 215.9, 279.4],
-  ['ANSI B', 279.4, 431.8],
-  ['ANSI C', 431.8, 558.8],
-  ['ANSI D', 558.8, 863.6],
-  ['ANSI E', 863.6, 1117.6],
-];
-
-const DRAWING_SHEET_TOLERANCE_MM = 1;
-
-function drawingSheetName(box: LoopBbox): string | undefined {
-  const w = box.maxX - box.minX;
-  const h = box.maxY - box.minY;
-  const [short, long] = w < h ? [w, h] : [h, w];
-  return DRAWING_SHEETS_MM.find(([, s, l]) => Math.abs(short - s) <= DRAWING_SHEET_TOLERANCE_MM && Math.abs(long - l) <= DRAWING_SHEET_TOLERANCE_MM)?.[0];
-}
-
 /** A border ring's inner rectangle sits at most this fraction of the outer one's shorter side in from each of its edges. */
 const BORDER_RING_MAX_INSET = 0.1;
 
@@ -824,26 +801,39 @@ function sharesEdge(a: LoopBbox, b: LoopBbox, tol: number): boolean {
 /**
  * The cells of a title block drawn as closed rectangles inside `frame`: at
  * least `MIN_TITLE_BLOCK_CELLS` empty rectangles joined edge to edge, tiling
- * a block that fills one of the frame's corners and spans at most
- * `TITLE_BLOCK_MAX_SPAN` of it each way. Corner reliefs and stacked edge
- * tabs on a real plate can look the same, so this alone never skips a loop
- * (see `findDrawingFrames`).
+ * a block that fills one of its corners and spans at most
+ * `TITLE_BLOCK_MAX_SPAN` of it each way. Empty when there is none.
  */
 function findTitleBlockCells(frame: LoopBbox, candidates: number[], bboxes: LoopBbox[], areas: number[]): number[] {
+  if (candidates.length < MIN_TITLE_BLOCK_CELLS) return [];
   const tol = FRAME_TOUCH_TOLERANCE_MM;
   const root = candidates.map((_, k) => k);
   const find = (k: number): number => {
     while (root[k] !== k) k = root[k] = root[root[k]];
     return k;
   };
-  // Sweep along x: only boxes whose x-ranges meet can share an edge.
-  const byMinX = candidates.map((_, k) => k).sort((p, q) => bboxes[candidates[p]].minX - bboxes[candidates[q]].minX);
-  for (let si = 0; si < byMinX.length; si++) {
-    const a = bboxes[candidates[byMinX[si]]];
-    for (let sj = si + 1; sj < byMinX.length && bboxes[candidates[byMinX[sj]]].minX <= a.maxX + tol; sj++) {
-      if (sharesEdge(a, bboxes[candidates[byMinX[sj]]], tol)) root[find(byMinX[si])] = find(byMinX[sj]);
+  // Two boxes share an edge only where one's max meets the other's min, so
+  // index the mins: each box looks up just the boxes starting where it ends.
+  const key = (v: number) => Math.round(v / tol);
+  const byMinX = new Map<number, number[]>();
+  const byMinY = new Map<number, number[]>();
+  const add = (map: Map<number, number[]>, at: number, k: number) => {
+    const list = map.get(at);
+    if (list) list.push(k);
+    else map.set(at, [k]);
+  };
+  candidates.forEach((j, k) => {
+    add(byMinX, key(bboxes[j].minX), k);
+    add(byMinY, key(bboxes[j].minY), k);
+  });
+  candidates.forEach((j, k) => {
+    const a = bboxes[j];
+    for (let d = -1; d <= 1; d++) {
+      for (const m of [...(byMinX.get(key(a.maxX) + d) ?? []), ...(byMinY.get(key(a.maxY) + d) ?? [])]) {
+        if (sharesEdge(a, bboxes[candidates[m]], tol)) root[find(k)] = find(m);
+      }
     }
-  }
+  });
   const groups = new Map<number, number[]>();
   candidates.forEach((j, k) => {
     const g = find(k);
@@ -875,28 +865,16 @@ function findTitleBlockCells(frame: LoopBbox, candidates: number[], bboxes: Loop
 
 interface DrawingFrame {
   index: number;
-  /** The title block's cells, skipped with the frame. */
-  cells: number[];
-  /** Loops directly inside the frame that aren't its cells: the part outlines it was drawn round. */
-  contentCount: number;
-  /** Of those, the ones holding solid loops: parts with holes, read as holes. */
-  holedCount: number;
+  /** Cut-outs directly inside the frame that hold a part. */
+  holdingCount: number;
   contentLayers: Set<string>;
-  /** The drawing sheet the frame's size matches. Only such a frame is skipped; any other only gets a warning. */
-  sheet?: string;
 }
 
 /**
- * A frame on a plain layer reads as one part with the real parts as its
- * holes and their holes as parts. A rectangular plate with a part nested in
- * a cut-out has the same shape, and skipping a real plate would drop it from
- * the job, so a candidate needs: a root axis-aligned rectangle on a layer
- * with no cut role; a loop directly inside holding a solid loop; a title
- * block in a corner (`findTitleBlockCells`); and not the outer edge of a
- * border ring, whose inner rectangle would otherwise swallow the parts it
- * holds today. Real plates still pass all four (corner reliefs, stacked
- * tabs), so the caller skips a candidate only when it is also the size of a
- * drawing sheet, and otherwise just warns.
+ * Rectangles that look like a drawing frame round the parts: a frame on a
+ * plain layer reads as one part with the real parts as its cut-outs. Only
+ * reported, never skipped: a real blank with corner reliefs or tabs and a
+ * part nested in a cut-out has exactly the same geometry, at any size.
  */
 function findDrawingFrames(
   tree: {
@@ -951,34 +929,20 @@ function findDrawingFrames(
     for (let k = 0; k < n; k++) {
       if (containers[k].includes(i) && !cellSet.has(k)) for (const name of layersOf(k)) contentLayers.add(name);
     }
-    frames.push({
-      index: i,
-      cells,
-      contentCount: content.length,
-      holedCount: content.filter((j) => holdsSolid[j]).length,
-      contentLayers,
-      sheet: drawingSheetName(box),
-    });
+    frames.push({ index: i, holdingCount: content.filter((j) => holdsSolid[j]).length, contentLayers });
   }
   return frames;
 }
 
-function formatFrameWarning(frame: Loop, box: LoopBbox, { contentCount, holedCount, contentLayers, sheet }: DrawingFrame): string {
+function formatFrameWarning(frame: Loop, box: LoopBbox, { holdingCount, contentLayers }: DrawingFrame): string {
   const names = frame.layers.map((name) => `"${name}"`).join(', ');
   const layerText = `${frame.layers.length === 1 ? 'layer' : 'layers'} ${names}`;
-  const size = `${(box.maxX - box.minX).toFixed(2)}×${(box.maxY - box.minY).toFixed(2)}mm`;
-  const ownLayer = frame.layers.every((name) => !contentLayers.has(name));
-  const setLayer = (role: string) =>
-    ownLayer ? `set ${layerText} to ${role} in Layer Mapping` : `put it on a layer of its own in your CAD software and set that layer to ${role} in Layer Mapping`;
-  if (sheet) {
-    return (
-      `Skipped a drawing frame on ${layerText}: a ${size} (${sheet} sheet) rectangle with a title block in its corner, ` +
-      `drawn round ${contentCount} outline(s) that were read as parts of their own. If the rectangle is a real part, ${setLayer('Outer')}.`
-    );
-  }
+  const ignore = frame.layers.every((name) => !contentLayers.has(name))
+    ? `set ${layerText} to Ignore in Layer Mapping`
+    : 'put it on a layer of its own in your CAD software and set that layer to Ignore in Layer Mapping';
   return (
-    `A ${size} rectangle on ${layerText} holds ${holedCount} outline(s) that are read as holes but have holes of their own. ` +
-    `If it is a drawing frame or title block, ${setLayer('Ignore')}; if it is a real part, nothing needs doing.`
+    `A ${(box.maxX - box.minX).toFixed(2)}×${(box.maxY - box.minY).toFixed(2)}mm rectangle on ${layerText} has ${holdingCount} cut-out(s) with a part inside ` +
+    `and a block of cells in its corner, like a drawing frame. If it is a frame, ${ignore}; if it is a real part, nothing needs doing.`
   );
 }
 
@@ -992,7 +956,6 @@ function formatFrameWarning(frame: Loop, box: LoopBbox, { contentCount, holedCou
  */
 function groupLoopsIntoParts(
   loopEntries: Loop[],
-  detectFrames = true,
 ): { parts: { outline: Polygon; holes: Polygon[] }[]; warnings: string[] } {
   const loops = loopEntries.map((e) => e.polygon);
   const roles = loopEntries.map((e) => e.role);
@@ -1060,18 +1023,8 @@ function groupLoopsIntoParts(
     }
   }
 
-  const frames = detectFrames ? findDrawingFrames({ loops, roles, areas, bboxes, containers, directParent, resolvedState }, (i) => loopEntries[i].layers) : [];
-  const frameWarnings = frames.map((f) => formatFrameWarning(loopEntries[f.index], bboxes[f.index], f));
-  const skipped = new Set(frames.filter((f) => f.sheet).flatMap((f) => [f.index, ...f.cells]));
-  if (skipped.size > 0) {
-    const regrouped = groupLoopsIntoParts(
-      loopEntries.filter((_, i) => !skipped.has(i)),
-      false,
-    );
-    return { parts: regrouped.parts, warnings: [...frameWarnings, ...regrouped.warnings] };
-  }
-
-  const warnings: string[] = [...frameWarnings];
+  const frames = findDrawingFrames({ loops, roles, areas, bboxes, containers, directParent, resolvedState }, (i) => loopEntries[i].layers);
+  const warnings: string[] = frames.map((f) => formatFrameWarning(loopEntries[f.index], bboxes[f.index], f));
   const result: { outline: Polygon; holes: Polygon[] }[] = [];
 
   for (const i of order) {
