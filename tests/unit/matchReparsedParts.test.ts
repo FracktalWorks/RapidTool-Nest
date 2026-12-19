@@ -1,6 +1,4 @@
-// A re-parse (Apply Layer Rules, choosing a file's units) used to give every
-// part of a file the last part's quantity and rotation: 1, 1, 50 came back
-// as 50, 50, 50.
+// A re-parse used to give every part of a file the last part's settings: 1, 1, 50 came back as 50, 50, 50.
 import { describe, it, expect } from 'vitest';
 import { parseDXF, type LayerOverrides, type DxfLengthUnit, type Polygon } from '@rapidtool/nest-core';
 import { matchReparsedParts, reparseScale, type PreviousPart } from '@/features/import/utils/matchReparsedParts';
@@ -43,7 +41,9 @@ function reparse(
 ) {
   const snapshot: PreviousPart[] = previous.map((e) => ({ outline: e.outline, quantity: e.meta.quantity, rotationAllowed: e.meta.rotationAllowed }));
   const { parts, warnings } = parseDXF(DXF, 'brackets.dxf', overrides, { units: units?.after });
-  const kept = matchReparsedParts(snapshot, parts.map((p) => p.outline), reparseScale(units?.before, units?.after));
+  const scale = reparseScale(units?.before, units?.after);
+  if (scale === null) throw new Error('unknown units change');
+  const kept = matchReparsedParts(snapshot, parts.map((p) => p.outline), scale);
   return ingestParsedParts('brackets.dxf', parts, warnings, (_, i) => kept[i]).entries;
 }
 
@@ -120,7 +120,24 @@ describe('matchReparsedParts', () => {
   });
 
   it('does not match an unscaled outline after a units change', () => {
-    expect(matchReparsedParts([prev(rect(0, 0, 10, 10), 5)], [rect(0, 0, 10, 10)], reparseScale('mm', 'cm'))).toEqual([undefined]);
-    expect(matchReparsedParts([prev(rect(0, 0, 10, 10), 5)], [rect(0, 0, 100, 100)], reparseScale('mm', 'cm'))[0]?.quantity).toBe(5);
+    expect(matchReparsedParts([prev(rect(0, 0, 10, 10), 5)], [rect(0, 0, 10, 10)], 10)).toEqual([undefined]);
+    expect(matchReparsedParts([prev(rect(0, 0, 10, 10), 5)], [rect(0, 0, 100, 100)], 10)[0]?.quantity).toBe(5);
+  });
+});
+
+describe('reparseScale', () => {
+  it('is the ratio of the two units’ millimetres', () => {
+    expect(reparseScale('mm', 'cm')).toBe(10);
+    expect(reparseScale('in', 'mm')).toBeCloseTo(1 / 25.4, 12);
+  });
+
+  it('is 1 when the units did not change, including a stated unit outside the list (both undefined)', () => {
+    expect(reparseScale('in', 'in')).toBe(1);
+    expect(reparseScale(undefined, undefined)).toBe(1);
+  });
+
+  it('is unknown (null) when only one side is a known unit, so nothing is matched rather than guessed', () => {
+    expect(reparseScale(undefined, 'mm')).toBeNull();
+    expect(reparseScale('mm', undefined)).toBeNull();
   });
 });

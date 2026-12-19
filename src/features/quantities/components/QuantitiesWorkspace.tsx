@@ -128,6 +128,7 @@ export function QuantitiesWorkspace() {
             return (
               <Card
                 key={part.id}
+                data-testid="part-card"
                 className="flex flex-col overflow-hidden rounded-lg border-border bg-card shadow-xs transition-shadow hover:shadow-sm"
               >
                 {/* Visual Preview */}
