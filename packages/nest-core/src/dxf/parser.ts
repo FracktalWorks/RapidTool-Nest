@@ -763,11 +763,31 @@ function loopFullyInside(inner: Polygon, outer: Polygon): boolean {
   return true;
 }
 
-/**
- * Edges and ends this close (mm) count as touching. Under a kerf, so no real
- * cut-out sits this near its own part's outline.
- */
-const FRAME_TOUCH_TOLERANCE_MM = GAP_CLOSE_TOLERANCE_MM;
+/** Edges this close (mm) count as touching: containment's own tolerance, so a cell that meets the frame's edge is also a loop inside it. */
+const FRAME_TOUCH_TOLERANCE_MM = JOIN_TOLERANCE_MM;
+
+/** Standard drawing sheets (mm, short side first): ISO A0–A4 and ANSI A–E. */
+const DRAWING_SHEETS_MM: [name: string, short: number, long: number][] = [
+  ['A0', 841, 1189],
+  ['A1', 594, 841],
+  ['A2', 420, 594],
+  ['A3', 297, 420],
+  ['A4', 210, 297],
+  ['ANSI A', 215.9, 279.4],
+  ['ANSI B', 279.4, 431.8],
+  ['ANSI C', 431.8, 558.8],
+  ['ANSI D', 558.8, 863.6],
+  ['ANSI E', 863.6, 1117.6],
+];
+
+const DRAWING_SHEET_TOLERANCE_MM = 1;
+
+function drawingSheetName(box: LoopBbox): string | undefined {
+  const w = box.maxX - box.minX;
+  const h = box.maxY - box.minY;
+  const [short, long] = w < h ? [w, h] : [h, w];
+  return DRAWING_SHEETS_MM.find(([, s, l]) => Math.abs(short - s) <= DRAWING_SHEET_TOLERANCE_MM && Math.abs(long - l) <= DRAWING_SHEET_TOLERANCE_MM)?.[0];
+}
 
 /** A border ring's inner rectangle sits at most this fraction of the outer one's shorter side in from each of its edges. */
 const BORDER_RING_MAX_INSET = 0.1;
@@ -805,8 +825,9 @@ function sharesEdge(a: LoopBbox, b: LoopBbox, tol: number): boolean {
  * The cells of a title block drawn as closed rectangles inside `frame`: at
  * least `MIN_TITLE_BLOCK_CELLS` empty rectangles joined edge to edge, tiling
  * a block that fills one of the frame's corners and spans at most
- * `TITLE_BLOCK_MAX_SPAN` of it each way. Cut-outs never do this: each would
- * leave no material between it, its neighbours and the part's edge.
+ * `TITLE_BLOCK_MAX_SPAN` of it each way. Corner reliefs and stacked edge
+ * tabs on a real plate can look the same, so this alone never skips a loop
+ * (see `findDrawingFrames`).
  */
 function findTitleBlockCells(frame: LoopBbox, candidates: number[], bboxes: LoopBbox[], areas: number[]): number[] {
   const tol = FRAME_TOUCH_TOLERANCE_MM;
@@ -858,18 +879,24 @@ interface DrawingFrame {
   cells: number[];
   /** Loops directly inside the frame that aren't its cells: the part outlines it was drawn round. */
   contentCount: number;
+  /** Of those, the ones holding solid loops: parts with holes, read as holes. */
+  holedCount: number;
   contentLayers: Set<string>;
+  /** The drawing sheet the frame's size matches. Only such a frame is skipped; any other only gets a warning. */
+  sheet?: string;
 }
 
 /**
  * A frame on a plain layer reads as one part with the real parts as its
- * holes and their holes as parts. A rectangular plate with cut-outs, or with
- * a part nested in one, has the same shape, and skipping a real plate would
- * drop a part from the job, so every test must hold: a root axis-aligned
- * rectangle on a layer with no cut role; a part with holes of its own
- * directly inside; a title block in a corner (`findTitleBlockCells`); and
- * not the outer edge of a border ring, whose inner rectangle would otherwise
- * swallow the parts it holds today.
+ * holes and their holes as parts. A rectangular plate with a part nested in
+ * a cut-out has the same shape, and skipping a real plate would drop it from
+ * the job, so a candidate needs: a root axis-aligned rectangle on a layer
+ * with no cut role; a loop directly inside holding a solid loop; a title
+ * block in a corner (`findTitleBlockCells`); and not the outer edge of a
+ * border ring, whose inner rectangle would otherwise swallow the parts it
+ * holds today. Real plates still pass all four (corner reliefs, stacked
+ * tabs), so the caller skips a candidate only when it is also the size of a
+ * drawing sheet, and otherwise just warns.
  */
 function findDrawingFrames(
   tree: {
@@ -924,20 +951,34 @@ function findDrawingFrames(
     for (let k = 0; k < n; k++) {
       if (containers[k].includes(i) && !cellSet.has(k)) for (const name of layersOf(k)) contentLayers.add(name);
     }
-    frames.push({ index: i, cells, contentCount: content.length, contentLayers });
+    frames.push({
+      index: i,
+      cells,
+      contentCount: content.length,
+      holedCount: content.filter((j) => holdsSolid[j]).length,
+      contentLayers,
+      sheet: drawingSheetName(box),
+    });
   }
   return frames;
 }
 
-function formatFrameWarning(frame: Loop, box: LoopBbox, { contentCount, contentLayers }: DrawingFrame): string {
+function formatFrameWarning(frame: Loop, box: LoopBbox, { contentCount, holedCount, contentLayers, sheet }: DrawingFrame): string {
   const names = frame.layers.map((name) => `"${name}"`).join(', ');
   const layerText = `${frame.layers.length === 1 ? 'layer' : 'layers'} ${names}`;
-  const undo = frame.layers.every((name) => !contentLayers.has(name))
-    ? `set ${layerText} to Outer in Layer Mapping`
-    : 'put it on a layer of its own in your CAD software and set that layer to Outer in Layer Mapping';
+  const size = `${(box.maxX - box.minX).toFixed(2)}×${(box.maxY - box.minY).toFixed(2)}mm`;
+  const ownLayer = frame.layers.every((name) => !contentLayers.has(name));
+  const setLayer = (role: string) =>
+    ownLayer ? `set ${layerText} to ${role} in Layer Mapping` : `put it on a layer of its own in your CAD software and set that layer to ${role} in Layer Mapping`;
+  if (sheet) {
+    return (
+      `Skipped a drawing frame on ${layerText}: a ${size} (${sheet} sheet) rectangle with a title block in its corner, ` +
+      `drawn round ${contentCount} outline(s) that were read as parts of their own. If the rectangle is a real part, ${setLayer('Outer')}.`
+    );
+  }
   return (
-    `Skipped a drawing frame on ${layerText}: a ${(box.maxX - box.minX).toFixed(2)}×${(box.maxY - box.minY).toFixed(2)}mm rectangle with a title block in its corner, ` +
-    `drawn round ${contentCount} outline(s) that were read as parts of their own. If the rectangle is a real part, ${undo}.`
+    `A ${size} rectangle on ${layerText} holds ${holedCount} outline(s) that are read as holes but have holes of their own. ` +
+    `If it is a drawing frame or title block, ${setLayer('Ignore')}; if it is a real part, nothing needs doing.`
   );
 }
 
@@ -1020,17 +1061,17 @@ function groupLoopsIntoParts(
   }
 
   const frames = detectFrames ? findDrawingFrames({ loops, roles, areas, bboxes, containers, directParent, resolvedState }, (i) => loopEntries[i].layers) : [];
-  if (frames.length > 0) {
-    const skipped = new Set(frames.flatMap((f) => [f.index, ...f.cells]));
+  const frameWarnings = frames.map((f) => formatFrameWarning(loopEntries[f.index], bboxes[f.index], f));
+  const skipped = new Set(frames.filter((f) => f.sheet).flatMap((f) => [f.index, ...f.cells]));
+  if (skipped.size > 0) {
     const regrouped = groupLoopsIntoParts(
       loopEntries.filter((_, i) => !skipped.has(i)),
       false,
     );
-    const frameWarnings = frames.map((f) => formatFrameWarning(loopEntries[f.index], bboxes[f.index], f));
     return { parts: regrouped.parts, warnings: [...frameWarnings, ...regrouped.warnings] };
   }
 
-  const warnings: string[] = [];
+  const warnings: string[] = [...frameWarnings];
   const result: { outline: Polygon; holes: Polygon[] }[] = [];
 
   for (const i of order) {
