@@ -157,12 +157,16 @@ export const CollapsiblePanel: React.FC<CollapsiblePanelProps> = ({
   // Use controlled or uncontrolled state
   const isOpen = controlledOpen !== undefined ? controlledOpen : internalOpen;
 
-  // Measure content height for animation
+  // Measure content height for animation. Observed rather than read after every
+  // render: reading it then forces the browser to lay out the whole page
+  // synchronously, each time a parent re-renders.
   useEffect(() => {
-    if (contentRef.current) {
-      setContentHeight(contentRef.current.scrollHeight);
-    }
-  }, [children, isOpen]);
+    const el = contentRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => setContentHeight(el.scrollHeight));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const handleToggle = useCallback(() => {
     if (disabled) return;

@@ -167,6 +167,7 @@ export function Viewport2D() {
   }
 
   const sheetRemnant = currentSheetMetrics?.remnant;
+  const copyIndex = new Map<string, number>();
 
   return (
     <div
@@ -515,9 +516,14 @@ export function Viewport2D() {
               </g>
             )}
             {/* Placed Parts */}
-            {displayPlacements.map((placement, i) => {
+            {displayPlacements.map((placement) => {
               const outline = geometryCache.get(placement.partId);
               if (!outline) return null;
+              // Keyed by which copy of its part this is, not by array position: the
+              // next layout reorders placements, and this key keeps each copy's SVG
+              // element (and its long path data) in place, so only its transform changes.
+              const copy = copyIndex.get(placement.partId) ?? 0;
+              copyIndex.set(placement.partId, copy + 1);
               // No `?? []` fallback here — an allocated empty-array literal would be a
               // new reference every render, defeating PlacedPart's React.memo below.
               const holes = holesCache.get(placement.partId);
@@ -538,7 +544,7 @@ export function Viewport2D() {
 
               return (
                 <PlacedPart
-                  key={`${placement.partId}-${i}`}
+                  key={`${placement.partId}-${copy}`}
                   placement={placement}
                   outline={outline}
                   holes={holes}

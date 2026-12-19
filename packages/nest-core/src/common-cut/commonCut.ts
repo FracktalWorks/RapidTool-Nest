@@ -46,6 +46,21 @@ const ENDPOINT_TIE_BREAK_EPSILON_MM = 0.001;
  */
 const DEDUPE_KEY_DECIMALS = 2;
 
+/** Twice the tolerance, so float noise at the zone's edge can't drop an edge that `getCollinearOverlap` would accept. */
+const EDGE_ZONE_MARGIN_MM = 2 * COLLINEAR_DISTANCE_TOLERANCE_MM;
+
+/** Indices, ascending, of the polygon's edges (vertex i to i + 1) whose bounding box meets `zone`. */
+function edgesInZone(polygon: Polygon, zone: { minX: number; maxX: number; minY: number; maxY: number }): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < polygon.length; i++) {
+    const p = polygon[i];
+    const q = polygon[(i + 1) % polygon.length];
+    if (Math.max(p.x, q.x) < zone.minX || Math.min(p.x, q.x) > zone.maxX || Math.max(p.y, q.y) < zone.minY || Math.min(p.y, q.y) > zone.maxY) continue;
+    out.push(i);
+  }
+  return out;
+}
+
 function pointDistance(a: Point, b: Point): number {
   return Math.hypot(b.x - a.x, b.y - a.y);
 }
@@ -193,12 +208,27 @@ export function findSheetCommonCuts(
         continue;
       }
 
-      // Check each edge of polyA against each edge of polyB
-      for (let ea = 0; ea < polyA.polygon.length; ea++) {
+      // A shared stretch lies on an edge of A and within the tolerance of an
+      // edge of B, so both edges reach into the overlap of the two outlines'
+      // boxes grown by the tolerance. Only those edges are paired, in index
+      // order, so the seams, their order and ids are those of pairing every
+      // edge with every edge — which, on parts with thousands of vertices,
+      // blocked the page for up to 0.4 s on a slow computer whenever a layout
+      // arrived (#1527).
+      const zone = {
+        minX: Math.max(polyA.bbox.minX, polyB.bbox.minX) - EDGE_ZONE_MARGIN_MM,
+        maxX: Math.min(polyA.bbox.maxX, polyB.bbox.maxX) + EDGE_ZONE_MARGIN_MM,
+        minY: Math.max(polyA.bbox.minY, polyB.bbox.minY) - EDGE_ZONE_MARGIN_MM,
+        maxY: Math.min(polyA.bbox.maxY, polyB.bbox.maxY) + EDGE_ZONE_MARGIN_MM,
+      };
+      const edgesA = edgesInZone(polyA.polygon, zone);
+      const edgesB = edgesInZone(polyB.polygon, zone);
+
+      for (const ea of edgesA) {
         const a1 = polyA.polygon[ea];
         const a2 = polyA.polygon[(ea + 1) % polyA.polygon.length];
 
-        for (let eb = 0; eb < polyB.polygon.length; eb++) {
+        for (const eb of edgesB) {
           const b1 = polyB.polygon[eb];
           const b2 = polyB.polygon[(eb + 1) % polyB.polygon.length];
 

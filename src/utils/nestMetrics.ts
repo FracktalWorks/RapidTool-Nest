@@ -60,9 +60,16 @@ export interface JobYieldMetrics {
   overallNetScrapPct: number;
 }
 
-/** Computes true net cutting area (outline area minus any interior cutouts) and total perimeter. */
+const partMetricsCache = new WeakMap<Polygon, { holes: Polygon[] | undefined; metrics: { netAreaMM2: number; perimeterMM: number } }>();
+
+/**
+ * Computes true net cutting area (outline area minus any interior cutouts) and total perimeter.
+ * Cached per outline: every arriving layout re-measures each placement, and a part's geometry doesn't change (#1527).
+ */
 export function calculatePartMetrics(outline: Polygon, holes?: Polygon[]): { netAreaMM2: number; perimeterMM: number } {
   if (!outline || outline.length === 0) return { netAreaMM2: 0, perimeterMM: 0 };
+  const cached = partMetricsCache.get(outline);
+  if (cached && cached.holes === holes) return cached.metrics;
 
   const outlineArea = Math.abs(area(outline));
   const holesArea = (holes ?? []).reduce((sum, h) => sum + Math.abs(area(h)), 0);
@@ -72,7 +79,9 @@ export function calculatePartMetrics(outline: Polygon, holes?: Polygon[]): { net
   const holesPerimeter = (holes ?? []).reduce((sum, h) => sum + perimeterLength(h), 0);
   const perimeterMM = outlinePerimeter + holesPerimeter;
 
-  return { netAreaMM2, perimeterMM };
+  const metrics = { netAreaMM2, perimeterMM };
+  partMetricsCache.set(outline, { holes, metrics });
+  return metrics;
 }
 
 /**
