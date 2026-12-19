@@ -14,7 +14,7 @@ export interface NestRequest {
   seed?: number;
   /** The axis to pack along — see `NestNFPOptions.squeezeAxis`. Omitted, `nestNFP` packs along the longer side and `nestBLF` compares both axes itself. */
   squeezeAxis?: SqueezeAxis;
-  /** `nestNFP` only: also report the first pass's layout as it grows (`NestNFPOptions.onFirstPassProgress`). */
+  /** Also report the first pass's layout as it grows (`NestNFPOptions.onFirstPassProgress`, `NestBLFOptions.onFirstPassProgress`). */
   firstPassProgress?: boolean;
 }
 
@@ -22,7 +22,7 @@ export type NestWorkerResponse =
   /** `stopReason`: why the search ended (`nestBLF` always runs to completion: `converged`). */
   | { type: 'success'; result: NestResult; cost: NestResultCost; stopReason: NestStopReason }
   /**
-   * A better layout found mid-search (`nestNFP` only); more messages follow, ending in `success` or `error`.
+   * A better layout found mid-search (`nestNFP` only), or a first pass's layout so far (either engine); more messages follow, ending in `success` or `error`.
    * `unfinished`: the first pass's layout so far — that pass hasn't ended, so parts not in it may still fit.
    */
   | { type: 'progress'; result: NestResult; cost: NestResultCost; unfinished: boolean }

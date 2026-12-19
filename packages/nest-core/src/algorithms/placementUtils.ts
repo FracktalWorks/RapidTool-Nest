@@ -29,6 +29,9 @@ export interface PlacedRect {
  */
 export const DEFAULT_BEND_CLEARANCE_MM = 20;
 
+/** Least time between two first-pass progress reports, either engine. Often enough that a first layout shows within a few seconds; each report copies the layout so far, and the app draws fewer of them (`runNestInWorker`). */
+export const FIRST_PASS_PROGRESS_INTERVAL_MS = 1500;
+
 /**
  * The spacing two instances actually need apart — the base kerf gap, widened
  * to bend clearance if either one has a bend line. Three-way behavior for

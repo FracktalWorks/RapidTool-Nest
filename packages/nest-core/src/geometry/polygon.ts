@@ -280,6 +280,50 @@ function edgeBoxes(polygon: Polygon): Float64Array {
 }
 
 /**
+ * `b`'s edges listed by horizontal band of its bounding box, an edge in every
+ * band its box spans: `edges[start[k] .. start[k + 1]]` are band `k`'s.
+ */
+interface EdgeBands {
+  minY: number;
+  bandHeight: number;
+  count: number;
+  start: Int32Array;
+  edges: Int32Array;
+}
+
+function bandOf(bands: EdgeBands, y: number): number {
+  const k = Math.floor((y - bands.minY) / bands.bandHeight);
+  return k < 0 ? 0 : k >= bands.count ? bands.count - 1 : k;
+}
+
+function edgeBands(boxes: Float64Array, minY: number, maxY: number): EdgeBands {
+  const n = boxes.length / 4;
+  const count = Math.max(1, Math.min(1024, n >> 2));
+  const bands: EdgeBands = { minY, bandHeight: (maxY - minY) / count || 1, count, start: new Int32Array(count + 1), edges: new Int32Array(0) };
+  for (let j = 0; j < n; j++) {
+    for (let k = bandOf(bands, boxes[j * 4 + 1]), hi = bandOf(bands, boxes[j * 4 + 3]); k <= hi; k++) bands.start[k + 1]++;
+  }
+  for (let k = 0; k < count; k++) bands.start[k + 1] += bands.start[k];
+  bands.edges = new Int32Array(bands.start[count]);
+  const fill = bands.start.slice(0, count);
+  for (let j = 0; j < n; j++) {
+    for (let k = bandOf(bands, boxes[j * 4 + 1]), hi = bandOf(bands, boxes[j * 4 + 3]); k <= hi; k++) bands.edges[fill[k]++] = j;
+  }
+  return bands;
+}
+
+/** Below this many edge pairs, or edges in `b`, testing every pair's boxes costs less than banding `b`. */
+const BANDED_MIN_PAIRS = 4096;
+const BANDED_MIN_EDGES = 32;
+
+/**
+ * Widens a band lookup past the pair tests' own margins, so rounding in
+ * those tests can't accept a pair the lookup left out (coordinates near
+ * 10⁶ mm round at about 10⁻¹⁰ mm).
+ */
+const BAND_LOOKUP_SLACK_MM = 1e-6;
+
+/**
  * True if `a` and `b` overlap, or are closer than `spacing` apart.
  *
  * Same answer as `polygonsOverlap(a, b) || polygonMinDistance(a, b) <
@@ -287,6 +331,13 @@ function edgeBoxes(polygon: Polygon): Float64Array {
  * can only cross, or come within `spacing`, if their bounding boxes do, and
  * the distance scan stops at the first pair that is too close. On curved
  * outlines (hundreds of tessellated edges) almost every pair is skipped.
+ *
+ * Even skipping a pair costs a box test, and two outlines of 2,000 edges
+ * each make 4 million of them. So past `BANDED_MIN_PAIRS`, each edge of `a`
+ * looks up only the edges of `b` in the horizontal bands its box reaches
+ * (`edgeBands`), then runs the same tests on them, in the same argument
+ * order. Every pair the full scan would test is among them, so the answer
+ * is the same.
  */
 export function polygonsCollide(a: Polygon, b: Polygon, spacing: number): boolean {
   if (a.length === 0 || b.length === 0) return false;
@@ -307,32 +358,65 @@ export function polygonsCollide(a: Polygon, b: Polygon, spacing: number): boolea
   // Whole outlines too far apart to touch, contain one another, or come within spacing.
   if (aMinX - bMaxX > reach || bMinX - aMaxX > reach || aMinY - bMaxY > reach || bMinY - aMaxY > reach) return false;
 
+  const bands = b.length >= BANDED_MIN_EDGES && a.length * b.length >= BANDED_MIN_PAIRS ? edgeBands(boxesB, bMinY, bMaxY) : null;
+  // An edge spanning several bands is listed in each; `seen[j] === stamp` skips it after the first.
+  const seen = bands ? new Int32Array(b.length) : null;
+  let stamp = 0;
+
+  const crosses = (ia: number, a1: Point, a2: Point, j: number): boolean => {
+    const jb = j * 4;
+    if (boxesA[ia] - boxesB[jb + 2] > PRUNE_SLACK_MM || boxesB[jb] - boxesA[ia + 2] > PRUNE_SLACK_MM) return false;
+    if (boxesA[ia + 1] - boxesB[jb + 3] > PRUNE_SLACK_MM || boxesB[jb + 1] - boxesA[ia + 3] > PRUNE_SLACK_MM) return false;
+    return segmentsIntersect(a1, a2, b[j], b[(j + 1) % b.length]);
+  };
   for (let i = 0; i < a.length; i++) {
     const ia = i * 4;
     if (boxesA[ia] - bMaxX > PRUNE_SLACK_MM || bMinX - boxesA[ia + 2] > PRUNE_SLACK_MM || boxesA[ia + 1] - bMaxY > PRUNE_SLACK_MM || bMinY - boxesA[ia + 3] > PRUNE_SLACK_MM) continue;
     const a1 = a[i];
     const a2 = a[(i + 1) % a.length];
-    for (let j = 0; j < b.length; j++) {
-      const jb = j * 4;
-      if (boxesA[ia] - boxesB[jb + 2] > PRUNE_SLACK_MM || boxesB[jb] - boxesA[ia + 2] > PRUNE_SLACK_MM) continue;
-      if (boxesA[ia + 1] - boxesB[jb + 3] > PRUNE_SLACK_MM || boxesB[jb + 1] - boxesA[ia + 3] > PRUNE_SLACK_MM) continue;
-      if (segmentsIntersect(a1, a2, b[j], b[(j + 1) % b.length])) return true;
+    if (!bands || !seen) {
+      for (let j = 0; j < b.length; j++) if (crosses(ia, a1, a2, j)) return true;
+      continue;
+    }
+    stamp++;
+    const reachY = PRUNE_SLACK_MM + BAND_LOOKUP_SLACK_MM;
+    for (let k = bandOf(bands, boxesA[ia + 1] - reachY), hi = bandOf(bands, boxesA[ia + 3] + reachY); k <= hi; k++) {
+      for (let e = bands.start[k]; e < bands.start[k + 1]; e++) {
+        const j = bands.edges[e];
+        if (seen[j] === stamp) continue;
+        seen[j] = stamp;
+        if (crosses(ia, a1, a2, j)) return true;
+      }
     }
   }
   if (pointInPolygon(a[0], b) || pointInPolygon(b[0], a)) return true;
   if (spacing <= 0) return false;
 
+  const tooClose = (ia: number, a1: Point, a2: Point, j: number): boolean => {
+    const jb = j * 4;
+    const gx = Math.max(0, boxesA[ia] - boxesB[jb + 2], boxesB[jb] - boxesA[ia + 2]);
+    const gy = Math.max(0, boxesA[ia + 1] - boxesB[jb + 3], boxesB[jb + 1] - boxesA[ia + 3]);
+    if (gx * gx + gy * gy > reach * reach) return false;
+    return segmentDistance(a1, a2, b[j], b[(j + 1) % b.length]) < limit;
+  };
   for (let i = 0; i < a.length; i++) {
     const ia = i * 4;
     if (boxesA[ia] - bMaxX > reach || bMinX - boxesA[ia + 2] > reach || boxesA[ia + 1] - bMaxY > reach || bMinY - boxesA[ia + 3] > reach) continue;
     const a1 = a[i];
     const a2 = a[(i + 1) % a.length];
-    for (let j = 0; j < b.length; j++) {
-      const jb = j * 4;
-      const gx = Math.max(0, boxesA[ia] - boxesB[jb + 2], boxesB[jb] - boxesA[ia + 2]);
-      const gy = Math.max(0, boxesA[ia + 1] - boxesB[jb + 3], boxesB[jb + 1] - boxesA[ia + 3]);
-      if (gx * gx + gy * gy > reach * reach) continue;
-      if (segmentDistance(a1, a2, b[j], b[(j + 1) % b.length]) < limit) return true;
+    if (!bands || !seen) {
+      for (let j = 0; j < b.length; j++) if (tooClose(ia, a1, a2, j)) return true;
+      continue;
+    }
+    stamp++;
+    const reachY = reach + BAND_LOOKUP_SLACK_MM;
+    for (let k = bandOf(bands, boxesA[ia + 1] - reachY), hi = bandOf(bands, boxesA[ia + 3] + reachY); k <= hi; k++) {
+      for (let e = bands.start[k]; e < bands.start[k + 1]; e++) {
+        const j = bands.edges[e];
+        if (seen[j] === stamp) continue;
+        seen[j] = stamp;
+        if (tooClose(ia, a1, a2, j)) return true;
+      }
     }
   }
   return false;

@@ -623,3 +623,49 @@ Without that fix, 2 of 4 ×3 runs still had a first layout's task over 200 ms (2
 **What still passes 200 ms is pressing Nest.** In 4 of the 5 ×3 runs, the one task over 200 ms is the click (0.1–0.5 s after it, 234–251 ms). In the trace, sending the parts to both workers (`postMessage` copies every outline and hole once per worker) took 120–145 ms of a 196–228 ms task. It happens once per run, before any layout. Shortening it means sending the geometry once, in transferable buffers, which changes the worker protocol; not done here.
 
 Commands: `npx tsx scripts/nest-benchmark/measureBrowser.ts --dir <folder> --qty 3 --slowdown 4 --cores 4 --url <served build> [--trace <file>]`. `longestLandingTaskMs` and `landingTasksOver200` count the tasks in which a layout arrived; `longTasksOver200At` lists every task over 200 ms by its start after the click.
+
+## Large jobs on the fast engine (#1528, 2026-12-18)
+
+Above `NFP_AUTO_ROUTE_MAX_INSTANCES` (3,000) every job goes to `nestBLF`. Forced on the 31-file job ×96 (2,976 parts) it took 1,004 s on one core and reported nothing until it ended, so the sheet stayed empty for about 17 minutes here and over an hour on a 4× slower laptop.
+
+**Cause: every part tried every full sheet again.** `nestBLF` fills sheets first-fit: each part tries every open sheet, oldest first, before it opens a new one. On the job ×10 (310 parts, 10 sheets), 1,433 of 1,733 sheet attempts failed and took 84% of the time, and 1,269 of those failures repeated an attempt the same part had already failed on a sheet that hadn't changed since. The work grows with parts × sheets, so with the square of the job. Hole sub-nesting is not the cost: the hole passes took about 5% of a profile at 1,023 parts.
+
+Two fixes, neither changes a layout:
+- **A part skips a sheet it already found no room on while the sheet held as many parts** (`runWithInstances`). A failed attempt depends only on the sheet and the part and changes nothing, so the skip gives the same answer. `tests/unit/nestBLFFirstPassProgress.test.ts` nests a multi-sheet job with the skip and with every copy under its own id (the skip off) and requires the same layout.
+- **Big outlines look up nearby edges instead of testing every pair** (`polygonsCollide`). After the first fix, one part (a 2,135-vertex spool holder) took about 80% of what was left at 1,023 parts: each outline-against-outline check box-tested all 4.5 million edge pairs. Past 4,096 pairs, each edge of one outline now looks up the other's edges in the horizontal bands its box reaches and runs the same tests on them, so the answer is the same. `tests/unit/polygonsCollideBanded.test.ts` checks it against the all-pairs test on 1,200 near-touching outline pairs. `nestNFP` calls the same check, so its results are unchanged too.
+
+**Same layouts.** `nestBLF` main → this branch gives byte-identical results on 20 jobs: the 31-file job ×1, ×3, ×10, ×33, ×96 (and ×3, ×33 on a landscape sheet, which packs along the width), MS 1.2, MS 1.5, MS 2 and acrylic ×1 and ×3, and the fixtures ×1, ×18, ×72. Jobs of 300 parts or fewer run the multi-start path (three orderings, both axes), the rest one ordering. `nestNFP` at equal work (20 layouts / 150 attempts, frozen clock, seeds 1–2) gives the same fingerprints on ESICUP albano, jakobs1, jakobs2, shapes0, shapes1 (2000 mm), the fixtures and the fixtures ×18, with the same CPU (within noise; the check is not its hot spot).
+
+**`nestBLF`, main → this branch**, CPU on one core. Main and branch ran side by side on a machine that four other agents' test runs were also using, so every time here is slower than on a quiet machine (main took 1,309 s at 2,976 parts, against 1,004 s quiet); compare the ratio.
+
+| Job | Sheets | Main (s) | Branch (s) | Ratio |
+|---|---|---|---|---|
+| 31-file ×10 (310) | 10 | 17.6 | 4.6 | 3.8× |
+| 31-file ×33 (1,023) | 32 | 156.3 | 17.3 | 9.0× |
+| 31-file ×33, landscape sheet | 32 | 152.2 | 16.3 | 9.3× |
+| fixtures ×72 (1,080) | 35 | 66.8 | 6.1 | 11× |
+| 31-file ×96 (2,976) | 91 | 1,308.6 | 42.0 | 31× |
+
+**Both engines at 3,000, 6,000 and 10,000 parts** (31-file job, 1219 × 2438, spacing 3, border 5; CPU on one core, the same shared machine). `nestNFP`'s first layout is its whole first pass (`timeBudgetMs: 1`); its run ends after the end passes.
+
+| Job | `nestBLF` whole run | `nestNFP` first layout | `nestNFP` run ends |
+|---|---|---|---|
+| ×97 (3,007) | 43.5 s, 92 sheets | 160.7 s, 82 sheets | 177.5 s |
+| ×194 (6,014) | 82.3 s, 184 sheets | 575.2 s, 164 sheets | 632.5 s |
+| ×323 (10,013) | 138.7 s, 306 sheets | 1,323.3 s, 273 sheets | 1,428.9 s |
+
+`nestBLF` now grows linearly with the job (3.2× the time for 3.3× the parts); `nestNFP`'s first pass grows faster (3.6× the time for 2× the parts, 8.2× for 3.3×). `nestNFP` uses 11% fewer sheets at every size.
+
+**Parts show within seconds.** `nestBLF` gained the same `onFirstPassProgress` as `nestNFP` (`NestBLFOptions`): its main pass reports the layout so far every 1.5 s of engine time, before compaction and the hole passes, so nothing in a snapshot sits in a hole. It never reports a pass with every part placed: compaction and the hole passes still move parts, and that layout would read as finished. A worker's finished layout also replaces its own unfinished one in `runNestInWorker` even when it ranks lower, so a run never ends on a snapshot. The worker posts it as `unfinished`, and the app shows "Placing parts… N of M placed so far" and keeps the parts on Stop, exactly as for `nestNFP` (#1526). Below `MULTI_START_INSTANCE_LIMIT` only the first ordering along the first axis reports. The reports only read the pass: same result with or without a listener (unit test). In the browser on the 4× stand-in (`measureBrowser.ts --slowdown 4 --cores 4`, the same shared machine), routed to `nestBLF`:
+
+| Job | First parts shown | Run ends | Sheets | Lag p95 | Longest task |
+|---|---|---|---|---|---|
+| ×97 (3,007) | 2.3 s | 232.9 s | 92 | 22 ms | 606 ms |
+| ×194 (6,014) | 2.5 s | 453.6 s | 184 | 20 ms | 322 ms |
+| ×323 (10,013) | 2.5 s | 774.7 s | 306 | 38 ms | 461 ms |
+
+On main the first parts and the end of the run were the same moment: about 67 minutes at 3,000 parts on the 4× stand-in (1,004 s × 4), growing with the square of the job.
+
+**Routing cutoff: unchanged at 3,000.** `nestBLF` is now 3.7× faster than `nestNFP`'s first pass at 3,007 parts, and both show parts within seconds, so the wait for a first layout no longer decides the route. What's left is sheets against time. Up to 3,000 parts `nestNFP` saves about a tenth of the sheets (82 against 92) and its whole run ends in about 8 minutes on a 4× slower laptop (482 s at 2,976, above). Past it, its first pass grows faster than the job: 6,014 parts would take about 40 minutes on that laptop (575 s × 4) against about 6 for `nestBLF` (82 s × 4), and 10,013 parts about 90 minutes (1,323 s × 4) against about 9. So jobs above 3,000 stay on `nestBLF`.
+
+Commands: one-core runs were throwaway scripts calling `nestBLF` and `nestNFP` (`timeBudgetMs: 1`) on the same parts, as above; `npx tsx scripts/nest-benchmark/runBenchmark.ts --jobs albano,jakobs1,jakobs2,shapes0,shapes1,fixtures,fixtures:18 --work 20/150 --seeds 2` (fingerprints compared); `npx tsx scripts/nest-benchmark/measureBrowser.ts --dir <folder> --qty N --sheets 400 --slowdown 4 --cores 4`.
