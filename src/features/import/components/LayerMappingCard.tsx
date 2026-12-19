@@ -98,6 +98,7 @@ export function LayerMappingCard({ onReparse, isReparsing }: LayerMappingCardPro
               </div>
 
               <select
+                aria-label={`Role of layer ${layer.name}`}
                 value={currentRole}
                 onChange={(e) => handleRoleChange(layer.name, e.target.value as LayerRoleOverride)}
                 disabled={isReparsing}

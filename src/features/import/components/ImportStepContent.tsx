@@ -226,11 +226,9 @@ export function ImportStepContent() {
       try {
         const { parts: extractedParts, warnings: fileWarnings, isReimportedNestSheet, units } = parseDXF(contents, fileName, currentOverrides, { units: unitChoices[fileName] });
         readUnits[fileName] = units;
-        const kept = matchReparsedParts(
-          previousParts.get(fileName) ?? [],
-          extractedParts.map((p) => p.outline),
-          reparseScale(previousUnits[fileName]?.unit, units.unit),
-        );
+        const scale = reparseScale(previousUnits[fileName]?.unit, units.unit);
+        // An unknown scale matches nothing: every part back at the default beats a guess.
+        const kept = scale === null ? [] : matchReparsedParts(previousParts.get(fileName) ?? [], extractedParts.map((p) => p.outline), scale);
         const { errors: fileErrors, warnings: classifiedWarnings, entries } = ingestParsedParts(
           fileName,
           extractedParts,

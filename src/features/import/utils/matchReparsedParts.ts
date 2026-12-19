@@ -40,22 +40,25 @@ function sameExtents(a: Extents, b: Extents): boolean {
   );
 }
 
-/** How much a re-parse scaled a file's outlines: its units went from `before` to `after`. */
-export function reparseScale(before: DxfLengthUnit | undefined, after: DxfLengthUnit | undefined): number {
-  return before && after ? DXF_LENGTH_UNIT_TO_MM[after] / DXF_LENGTH_UNIT_TO_MM[before] : 1;
+/**
+ * How much a re-parse scaled a file's outlines: its units went from `before`
+ * to `after`. `null` when that can't be known — `unit` is undefined for a
+ * stated unit outside `DxfLengthUnit` (yards, miles…), so a change to or
+ * from one has no ratio here.
+ */
+export function reparseScale(before: DxfLengthUnit | undefined, after: DxfLengthUnit | undefined): number | null {
+  if (before === after) return 1;
+  const from = before && DXF_LENGTH_UNIT_TO_MM[before];
+  const to = after && DXF_LENGTH_UNIT_TO_MM[after];
+  return from && to ? to / from : null;
 }
 
 /**
- * The settings each of `next` (one file's freshly re-parsed outlines, in
- * parse order) had before the re-parse, or `undefined` for a part with no
- * match. A part is matched by its outline's extents in the drawing's own
- * coordinates: the parser keeps every outline where it sits in the DXF, so a
- * part's place in the drawing is what stays put when a layer rule adds,
- * removes or merges other parts (which shifts every index after it). A part
- * that gains or loses a hole keeps its extents and so its settings. `scale`
- * maps the previous outlines onto the new ones when the file's units changed.
- * Each previous part matches at most once, first come first served, so
- * parts with identical extents pair up in order.
+ * The settings each of `next` (one file's re-parsed outlines) had before, or
+ * `undefined` for no match. Matched by outline extents in the drawing's own
+ * coordinates, which stay put when a layer rule shifts other parts' indices;
+ * a part that gains or loses a hole keeps its extents. Each previous part
+ * matches once, first come first served, so identical extents pair in order.
  */
 export function matchReparsedParts(previous: PreviousPart[], next: Polygon[], scale = 1): (PartSettings | undefined)[] {
   const candidates = previous.map(({ outline, quantity, rotationAllowed }) => {
