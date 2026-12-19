@@ -50,8 +50,8 @@ export interface NestRun {
 
 /**
  * Least real time between two unfinished first-pass layouts handed to
- * `onProgress`. Drawing one blocks a slow computer's page for up to 0.15 s
- * (docs/research/nfp-baseline.md, #1527); the newest is still kept for Stop.
+ * `onProgress`. Drawing one blocks a slow computer's page for about 0.14 s
+ * (docs/research/nfp-baseline.md); the newest is still kept for Stop.
  */
 const UNFINISHED_PROGRESS_GAP_MS = 2500;
 

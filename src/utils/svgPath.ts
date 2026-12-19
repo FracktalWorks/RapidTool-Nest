@@ -40,14 +40,14 @@ const partPathCache = new WeakMap<Polygon, { holes: Polygon[] | undefined; d: st
  * A part's outline and holes as one evenodd path in the part's own
  * coordinates, with the outline's centroid that `placementTransform` turns
  * it about. Cached per outline: a part's geometry doesn't change between
- * layouts, only where it sits, and rebuilding this string for every
- * placement of every arriving layout was a large share of the page's long
- * task on a slow computer (#1527).
+ * layouts, only where it sits, so a new layout needn't rebuild the string.
  */
 export function partPath(outline: Polygon, holes: Polygon[] | undefined): { d: string; pivot: Point } {
   const cached = partPathCache.get(outline);
   if (cached && cached.holes === holes) return cached;
-  const entry = { holes, d: [ringToPathD(outline), ...(holes ?? []).map(ringToPathD)].join(' '), pivot: centroid(outline) };
+  // An empty outline has no centroid; the origin keeps the transform valid for a path that draws nothing.
+  const pivot = outline.length > 0 ? centroid(outline) : { x: 0, y: 0 };
+  const entry = { holes, d: [ringToPathD(outline), ...(holes ?? []).map(ringToPathD)].join(' '), pivot };
   partPathCache.set(outline, entry);
   return entry;
 }

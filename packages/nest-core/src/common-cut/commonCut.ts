@@ -212,9 +212,8 @@ export function findSheetCommonCuts(
       // edge of B, so both edges reach into the overlap of the two outlines'
       // boxes grown by the tolerance. Only those edges are paired, in index
       // order, so the seams, their order and ids are those of pairing every
-      // edge with every edge — which, on parts with thousands of vertices,
-      // blocked the page for up to 0.4 s on a slow computer whenever a layout
-      // arrived (#1527).
+      // edge with every edge, without its cost on parts with thousands of
+      // vertices.
       const zone = {
         minX: Math.max(polyA.bbox.minX, polyB.bbox.minX) - EDGE_ZONE_MARGIN_MM,
         maxX: Math.min(polyA.bbox.maxX, polyB.bbox.maxX) + EDGE_ZONE_MARGIN_MM,
