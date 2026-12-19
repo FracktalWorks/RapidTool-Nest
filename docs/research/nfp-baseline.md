@@ -636,7 +636,7 @@ Two fixes, neither changes a layout:
 
 **Same layouts.** `nestBLF` main → this branch gives byte-identical results on 20 jobs: the 31-file job ×1, ×3, ×10, ×33, ×96 (and ×3, ×33 on a landscape sheet, which packs along the width), MS 1.2, MS 1.5, MS 2 and acrylic ×1 and ×3, and the fixtures ×1, ×18, ×72. Jobs of 300 parts or fewer run the multi-start path (three orderings, both axes), the rest one ordering. `nestNFP` at equal work (20 layouts / 150 attempts, frozen clock, seeds 1–2) gives the same fingerprints on ESICUP albano, jakobs1, jakobs2, shapes0, shapes1 (2000 mm), the fixtures and the fixtures ×18, with the same CPU (within noise; the check is not its hot spot).
 
-**`nestBLF`, main → this branch**, CPU on one core. Main and branch ran side by side on a machine that four other agents' test runs were also using, so every time here is slower than on a quiet machine (main took 1,309 s at 2,976 parts, against 1,004 s quiet); compare the ratio.
+**`nestBLF`, main → this branch**, CPU on one core. Every run here shared the machine with four other agents' test runs, so every time is slower than on a quiet machine, and the main and branch runs of a job were not always made at the same moment: main took 1,309 s at 2,976 parts here, against 1,004 s quiet (#1520). Read the ratios as rough. Against the quiet figure, 2,976 parts went from 1,004 s (quiet, #1520) to 42 s (under load here), over 20× sooner.
 
 | Job | Sheets | Main (s) | Branch (s) | Ratio |
 |---|---|---|---|---|
@@ -644,7 +644,7 @@ Two fixes, neither changes a layout:
 | 31-file ×33 (1,023) | 32 | 156.3 | 17.3 | 9.0× |
 | 31-file ×33, landscape sheet | 32 | 152.2 | 16.3 | 9.3× |
 | fixtures ×72 (1,080) | 35 | 66.8 | 6.1 | 11× |
-| 31-file ×96 (2,976) | 91 | 1,308.6 | 42.0 | 31× |
+| 31-file ×96 (2,976) | 91 | 1,308.6 | 42.0 | about 31× (over 20× against the quiet 1,004 s) |
 
 **Both engines at 3,000, 6,000 and 10,000 parts** (31-file job, 1219 × 2438, spacing 3, border 5; CPU on one core, the same shared machine). `nestNFP`'s first layout is its whole first pass (`timeBudgetMs: 1`); its run ends after the end passes.
 
@@ -656,7 +656,7 @@ Two fixes, neither changes a layout:
 
 `nestBLF` now grows linearly with the job (3.2× the time for 3.3× the parts); `nestNFP`'s first pass grows faster (3.6× the time for 2× the parts, 8.2× for 3.3×). `nestNFP` uses 11% fewer sheets at every size.
 
-**Parts show within seconds.** `nestBLF` gained the same `onFirstPassProgress` as `nestNFP` (`NestBLFOptions`): its main pass reports the layout so far every 1.5 s of engine time, before compaction and the hole passes, so nothing in a snapshot sits in a hole. It never reports a pass with every part placed: compaction and the hole passes still move parts, and that layout would read as finished. A worker's finished layout also replaces its own unfinished one in `runNestInWorker` even when it ranks lower, so a run never ends on a snapshot. The worker posts it as `unfinished`, and the app shows "Placing parts… N of M placed so far" and keeps the parts on Stop, exactly as for `nestNFP` (#1526). Below `MULTI_START_INSTANCE_LIMIT` only the first ordering along the first axis reports. The reports only read the pass: same result with or without a listener (unit test). In the browser on the 4× stand-in (`measureBrowser.ts --slowdown 4 --cores 4`, the same shared machine), routed to `nestBLF`:
+**Parts show within seconds.** `nestBLF` gained the same `onFirstPassProgress` as `nestNFP` (`NestBLFOptions`): its main pass reports the layout so far every 1.5 s of engine time, before compaction and the hole passes, so nothing in a snapshot sits in a hole. It never reports a pass with every part placed: compaction and the hole passes still move parts, and that layout would read as finished. `runNestInWorker` keeps finished and unfinished layouts apart (`layoutPicker.ts`): an unfinished one is shown only until any search finishes, so a run always ends on the best finished layout seen. The worker posts it as `unfinished`, and the app shows "Placing parts… N of M placed so far" and keeps the parts on Stop, exactly as for `nestNFP` (#1526). Below `MULTI_START_INSTANCE_LIMIT` only the first ordering along the first axis reports. The reports only read the pass: same result with or without a listener (unit test). In the browser on the 4× stand-in (`measureBrowser.ts --slowdown 4 --cores 4`, the same shared machine), routed to `nestBLF`:
 
 | Job | First parts shown | Run ends | Sheets | Lag p95 | Longest task |
 |---|---|---|---|---|---|

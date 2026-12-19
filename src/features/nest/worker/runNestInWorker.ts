@@ -29,7 +29,8 @@
  * layout any of them had reported so far, so stopping a long search early
  * still keeps its progress.
  */
-import { compareNestResultCosts, longerSideAxis, stripLengthBound, type NestResult, type NestResultCost, type NestStopReason, type SheetConfig, type SqueezeAxis } from '@rapidtool/nest-core';
+import { longerSideAxis, stripLengthBound, type NestResult, type NestResultCost, type NestStopReason, type SheetConfig, type SqueezeAxis } from '@rapidtool/nest-core';
+import { createLayoutPicker } from './layoutPicker';
 import { nfpSearchCount } from '@/utils/nestRouting';
 import { collapseRigidGroups, type NestablePart } from '@/utils/rigidGroups';
 import type { NestRequest, NestWorkerResponse } from './protocol';
@@ -96,32 +97,9 @@ export function runNestInWorker(
     if (options.strip) return 'width';
     return algorithm !== 'nfp' ? undefined : i % 2 === 0 ? longer : shorter;
   };
-  // Best layout seen from any worker, progress or final, kept per axis and
-  // then compared across the two: one axis ranks by used length first, two
-  // axes by offcut, and keeping them apart stops a layout along one axis from
-  // replacing the other axis's best on a measure that axis isn't ranked by.
-  // Equal costs go to the lower worker index, and from one worker a finished
-  // layout replaces an unfinished one it ties with: the first pass's last
-  // report and the finished pass can be the same layout. It replaces its own
-  // unfinished one even when it ranks lower, since that one was never a result.
-  type Entry = { result: NestResult; cost: NestResultCost; index: number; unfinished: boolean };
-  const bestByAxis = new Map<SqueezeAxis, Entry>();
-  let best: Entry | null = null;
-  const order = (a: Entry, b: Entry) => compareNestResultCosts(a.cost, b.cost) || a.index - b.index;
-  const offer = (result: NestResult, cost: NestResultCost, index: number, unfinished: boolean): boolean => {
-    const entry = { result, cost, index, unfinished };
-    const kept = bestByAxis.get(cost.squeezeAxis);
-    if (kept) {
-      const rank = order(entry, kept);
-      const finishes = kept.unfinished && !unfinished;
-      if (!(finishes && kept.index === index) && (rank > 0 || (rank === 0 && !finishes))) return false;
-    }
-    bestByAxis.set(cost.squeezeAxis, entry);
-    const next = [...bestByAxis.values()].sort(order)[0];
-    if (next === best) return false;
-    best = next;
-    return true;
-  };
+  const picker = createLayoutPicker();
+  const offer = (result: NestResult, cost: NestResultCost, index: number, unfinished: boolean): boolean =>
+    picker.offer({ result, cost, index, unfinished });
   let unfinishedShownAt = -Infinity;
   const terminateAll = () => {
     for (const w of workers) w.terminate();
@@ -145,6 +123,7 @@ export function runNestInWorker(
       if (pending > 0 || settled) return;
       settled = true;
       terminateAll();
+      const best = picker.best();
       if (best) {
         resolved = true;
         resolve(expand(best.result));
@@ -196,7 +175,7 @@ export function runNestInWorker(
       settled = true;
       terminateAll();
     }
-    const kept: Entry | null = best;
+    const kept = picker.best();
     return kept ? { result: expand(kept.result), unfinished: kept.unfinished } : null;
   };
 
@@ -204,6 +183,6 @@ export function runNestInWorker(
     promise,
     cancel,
     stopReason: () => (resolved && !anyFailed ? stopReason : null),
-    resolvedUnfinished: () => resolved && (best as Entry | null)?.unfinished === true,
+    resolvedUnfinished: () => resolved && picker.best()?.unfinished === true,
   };
 }
