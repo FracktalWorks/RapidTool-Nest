@@ -84,7 +84,7 @@
  */
 import type { NestResult, NestSheet, NestStopReason, Part, Polygon, SheetConfig, SqueezeAxis } from '../types';
 import { longerSideAxis } from '../algorithms/squeezeAxis';
-import { buildInstanceOrderings, usableSheetConfig, expandInstancesRaw, ORDERING_STRATEGIES, type Instance } from '../algorithms/placementUtils';
+import { buildInstanceOrderings, usableSheetConfig, expandInstancesRaw, FIRST_PASS_PROGRESS_INTERVAL_MS, ORDERING_STRATEGIES, type Instance } from '../algorithms/placementUtils';
 import { nfpEpsilonForSpacing } from './safeSimplify';
 import { NfpCache } from './nfpConstruct';
 import { ensureClipper2ModuleLoaded } from './clipper2Interop';
@@ -181,9 +181,6 @@ export interface NestNFPOptions {
   /** Least time between `onFirstPassProgress` calls, in ms. Default `FIRST_PASS_PROGRESS_INTERVAL_MS`. */
   firstPassProgressIntervalMs?: number;
 }
-
-/** Often enough that a first layout shows within a few seconds; each report copies the layout so far, and the app draws fewer of them (`runNestInWorker`). */
-export const FIRST_PASS_PROGRESS_INTERVAL_MS = 1500;
 
 /**
  * Async — unlike `nestBLF` — because `nfpConstruct.ts`'s Minkowski-sum/

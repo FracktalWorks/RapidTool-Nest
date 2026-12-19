@@ -63,7 +63,7 @@ export function runNestInWorker(
   parts: NestablePart[],
   sheet: SheetConfig,
   algorithm?: 'blf' | 'nfp',
-  /** Called with each better layout found across all workers while the run continues (`nestNFP` only); `unfinished` as in `cancel`. */
+  /** Called with each better layout found across all workers while the run continues, and with the first pass's layout so far (`unfinished`, as in `cancel`). */
   onProgress?: (result: NestResult, unfinished: boolean) => void,
   /**
    * Strip (coil) stock (src/utils/stock.ts): one sheet packed along its
@@ -102,7 +102,8 @@ export function runNestInWorker(
   // replacing the other axis's best on a measure that axis isn't ranked by.
   // Equal costs go to the lower worker index, and from one worker a finished
   // layout replaces an unfinished one it ties with: the first pass's last
-  // report and the finished pass can be the same layout.
+  // report and the finished pass can be the same layout. It replaces its own
+  // unfinished one even when it ranks lower, since that one was never a result.
   type Entry = { result: NestResult; cost: NestResultCost; index: number; unfinished: boolean };
   const bestByAxis = new Map<SqueezeAxis, Entry>();
   let best: Entry | null = null;
@@ -112,7 +113,8 @@ export function runNestInWorker(
     const kept = bestByAxis.get(cost.squeezeAxis);
     if (kept) {
       const rank = order(entry, kept);
-      if (rank > 0 || (rank === 0 && !(kept.unfinished && !unfinished))) return false;
+      const finishes = kept.unfinished && !unfinished;
+      if (!(finishes && kept.index === index) && (rank > 0 || (rank === 0 && !finishes))) return false;
     }
     bestByAxis.set(cost.squeezeAxis, entry);
     const next = [...bestByAxis.values()].sort(order)[0];
@@ -184,7 +186,7 @@ export function runNestInWorker(
         anyFailed = true;
         finishOne();
       };
-      const request: NestRequest = { parts: nestParts, sheet: cleanSheet, algorithm, seed: i < 2 ? undefined : i, squeezeAxis: axisOf(i), firstPassProgress: algorithm === 'nfp' && i === 0 };
+      const request: NestRequest = { parts: nestParts, sheet: cleanSheet, algorithm, seed: i < 2 ? undefined : i, squeezeAxis: axisOf(i), firstPassProgress: i === 0 };
       worker.postMessage(request);
     });
   });

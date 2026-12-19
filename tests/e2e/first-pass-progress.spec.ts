@@ -53,3 +53,34 @@ test('shows the first pass as it grows, and Stop keeps the parts placed so far',
 
   expect(consoleErrors, consoleErrors.join('; ')).toEqual([]);
 });
+
+// Above 3,000 parts the fast engine runs, and its pass reports the same way.
+test('a job past the precise engine\'s limit shows parts within seconds, and Stop keeps them', async ({ page }) => {
+  test.setTimeout(180_000);
+  const consoleErrors: string[] = [];
+  page.on('pageerror', (err) => consoleErrors.push(String(err)));
+
+  await page.goto('/');
+  await page.locator('input[type="file"][accept=".dxf"]').setInputFiles(SHEET_METAL);
+  await expect(page.getByText('15 files · 15 parts').first()).toBeVisible();
+  await page.getByRole('button', { name: 'Next' }).click();
+  const quantities = page.locator('input[type="number"][min="0"]');
+  for (let i = 0; i < (await quantities.count()); i++) await quantities.nth(i).fill('400');
+  await page.getByRole('button', { name: 'Next' }).click();
+  await page.locator('div:has(> label:text-is("Available sheet count")) input').fill('400');
+  await page.getByRole('button', { name: 'Next' }).click();
+
+  await page.locator('button.w-full', { hasText: 'Nest' }).click();
+  // The engine reports every 1.5 s and the page draws at most every 2.5 s; the rest is slack for a loaded test machine.
+  await expect(page.getByText(/^Placing parts… \d+ of 6000 placed so far, kept if you stop\.$/)).toBeVisible({ timeout: 15_000 });
+
+  await page.getByRole('button', { name: 'Cancel Nesting' }).first().click();
+  await expect(page.getByText('Stopped while placing parts', { exact: true })).toBeVisible();
+  const kept = Number((await page.locator('text=/^\\d+ \\/ 6000 placed$/').first().textContent())!.split(' ')[0]);
+  expect(kept).toBeGreaterThan(0);
+  expect(kept).toBeLessThan(6000);
+  await expect(page.getByText(`${6000 - kept} of 6000 parts not placed yet`)).toBeVisible();
+  await expect(page.getByText(/Auto-Add Sheets/)).toHaveCount(0);
+
+  expect(consoleErrors, consoleErrors.join('; ')).toEqual([]);
+});
