@@ -580,3 +580,46 @@ A slower computer scales both engines alike, so the comparison holds at any spee
 An 8-thread laptop with 8 GB of RAM starts 4 searches, so about 1 GB for the tab; workable, but the largest single cost a user sees in Task Manager.
 
 Commands: `npx tsx scripts/nest-benchmark/measureBrowser.ts --dir <folder> [--qty N] --slowdown 4 --cores 4` (add `--url` to reuse a running build). The one-core engine comparison was a throwaway script calling `nestNFP` (`timeBudgetMs: 1`, first `onImprovement`) and `nestBLF` on the same parts.
+
+## Layout landing on a slower computer (#1527, 2026-12-18)
+
+Each better layout that arrived while nesting ran as one long task on the page, 0.5–0.7 s at 4× slower (table above). Profiled with a Chrome trace at `--slowdown 4 --cores 4` on the 31-file ×3 job (`measureBrowser.ts --trace`, unminified build), the work in those tasks was:
+
+| Where | ms per landing, 4× |
+|---|---|
+| Yield and remnant metrics for the shown sheet (`calculateSheetMetrics`, Viewport2D) | 44–481 |
+| of which shared-seam search (`findSheetCommonCuts`) | 18–394 |
+| of which part areas and perimeters (`calculatePartMetrics`) | 18–29 |
+| Path strings for every placement (`placementToPathD` in `PlacedPart`) | 98–186 |
+| Writing those strings into the page (`setAttribute` of `d`) | 18–75 |
+| Garbage collection | 15–60 |
+
+The cause is the viewport, not `runNestInWorker`'s cost comparison, which didn't show in the profile:
+- **The seam search paired every edge of every touching pair of parts.** These parts have thousands of vertices, so one pair of neighbours cost millions of checks. It now pairs only the edges that reach into the overlap of the two parts' boxes, grown by the tolerance. A shared stretch lies on an edge of each part and within the tolerance of the other, so no seam is lost. On 249 sheets (real layouts at spacing 0 and 3, and every part beside copies of itself at five angles, 760 seams) the results are identical to pairing every edge, field for field, and the search took 0.5 s instead of 14.8 s. The DXF and SVG exports use the same search, so they're faster too.
+- **Every arriving layout rebuilt every part's path from its vertices**, because each placement is a new object. The path is now built once per part in its own coordinates and placed with an SVG transform (rotate about the outline's centroid, then translate, the same matrix as `rotateAbout`). Each copy of a part keeps its page element from layout to layout, so a new layout changes one short attribute per placement.
+- Part areas and perimeters are cached per part.
+- **The first layout of a run forced a layout of the whole page.** It is the layout that opens the next steps' gates, so the side panel re-renders, and its Help section (`CollapsiblePanel`, cad-ui) read its own height after every re-render: 50–60 ms at 4×, inside the task that received the layout. It now watches its height with a `ResizeObserver`, which the browser calls after it lays out the page anyway. Opening and closing animate to the same heights as before.
+
+**Rendering unchanged.** With Fast Nest on the 31-file ×3 job, every header figure (efficiency, used length, stock yield, cut length, remnant, common cuts, placed counts) matches main on all three sheets. Screenshots of the sheets differ in 0.02–0.12% of pixels by anti-aliasing (at most 24 of 255 on a colour channel): the path's numbers are now in the part's own coordinates.
+
+**Result.** Main and this change alternated, back to back, at `--slowdown 4 --cores 4`. Four other agents were nesting and testing on this 8-thread machine at the same time, so single runs vary widely: main's longest task on ×3 ranged from 194 to 1,021 ms over 16 runs. `measureBrowser.ts` now tells the tasks in which a layout arrived (a worker's message was handled) from the rest. Medians, ranges in brackets:
+
+| 31-file ×3 (93), 5 runs each | main | now |
+|---|---|---|
+| Longest task with a layout arriving | 638 ms (369–1,021) | 104 ms (0–137) |
+| Tasks over 200 ms with a layout arriving | 7 (4–8) | 0 (in every run) |
+| Longest task of any kind | 638 ms | 234 ms (180–251) |
+| Lag p95 / worst lag | 14 / 748 ms | 16 / 252 ms |
+
+The 31-file job and ×33 were measured before the Help-section fix, which only touches the first layout of a run:
+
+| Job | Runs each | Longest task: main / now | Tasks over 200 ms: main / now |
+|---|---|---|---|
+| 31-file (31) | 3 | 554 / 163 ms | 5 / 0 |
+| 31-file ×33 (1,023) | 2 | 499 / 133 ms | 19.5 / 0 |
+
+Without that fix, 2 of 4 ×3 runs still had a first layout's task over 200 ms (217 and 263 ms); every later layout stayed under. With it, no layout's task passed 137 ms in the five runs. In a trace of a quieter run before the fix, later layouts took 77–104 ms and the first 167 ms: 60 ms of it the Help section's forced layout, 60 ms the metrics, 38 ms of those the remnant, which turns every outline to find its box.
+
+**What still passes 200 ms is pressing Nest.** In 4 of the 5 ×3 runs, the one task over 200 ms is the click (0.1–0.5 s after it, 234–251 ms). In the trace, sending the parts to both workers (`postMessage` copies every outline and hole once per worker) took 120–145 ms of a 196–228 ms task. It happens once per run, before any layout. Shortening it means sending the geometry once, in transferable buffers, which changes the worker protocol; not done here.
+
+Commands: `npx tsx scripts/nest-benchmark/measureBrowser.ts --dir <folder> --qty 3 --slowdown 4 --cores 4 --url <served build> [--trace <file>]`. `longestLandingTaskMs` and `landingTasksOver200` count the tasks in which a layout arrived; `longTasksOver200At` lists every task over 200 ms by its start after the click.

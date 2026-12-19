@@ -1,18 +1,15 @@
 /**
  * PlacedPart — one placement's rendered shape on the Viewport2D sheet.
  * Split out of Viewport2D/index.tsx and wrapped in React.memo so that
- * hovering/selecting one part doesn't recompute every other placement's
- * rotate/translate/path-string geometry — that work previously ran inline
- * in the parent's render loop, so a single hover event recomputed the
- * transform for every part on the sheet, not just the one under the
- * pointer. The geometry itself is additionally memoized per-instance
- * (keyed on outline/holes/bendLines/placement, not on hover/selection
- * state), so even when this component does re-render for an opacity or
- * stroke-width change, the geometry math is skipped entirely.
+ * hovering/selecting one part doesn't re-render every other placement.
+ * The part's path is drawn in its own coordinates (`partPath`, cached per
+ * part) and moved into place by an SVG transform, so a newly arrived layout
+ * changes one short attribute per placement instead of rebuilding and
+ * re-parsing every outline's vertices (#1527).
  */
-import { memo, useMemo } from 'react';
+import { memo } from 'react';
 import type { Placement, Point, Polygon } from '@rapidtool/nest-core';
-import { placementToBendLines, placementToPathD } from '@/utils/svgPath';
+import { partPath, placementTransform } from '@/utils/svgPath';
 
 interface PlacedPartProps {
   placement: Placement;
@@ -41,15 +38,12 @@ function PlacedPartComponent({
   onHover,
   onSelect,
 }: PlacedPartProps) {
-  const pathD = useMemo(() => placementToPathD(outline, holes, placement), [outline, holes, placement]);
-  const placedBendLines = useMemo(
-    () => (bendLines ? placementToBendLines(bendLines, outline, placement) : null),
-    [bendLines, outline, placement],
-  );
+  const { d, pivot } = partPath(outline, holes);
 
   return (
     <g
       className="pointer-events-auto cursor-pointer transition-opacity"
+      transform={placementTransform(placement, pivot)}
       onPointerEnter={() => onHover(placement.partId)}
       onPointerLeave={() => onHover(null)}
       onClick={(e) => {
@@ -58,7 +52,7 @@ function PlacedPartComponent({
       }}
     >
       <path
-        d={pathD}
+        d={d}
         fillRule="evenodd"
         style={{ fill: `var(--chart-${colorSlot})`, stroke: `var(--chart-${colorSlot})` }}
         fillOpacity={opacity}
@@ -66,7 +60,7 @@ function PlacedPartComponent({
         strokeDasharray={isPreview ? '4 3' : undefined}
         vectorEffect="non-scaling-stroke"
       />
-      {placedBendLines?.map((line, li) => (
+      {bendLines?.map((line, li) => (
         <line
           key={li}
           x1={line.start.x}

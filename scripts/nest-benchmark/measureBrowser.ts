@@ -31,6 +31,10 @@
  *   --url <url>        a running build to measure; omitted, the app is built
  *                      with sign-in off into the OS temp folder and served
  *   --label <text>     row label in the output
+ *   --trace <file>     write a Chrome performance trace of the run, from the
+ *                      click on Nest to its end (open in DevTools'
+ *                      Performance panel); to name functions in it, measure
+ *                      an unminified build with `--url`
  *
  * Usage (needs Playwright's Chromium: `npx playwright install chromium`):
  *   npx tsx scripts/nest-benchmark/measureBrowser.ts --dir <folder> --slowdown 4 --cores 4
@@ -38,7 +42,9 @@
  * Prints one JSON line per run (times in seconds, memory in MB). `stopReason`
  * is `time_limit` when any search was cut short by its budget, and
  * `workerErrors` lists searches that failed; a time is null when no search
- * produced one.
+ * produced one. `landingTasksOver200` and `longestLandingTaskMs` count only
+ * the long tasks in which a worker's message arrived (a layout landing),
+ * leaving out, for one, the click that sends the job to the workers.
  */
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
@@ -57,6 +63,7 @@ interface Args {
   cores: number | null;
   url: string | null;
   label: string;
+  trace: string | null;
 }
 
 function parseArgs(argv: string[]): Args {
@@ -81,6 +88,7 @@ function parseArgs(argv: string[]): Args {
     cores: num('--cores'),
     url: get('--url') ?? null,
     label: get('--label') ?? dir,
+    trace: get('--trace') ? resolve(get('--trace')!) : null,
   };
 }
 
@@ -330,6 +338,12 @@ async function main(): Promise<void> {
       undefined,
       { timeout: 600_000 },
     );
+    if (args.trace) {
+      await browser.startTracing(page, {
+        path: args.trace,
+        categories: ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'v8.execute', 'disabled-by-default-v8.cpu_profiler', 'blink.user_timing'],
+      });
+    }
     const clickAt = await page.evaluate(() => performance.now());
     // The step bar's "Nest" buttons are icons with an accessible name; only the run button has the text.
     await page.locator('button', { hasText: /^Nest$/ }).click();
@@ -353,6 +367,7 @@ async function main(): Promise<void> {
       clickAt,
     );
     const peakMb = await memory.stop();
+    if (args.trace) await browser.stopTracing();
 
     const probe = await page.evaluate(() => (window as unknown as { __probe: unknown }).__probe) as {
       workers: Array<{ createdAt: number; algorithm?: string; messages: Array<{ type: string; workerMs: number; at: number; placed?: number; requested?: number; sheets?: number; stopReason?: string; error?: string }> }>;
@@ -367,7 +382,11 @@ async function main(): Promise<void> {
     const finals = nestWorkers.flatMap((w) => w.messages.filter((m) => m.type === 'success').map((m) => ({ ...m, wait: waitTo(w, m) })));
     const best = [...finals].sort((a, b) => (b.placed ?? 0) - (a.placed ?? 0) || (a.sheets ?? 0) - (b.sheets ?? 0))[0];
     const during = probe.lags.filter((l) => l.at >= clickAt && l.at <= endAt).map((l) => l.lag);
-    const longDuring = probe.longTasks.filter((t) => t.at >= clickAt && t.at <= endAt).map((t) => t.duration);
+    const longTasksDuring = probe.longTasks.filter((t) => t.at >= clickAt && t.at <= endAt);
+    const longDuring = longTasksDuring.map((t) => t.duration);
+    // The probe stamps a worker's message in the same task as the app's handler, so a task holding a stamp is a layout arriving.
+    const arrivals = nestWorkers.flatMap((w) => w.messages.map((m) => m.at));
+    const landingDuring = longTasksDuring.filter((t) => arrivals.some((at) => at >= t.at && at <= t.at + t.duration)).map((t) => t.duration);
 
     const workerErrors = nestWorkers.flatMap((w) => w.messages.filter((m) => m.type === 'error').map((m) => m.error ?? 'unknown error'));
     const round = (n: number, d = 1) => Math.round(n * 10 ** d) / 10 ** d;
@@ -389,6 +408,10 @@ async function main(): Promise<void> {
       lagMaxMs: round(Math.max(0, ...during), 0),
       longTasksOver200: longDuring.filter((d) => d > 200).length,
       longestTaskMs: round(Math.max(0, ...longDuring), 0),
+      // [seconds after the click, ms]
+      longTasksOver200At: longTasksDuring.filter((t) => t.duration > 200).map((t) => [round((t.at - clickAt) / 1000), round(t.duration, 0)]),
+      landingTasksOver200: landingDuring.filter((d) => d > 200).length,
+      longestLandingTaskMs: round(Math.max(0, ...landingDuring), 0),
       peakRendererMb: round(peakMb, 0),
       workerErrors,
       errors,

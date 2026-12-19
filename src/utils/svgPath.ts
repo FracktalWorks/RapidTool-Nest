@@ -24,8 +24,8 @@ export function ringToPathD(ring: Polygon): string {
  * standalone would pivot it around its own small centroid instead of the
  * part's actual rotation center, landing it far from where the part's own
  * rotation actually puts it. `rotateAbout` with an explicit shared pivot
- * (the outline's own centroid) is what makes holes and bend lines rotate
- * in lockstep with the outline instead of independently drifting.
+ * (the outline's own centroid) is what makes holes rotate in lockstep
+ * with the outline instead of independently drifting.
  */
 export function placementToPathD(outline: Polygon, holes: Polygon[] | undefined, placement: Placement): string {
   const pivot = centroid(outline);
@@ -34,16 +34,33 @@ export function placementToPathD(outline: Polygon, holes: Polygon[] | undefined,
   return [ringToPathD(placedOutline), ...placedHoles.map(ringToPathD)].join(' ');
 }
 
-/** Same shared-pivot requirement as holes above — a bend line's two endpoints must rotate about the outline's centroid, not their own midpoint. */
-export function placementToBendLines(
-  bendLines: { start: Point; end: Point }[],
-  outline: Polygon,
-  placement: Placement,
-): { start: Point; end: Point }[] {
-  const pivot = centroid(outline);
-  return bendLines.map((line) => {
-    const rotated = rotateAbout([line.start, line.end], placement.rotationDeg, pivot);
-    const [start, end] = translate(rotated, placement.x, placement.y);
-    return { start, end };
-  });
+const partPathCache = new WeakMap<Polygon, { holes: Polygon[] | undefined; d: string; pivot: Point }>();
+
+/**
+ * A part's outline and holes as one evenodd path in the part's own
+ * coordinates, with the outline's centroid that `placementTransform` turns
+ * it about. Cached per outline: a part's geometry doesn't change between
+ * layouts, only where it sits, and rebuilding this string for every
+ * placement of every arriving layout was a large share of the page's long
+ * task on a slow computer (#1527).
+ */
+export function partPath(outline: Polygon, holes: Polygon[] | undefined): { d: string; pivot: Point } {
+  const cached = partPathCache.get(outline);
+  if (cached && cached.holes === holes) return cached;
+  const entry = { holes, d: [ringToPathD(outline), ...(holes ?? []).map(ringToPathD)].join(' '), pivot: centroid(outline) };
+  partPathCache.set(outline, entry);
+  return entry;
+}
+
+/**
+ * The SVG transform that places geometry in a part's own coordinates
+ * (`partPath`, bend lines) where `placementToPathD` puts it: rotated about
+ * the outline's centroid, then translated. SVG applies the rightmost
+ * transform first, and in this y-up space its `rotate` is the same
+ * counter-clockwise matrix as `rotateAbout`, so holes and bend lines turn
+ * about the shared pivot as above.
+ */
+export function placementTransform(placement: Placement, pivot: Point): string {
+  const move = `translate(${placement.x} ${placement.y})`;
+  return placement.rotationDeg === 0 ? move : `${move} rotate(${placement.rotationDeg} ${pivot.x} ${pivot.y})`;
 }
