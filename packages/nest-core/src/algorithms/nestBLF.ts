@@ -780,7 +780,9 @@ function runWithInstances(
   // again until something else is placed there. On a job of thousands of
   // parts nearly every attempt on an earlier, full sheet is such a repeat:
   // without this, time grew with parts × sheets. Keyed by how many parts the
-  // sheet held at the failed attempt.
+  // sheet held at the failed attempt, and by part id: that relies on one id
+  // meaning one outline and one set of rotations, as `expandInstancesRaw`
+  // gives every copy of a part.
   const noRoomAt = new Map<SheetState, Map<string, number>>();
   for (const instance of instances) {
     const placedOnExisting = sheetsState.some((state) => {
