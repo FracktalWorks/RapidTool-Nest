@@ -57,6 +57,15 @@ describe('nestNFP onFirstPassProgress', () => {
     expect(JSON.stringify(withListener)).toBe(JSON.stringify(without));
   }, 60000);
 
+  it('never reports a pass with every part placed: that layout reads as finished but is not the result yet', async () => {
+    const snapshots: NestResult[] = [];
+    const result = await nestNFP(parts, sheet, { ...work, onFirstPassProgress: (r) => snapshots.push(r), firstPassProgressIntervalMs: 0 });
+    const requested = parts.reduce((sum, p) => sum + p.quantity, 0);
+    expect(result.placed).toBe(requested);
+    expect(snapshots.length).toBeGreaterThan(0);
+    expect(snapshots.every((s) => s.placed < s.requested)).toBe(true);
+  }, 60000);
+
   it('stays quiet when the first pass ends within the interval', async () => {
     let calls = 0;
     await nestNFP(parts, sheet, { ...work, onFirstPassProgress: () => calls++, firstPassProgressIntervalMs: 60_000 });
