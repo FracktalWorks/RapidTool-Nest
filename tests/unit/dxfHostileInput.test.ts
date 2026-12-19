@@ -164,6 +164,19 @@ describe("DXF entities with coordinates that aren't numbers", () => {
     expect(parts).toHaveLength(1);
     expect(warnings).toEqual(['1 LWPOLYLINE entity had coordinates too large to draw and was skipped.']);
   });
+
+  it('counts overflowing entities in the plural', () => {
+    const { warnings } = parseDXF(dxf(block('BIG', circle(100, 0, 5)), plate + insert('BIG', 0, pair(41, '1e307')) + insert('BIG', 10, pair(41, '1e307'))), 'overflows.dxf');
+    expect(warnings).toEqual(['2 CIRCLE entities had coordinates too large to draw and were skipped.']);
+  });
+
+  it('reports a spline whose weights are all 0, which draws only NaN, as malformed', () => {
+    const points = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]];
+    const spline = pair(0, 'SPLINE') + pair(8, '0') + pair(70, 12) + pair(71, 1) + [0, 0, 1, 2, 3, 4, 4].map((k) => pair(40, k)).join('') +
+      points.map(() => pair(41, 0)).join('') + points.map(([x, y]) => pair(10, x) + pair(20, y) + pair(30, 0)).join('');
+    const { warnings } = parseDXF(dxf('', plate + spline), 'zero-weights.dxf');
+    expect(warnings).toEqual(["1 SPLINE entity couldn't be read (malformed in the file) and was skipped."]);
+  });
 });
 
 // Values the package has a default for, or degenerate geometry it draws as NaN, must import as before.
