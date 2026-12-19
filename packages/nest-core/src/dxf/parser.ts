@@ -784,43 +784,77 @@ function isAxisAlignedRectangle(loop: Polygon, box: LoopBbox, loopArea: number):
   return w > tol && h > tol && loopArea >= 0.999 * w * h && loop.every((p) => nearBoxEdge(p, box, tol));
 }
 
-/**
- * An open chain drawn inside a frame from its edge — a title-block line or a
- * margin tick: axis-aligned segments, inside the rectangle, an end on its
- * edge. One straight line right across is left out: on a rectangular
- * sheet-metal blank that is a bend line drawn on a plain layer.
- */
-function isEdgeLine(chain: Point[], box: LoopBbox): boolean {
-  const tol = FRAME_TOUCH_TOLERANCE_MM;
-  const c = loopBbox(chain);
-  if (c.minX < box.minX - tol || c.maxX > box.maxX + tol || c.minY < box.minY - tol || c.maxY > box.maxY + tol) return false;
-  if (!nearBoxEdge(chain[0], box, tol) && !nearBoxEdge(chain[chain.length - 1], box, tol)) return false;
-  for (let i = 0; i + 1 < chain.length; i++) {
-    if (Math.abs(chain[i + 1].x - chain[i].x) > tol && Math.abs(chain[i + 1].y - chain[i].y) > tol) return false;
-  }
-  const across =
-    (c.maxY - c.minY <= tol && c.minX <= box.minX + tol && c.maxX >= box.maxX - tol) ||
-    (c.maxX - c.minX <= tol && c.minY <= box.minY + tol && c.maxY >= box.maxY - tol);
-  return !across;
+/** A title block has a cell for each of name, date, scale, drawing number…; one or two rectangles at an edge are notches drawn as loops of their own. */
+const MIN_TITLE_BLOCK_CELLS = 3;
+
+/** A title block sits in a corner and stays within this fraction of the frame's width and of its height. */
+const TITLE_BLOCK_MAX_SPAN = 0.5;
+
+/** Cells sharing edges cover their block's box; scattered cut-outs that happen to touch don't. */
+const TITLE_BLOCK_MIN_FILL = 0.98;
+
+function sharesEdge(a: LoopBbox, b: LoopBbox, tol: number): boolean {
+  const xOverlap = Math.min(a.maxX, b.maxX) - Math.max(a.minX, b.minX);
+  const yOverlap = Math.min(a.maxY, b.maxY) - Math.max(a.minY, b.minY);
+  const meetX = Math.abs(a.maxX - b.minX) <= tol || Math.abs(b.maxX - a.minX) <= tol;
+  const meetY = Math.abs(a.maxY - b.minY) <= tol || Math.abs(b.maxY - a.minY) <= tol;
+  return (meetX && yOverlap > tol) || (meetY && xOverlap > tol);
 }
 
-/** Margin ticks along a frame's edge come in numbers; fewer straight lines from the edge could be bend lines stopping at relief holes. */
-const MIN_FRAME_EDGE_TICKS = 4;
-
-/** A title-block outline drawn from the edge, which turns a corner as no bend line does, or a row of margin ticks. */
-function hasFrameMarginLines(openChains: Point[][], box: LoopBbox): boolean {
+/**
+ * The cells of a title block drawn as closed rectangles inside `frame`: at
+ * least `MIN_TITLE_BLOCK_CELLS` empty rectangles joined edge to edge, tiling
+ * a block that fills one of the frame's corners and spans at most
+ * `TITLE_BLOCK_MAX_SPAN` of it each way. Cut-outs never do this: each would
+ * leave no material between it, its neighbours and the part's edge.
+ */
+function findTitleBlockCells(frame: LoopBbox, candidates: number[], bboxes: LoopBbox[], areas: number[]): number[] {
   const tol = FRAME_TOUCH_TOLERANCE_MM;
-  const lines = openChains.filter((chain) => isEdgeLine(chain, box));
-  const turnsCorner = (chain: Point[]) => {
-    const c = loopBbox(chain);
-    return c.maxX - c.minX > tol && c.maxY - c.minY > tol;
+  const root = candidates.map((_, k) => k);
+  const find = (k: number): number => {
+    while (root[k] !== k) k = root[k] = root[root[k]];
+    return k;
   };
-  return lines.some(turnsCorner) || lines.length >= MIN_FRAME_EDGE_TICKS;
+  // Sweep along x: only boxes whose x-ranges meet can share an edge.
+  const byMinX = candidates.map((_, k) => k).sort((p, q) => bboxes[candidates[p]].minX - bboxes[candidates[q]].minX);
+  for (let si = 0; si < byMinX.length; si++) {
+    const a = bboxes[candidates[byMinX[si]]];
+    for (let sj = si + 1; sj < byMinX.length && bboxes[candidates[byMinX[sj]]].minX <= a.maxX + tol; sj++) {
+      if (sharesEdge(a, bboxes[candidates[byMinX[sj]]], tol)) root[find(byMinX[si])] = find(byMinX[sj]);
+    }
+  }
+  const groups = new Map<number, number[]>();
+  candidates.forEach((j, k) => {
+    const g = find(k);
+    const list = groups.get(g);
+    if (list) list.push(j);
+    else groups.set(g, [j]);
+  });
+  for (const cells of groups.values()) {
+    if (cells.length < MIN_TITLE_BLOCK_CELLS) continue;
+    const block = { ...bboxes[cells[0]] };
+    for (const j of cells) {
+      block.minX = Math.min(block.minX, bboxes[j].minX);
+      block.minY = Math.min(block.minY, bboxes[j].minY);
+      block.maxX = Math.max(block.maxX, bboxes[j].maxX);
+      block.maxY = Math.max(block.maxY, bboxes[j].maxY);
+    }
+    const w = block.maxX - block.minX;
+    const h = block.maxY - block.minY;
+    const inCorner =
+      (Math.abs(block.minX - frame.minX) <= tol || Math.abs(block.maxX - frame.maxX) <= tol) &&
+      (Math.abs(block.minY - frame.minY) <= tol || Math.abs(block.maxY - frame.maxY) <= tol);
+    if (!inCorner) continue;
+    if (w > TITLE_BLOCK_MAX_SPAN * (frame.maxX - frame.minX) || h > TITLE_BLOCK_MAX_SPAN * (frame.maxY - frame.minY)) continue;
+    if (cells.reduce((s, j) => s + areas[j], 0) < TITLE_BLOCK_MIN_FILL * w * h) continue;
+    return cells;
+  }
+  return [];
 }
 
 interface DrawingFrame {
   index: number;
-  /** Title-block cells: closed rectangles against the frame's edge or each other, skipped with it. */
+  /** The title block's cells, skipped with the frame. */
   cells: number[];
   /** Loops directly inside the frame that aren't its cells: the part outlines it was drawn round. */
   contentCount: number;
@@ -828,25 +862,14 @@ interface DrawingFrame {
 }
 
 /**
- * A drawing frame or title block drawn round the parts in model space
- * encloses them all, so the even-odd rule reads it as one part with the real
- * parts as its holes and their holes as parts of their own. A frame on its
- * own named layer is caught by `ANNOTATION_LAYER_KEYWORDS`; this catches one
- * on layer "0" or any other plain layer, where Layer Mapping can't separate
- * it from the parts.
- *
- * A rectangular plate with cut-outs, or with a part nested in a cut-out, has
- * the same containment shape, so every test must hold:
- * - a root loop on a layer that says nothing about cut role (not tagged or
- *   set Outer/Interior), and an axis-aligned rectangle;
- * - something only a drawing sheet has: a rectangle cell meeting its edge
- *   from inside (no cut-out can touch its own part's outline and still leave
- *   material between), or `hasFrameMarginLines`;
- * - at least one loop directly inside holds a solid loop of its own: read as
- *   a hole, a part with holes would have turned its holes into parts;
- * - and it isn't the outer edge of a border ring, a second rectangle just
- *   inside it holding everything: the parts inside a ring already come out
- *   right, and dropping the outer edge would make the inner one swallow them.
+ * A frame on a plain layer reads as one part with the real parts as its
+ * holes and their holes as parts. A rectangular plate with cut-outs, or with
+ * a part nested in one, has the same shape, and skipping a real plate would
+ * drop a part from the job, so every test must hold: a root axis-aligned
+ * rectangle on a layer with no cut role; a part with holes of its own
+ * directly inside; a title block in a corner (`findTitleBlockCells`); and
+ * not the outer edge of a border ring, whose inner rectangle would otherwise
+ * swallow the parts it holds today.
  */
 function findDrawingFrames(
   tree: {
@@ -858,12 +881,10 @@ function findDrawingFrames(
     directParent: (number | null)[];
     resolvedState: ('solid' | 'hole')[];
   },
-  openChains: Point[][],
   layersOf: (i: number) => string[],
 ): DrawingFrame[] {
   const { loops, roles, areas, bboxes, containers, directParent, resolvedState } = tree;
   const n = loops.length;
-  const tol = FRAME_TOUCH_TOLERANCE_MM;
   const children: number[][] = Array.from({ length: n }, () => []);
   const holdsSolid: boolean[] = new Array(n).fill(false);
   for (let k = 0; k < n; k++) {
@@ -881,24 +902,12 @@ function findDrawingFrames(
     if (!holes.some((j) => holdsSolid[j])) continue;
     if (!isAxisAlignedRectangle(loops[i], box, areas[i])) continue;
 
-    // Cells grow outward from the frame's edge through cells touching cells.
-    const cellBoxes: LoopBbox[] = [box];
-    const cells: number[] = [];
-    let candidates = holes.filter((j) => !holdsSolid[j] && isAxisAlignedRectangle(loops[j], bboxes[j], areas[j]));
-    for (let grew = true; grew; ) {
-      grew = false;
-      candidates = candidates.filter((j) => {
-        const touching = loops[j].filter((p) => cellBoxes.some((b) => nearBoxEdge(p, b, tol))).length;
-        if (touching < 2) return true;
-        cells.push(j);
-        cellBoxes.push(bboxes[j]);
-        grew = true;
-        return false;
-      });
-    }
-    if (cells.length === 0 && !hasFrameMarginLines(openChains, box)) continue;
+    const candidates = holes.filter((j) => children[j].length === 0 && isAxisAlignedRectangle(loops[j], bboxes[j], areas[j]));
+    const cells = findTitleBlockCells(box, candidates, bboxes, areas);
+    if (cells.length === 0) continue;
 
-    const content = holes.filter((j) => !cells.includes(j));
+    const cellSet = new Set(cells);
+    const content = holes.filter((j) => !cellSet.has(j));
     const minSide = Math.min(box.maxX - box.minX, box.maxY - box.minY);
     const borderRing = content.some(
       (j) =>
@@ -913,7 +922,7 @@ function findDrawingFrames(
 
     const contentLayers = new Set<string>();
     for (let k = 0; k < n; k++) {
-      if (containers[k].includes(i) && !cells.includes(k)) for (const name of layersOf(k)) contentLayers.add(name);
+      if (containers[k].includes(i) && !cellSet.has(k)) for (const name of layersOf(k)) contentLayers.add(name);
     }
     frames.push({ index: i, cells, contentCount: content.length, contentLayers });
   }
@@ -927,7 +936,7 @@ function formatFrameWarning(frame: Loop, box: LoopBbox, { contentCount, contentL
     ? `set ${layerText} to Outer in Layer Mapping`
     : 'put it on a layer of its own in your CAD software and set that layer to Outer in Layer Mapping';
   return (
-    `Skipped a drawing frame on ${layerText}: a ${(box.maxX - box.minX).toFixed(2)}×${(box.maxY - box.minY).toFixed(2)}mm rectangle with a title block or margin lines along its edge, ` +
+    `Skipped a drawing frame on ${layerText}: a ${(box.maxX - box.minX).toFixed(2)}×${(box.maxY - box.minY).toFixed(2)}mm rectangle with a title block in its corner, ` +
     `drawn round ${contentCount} outline(s) that were read as parts of their own. If the rectangle is a real part, ${undo}.`
   );
 }
@@ -942,7 +951,7 @@ function formatFrameWarning(frame: Loop, box: LoopBbox, { contentCount, contentL
  */
 function groupLoopsIntoParts(
   loopEntries: Loop[],
-  openChains: Point[][],
+  detectFrames = true,
 ): { parts: { outline: Polygon; holes: Polygon[] }[]; warnings: string[] } {
   const loops = loopEntries.map((e) => e.polygon);
   const roles = loopEntries.map((e) => e.role);
@@ -1010,12 +1019,12 @@ function groupLoopsIntoParts(
     }
   }
 
-  const frames = findDrawingFrames({ loops, roles, areas, bboxes, containers, directParent, resolvedState }, openChains, (i) => loopEntries[i].layers);
+  const frames = detectFrames ? findDrawingFrames({ loops, roles, areas, bboxes, containers, directParent, resolvedState }, (i) => loopEntries[i].layers) : [];
   if (frames.length > 0) {
     const skipped = new Set(frames.flatMap((f) => [f.index, ...f.cells]));
     const regrouped = groupLoopsIntoParts(
       loopEntries.filter((_, i) => !skipped.has(i)),
-      openChains,
+      false,
     );
     const frameWarnings = frames.map((f) => formatFrameWarning(loopEntries[f.index], bboxes[f.index], f));
     return { parts: regrouped.parts, warnings: [...frameWarnings, ...regrouped.warnings] };
@@ -1265,14 +1274,15 @@ export function parseDXF(
   const loopPolygons = uniqueLoops.map((l) => l.polygon);
   const loopBoxes = loopPolygons.map(loopBbox);
   const overlappingLines = new Set(stillOpen.filter((c) => liesOnSomeLoop(c.points, loopPolygons, loopBoxes, JOIN_TOLERANCE_MM)));
-  const looseChains = stillOpen.filter((c) => !overlappingLines.has(c));
-  const gaps: OpenContourGap[] = looseChains.map((c) => {
-    const start = c.points[0];
-    const end = c.points[c.points.length - 1];
-    return { start, end, gapDistanceMM: Math.hypot(end.x - start.x, end.y - start.y) };
-  });
+  const gaps: OpenContourGap[] = stillOpen
+    .filter((c) => !overlappingLines.has(c))
+    .map((c) => {
+      const start = c.points[0];
+      const end = c.points[c.points.length - 1];
+      return { start, end, gapDistanceMM: Math.hypot(end.x - start.x, end.y - start.y) };
+    });
 
-  const { parts: groupedParts, warnings: holeGroupingWarnings } = groupLoopsIntoParts(uniqueLoops, looseChains.map((c) => c.points));
+  const { parts: groupedParts, warnings: holeGroupingWarnings } = groupLoopsIntoParts(uniqueLoops);
   const bendLinesByPart = assignBendLinesToParts(rawBendLines, groupedParts);
 
   const parts: Part[] = groupedParts.map(({ outline, holes }, i) => ({
