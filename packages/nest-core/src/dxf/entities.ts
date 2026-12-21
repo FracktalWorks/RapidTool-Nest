@@ -149,13 +149,10 @@ function missingRequiredValue(e: DxfEntity): boolean {
 
 const TURN = 2 * Math.PI;
 
-/**
- * Within this the package draws at most 128 turns at 72 points a turn (about
- * 9,200 points): bounded, so it is left to draw exactly as it always has.
- */
+/** Within this the package draws at most 128 turns, 72 points each (about 9,200): left to draw exactly as it always has. */
 const DRAWN_AS_IS = 64 * TURN;
 
-/** Radians (about 5.7e11° for an ARC). Above it the angle a file meant is lost to rounding; past about 2e15 the package's 5° step stops changing it and its loop never ends. */
+/** Radians (about 5.7e11° for an ARC): a limit far past any drawing's angles, set by policy. */
 const MAX_ANGLE = 1e10;
 
 function angleTooLarge(e: DxfEntity): boolean {
@@ -168,12 +165,10 @@ const reduceAngle = (a: number): number => {
 };
 
 /**
- * Past `DRAWN_AS_IS` the package would step through every turn (1e9° is
- * hundreds of millions of points), so the angles are read modulo a turn, as
- * DXF means them. A sweep within the tolerance of none or of a whole turn is a
- * full turn: 1e-4 rad covers a full circle rounded to 3 decimals of a degree,
- * the relative term the rounding of angles this large. Only hostile files get
- * here, so a tiny arc reading as a full circle costs nothing real.
+ * Past `DRAWN_AS_IS` the package steps through every turn (1e9° is hundreds of
+ * millions of points). Moving the start by whole turns into the first draws
+ * the same, so the entity becomes the pair within the bound it equals; only a
+ * sweep too long for the bound is read modulo a turn, as DXF means it.
  */
 function anglesWithinOneTurn(e: DxfEntity): DxfEntity {
   if (e.type !== 'ARC' && e.type !== 'ELLIPSE') return e;
@@ -181,12 +176,13 @@ function anglesWithinOneTurn(e: DxfEntity): DxfEntity {
   const end = e.endAngle!;
   const magnitude = Math.max(Math.abs(start), Math.abs(end));
   if (magnitude <= DRAWN_AS_IS) return e;
-  const tolerance = Math.max(1e-4, 1e-12 * magnitude);
   const from = reduceAngle(start);
-  let sweep = reduceAngle(end) - from;
-  if (sweep < 0) sweep += TURN;
-  if (sweep < tolerance || sweep > TURN - tolerance) sweep = TURN;
-  return { ...e, startAngle: from, endAngle: from + sweep };
+  const sweep = end - start;
+  if (Math.abs(sweep) <= DRAWN_AS_IS - TURN) return { ...e, startAngle: from, endAngle: from + sweep };
+  // Angles this large carry a few ulps of rounding, an ARC's more for its conversion from degrees: a remainder that close to a whole turn is one.
+  const rounding = 8 * Number.EPSILON * magnitude;
+  const rest = reduceAngle(sweep);
+  return { ...e, startAngle: from, endAngle: from + (rest < rounding || rest > TURN - rounding ? TURN : rest) };
 }
 
 const isInfinite = (v: number): boolean => v === Infinity || v === -Infinity;

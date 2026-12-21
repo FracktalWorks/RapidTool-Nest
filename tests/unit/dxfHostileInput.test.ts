@@ -202,6 +202,14 @@ describe('DXF arcs and ellipses with huge angles', () => {
       expect(Math.abs(y - expected[i][1])).toBeLessThanOrEqual(tolerance);
     });
   };
+  const sameWithin = (actual: [number, number][], expected: [number, number][], tolerance: number) =>
+    actual.length === expected.length && actual.every(([x, y], i) => Math.abs(x - expected[i][0]) <= tolerance && Math.abs(y - expected[i][1]) <= tolerance);
+  const seeded = (seed: number) => () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
   const timed = <T>(read: () => T): T => {
     const t0 = Date.now();
     const result = read();
@@ -237,14 +245,45 @@ describe('DXF arcs and ellipses with huge angles', () => {
     expectSameOutline(timed(() => outline(arc(30, 400 + 360e6))).vertices, outline(arc(30, 40)).vertices, 1e-8);
   });
 
-  it('draws a huge sweep of whole turns, or a huge start equal to its end, as one full circle', () => {
-    expectSameOutline(timed(() => outline(arc(0, 360e6))).vertices, outline(circle(0, 0, 1)).vertices);
-    for (const [start, end] of [[1e9, 1e9], [1e9, 1e9 + 360.0001]]) {
-      const { vertices } = timed(() => outline(arc(start, end)));
-      expect(vertices).toHaveLength(73);
-      expectSameOutline([vertices[72]], [vertices[0]], 1e-8);
-    }
+  it('draws a huge sweep of whole turns, rounded, as one full circle', () => {
+    const circleOutline = outline(circle(0, 0, 1)).vertices;
+    expectSameOutline(timed(() => outline(arc(0, 360e6))).vertices, circleOutline);
+    expectSameOutline(timed(() => outline(arc(0, 720e6))).vertices, circleOutline);
   });
+
+  it('draws a huge start with a short sweep as the same pair within the bound draws it', () => {
+    expect(timed(() => outline(arc(1e9, 1e9))).vertices).toEqual([]);
+    expect(timed(() => outline(ellipse(1e9, 1e9))).vertices).toEqual([]);
+    expect(timed(() => outline(ellipse(1e9, 1e9 + 1e-5))).vertices).toHaveLength(outline(ellipse(0, 1e-5)).vertices.length);
+    const overshoot = timed(() => outline(arc(1e9, 1e9 + 360.0001))).vertices;
+    expect(overshoot).toHaveLength(74);
+    expectSameOutline(overshoot, drawnByPackage(arc(280, 640.0001)), 1e-8);
+  });
+
+  // Within 1e-6 of the radius (1e-5 on the ellipse's 10 mm axis): start + sweep rounds by up to half an ulp of the start, 9.5e-7 rad at 1e10.
+  it('draws a huge start with any sweep under two turns like the same angles within the bound', () => {
+    const random = seeded(1533);
+    const differing: string[] = [];
+    for (let i = 0; i < 300; i++) {
+      const sign = random() < 0.5 ? -1 : 1;
+      if (i % 2 === 0) {
+        const start = sign * 10 ** (3 + 7 * random());
+        const sweep = (random() * 3 - 1) * 2 * Math.PI;
+        const from = ((start % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+        const huge = outline(ellipse(start, start + sweep)).vertices;
+        const within = outline(ellipse(from, from + sweep)).vertices;
+        if (!sameWithin(huge, within, 10 * 1e-6)) differing.push(`ELLIPSE ${start} ${sweep}`);
+      } else {
+        const start = Math.round(sign * 10 ** (3 + 5 * random()) * (180 / Math.PI) * 1e4) / 1e4;
+        const sweep = Math.round((random() * 3 - 1) * 360 * 1e4) / 1e4;
+        const from = ((start % 360) + 360) % 360;
+        const huge = outline(arc(start, start + sweep)).vertices;
+        const within = outline(arc(from, from + sweep)).vertices;
+        if (!sameWithin(huge, within, 1e-6)) differing.push(`ARC ${start} ${sweep}`);
+      }
+    }
+    expect(differing).toEqual([]);
+  }, 30_000);
 
   // Exporters that round to 4 decimals write a full circle a little past a turn; a sweep past one turn draws both turns, overlapping.
   it.each([
@@ -273,13 +312,7 @@ describe('DXF arcs and ellipses with huge angles', () => {
   });
 
   it('draws every arc and ellipse within 64 turns exactly as the package does', () => {
-    let seed = 1533;
-    const random = () => {
-      seed = (seed + 0x6d2b79f5) | 0;
-      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
+    const random = seeded(1533);
     const anywhere = (turn: number) => Math.round((random() * 2 - 1) * 63.9 * turn * 1e4) / 1e4;
     const nearWholeTurns = (turn: number) => Math.round((random() * 2 - 1) * 63) * turn + [0, 1e-4, -1e-4, 1e-7, -1e-7][Math.floor(random() * 5)];
     const angle = (turn: number) => (random() < 0.5 ? anywhere(turn) : nearWholeTurns(turn));
@@ -295,7 +328,7 @@ describe('DXF arcs and ellipses with huge angles', () => {
     expect(differing).toEqual([]);
   }, 30_000);
 
-  it('skips an angle so large its value is lost to rounding, as malformed', () => {
+  it('skips an angle past 1e10 rad as malformed', () => {
     const t0 = Date.now();
     const { parts, warnings } = parseDXF(dxf('', circle(0, 0, 50) + arc(0, 1e300) + ellipse(-1e300, 0)), 'huge-angle.dxf');
     expect(Date.now() - t0).toBeLessThan(1_000);
