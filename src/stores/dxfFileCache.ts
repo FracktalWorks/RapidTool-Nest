@@ -49,8 +49,12 @@ interface LayerOverridesState {
    * shows the units the restored outlines are actually in.
    */
   restoreUnitChoices: (choices: Record<string, DxfLengthUnit>) => void;
+  /** Puts back what `currentLayerChoices` returned — for a re-read that was cancelled or stopped, which leaves the parts as they were. */
+  restoreLayerChoices: (choices: LayerChoices) => void;
   resetOverrides: () => void;
 }
+
+export type LayerChoices = Pick<LayerOverridesState, 'overrides' | 'detectedLayers' | 'fileUnits' | 'unitChoices'>;
 
 export const useLayerOverridesStore = create<LayerOverridesState>((set) => ({
   overrides: {},
@@ -91,6 +95,7 @@ export const useLayerOverridesStore = create<LayerOverridesState>((set) => ({
       }
       return { unitChoices: { ...choices }, fileUnits };
     }),
+  restoreLayerChoices: ({ overrides, detectedLayers, fileUnits, unitChoices }) => set({ overrides, detectedLayers, fileUnits, unitChoices }),
   resetOverrides: () =>
     set(() => ({
       overrides: {},
@@ -99,6 +104,11 @@ export const useLayerOverridesStore = create<LayerOverridesState>((set) => ({
       unitChoices: {},
     })),
 }));
+
+export function currentLayerChoices(): LayerChoices {
+  const { overrides, detectedLayers, fileUnits, unitChoices } = useLayerOverridesStore.getState();
+  return { overrides, detectedLayers, fileUnits, unitChoices };
+}
 
 /**
  * Import-step error/warning messages — moved out of `ImportStepContent`'s
@@ -126,3 +136,32 @@ export const useImportMessagesStore = create<ImportMessagesState>((set) => ({
   setWarnings: (warnings) => set({ warnings }),
   clearMessages: () => set({ errors: [], warnings: [] }),
 }));
+
+/**
+ * The file the Import step is reading now, in a store rather than component
+ * state because reading runs in a worker and outlives the Import step being
+ * on screen: coming back to it must still show "Reading…" and its Cancel,
+ * and keep a second import from starting alongside.
+ */
+interface DxfReadingState {
+  reading: { fileName: string; index: number; count: number } | null;
+  setReading: (reading: DxfReadingState['reading']) => void;
+}
+
+export const useDxfReadingStore = create<DxfReadingState>((set) => ({
+  reading: null,
+  setReading: (reading) => set({ reading }),
+}));
+
+// Module-level like nestStore's `activeNestCancel`: a live handle, not state.
+// Reset, New project and opening a project stop a read too, or its parts
+// would land in the session that replaced it.
+let activeDxfReadCancel: (() => void) | null = null;
+
+export function registerActiveDxfReadCancel(cancel: (() => void) | null) {
+  activeDxfReadCancel = cancel;
+}
+
+export function cancelActiveDxfRead() {
+  activeDxfReadCancel?.();
+}

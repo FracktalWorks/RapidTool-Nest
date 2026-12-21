@@ -6,10 +6,10 @@ Each subdirectory here is one of the six workflow steps (`docs/PRD.md` §7). The
 
 | # | Dir | Role | Gate to advance |
 |---|---|---|---|
-| 1 | `import/` | DXF upload, multi-file, part extraction via `nest-core`, per-part thumbnail + dimensions. | ≥1 part imported |
+| 1 | `import/` | DXF upload, multi-file, part extraction via `nest-core` in a Web Worker (`readDxfInWorker`: Cancel, a time limit per file), per-part thumbnail + dimensions. | ≥1 part imported |
 | 2 | `quantities/` | Per-part quantity; per-part or global rotation-allowance setting. | ≥1 part with quantity > 0 |
 | 3 | `sheet-setup/` | Sheet width/height, spacing/kerf, sheet count, material preset. | Sheet ≥ largest part's bounding box (nest2d's exact pre-flight check — replicate the error message verbatim: "plate too small, need at least W×H, current is w×h") |
-| 4 | `nest/` | Runs the algorithm in Web Workers (root `CLAUDE.md` compute architecture). Only step with a `worker/` adapter. | Nest completes with ≥1 part placed |
+| 4 | `nest/` | Runs the algorithm in Web Workers (root `CLAUDE.md` compute architecture). The other step with a `worker/` adapter, beside `import/`. | Nest completes with ≥1 part placed |
 | 5 | `review/` | `Viewport2D` renders the `NestResult`; per-sheet pagination; placed/unplaced readout; re-nest affordance if inputs changed since last run. | — |
 | 6 | `export/` | DXF (single) / ZIP (multi-sheet) download; SVG as a stretch goal. | — |
 
@@ -19,7 +19,7 @@ Each subdirectory here is one of the six workflow steps (`docs/PRD.md` §7). The
 src/features/<step>/
 ├── components/<Step>StepContent.tsx     ← imported by ContextOptionsPanel
 ├── hooks/use<Step>.ts                   ← status + generate() pattern (step 4) or plain state hooks (others)
-├── worker/                              ← step 4 only — adapter around nest-core, see its CLAUDE.md
+├── worker/                              ← steps 1 and 4 only — adapter around nest-core, see its CLAUDE.md
 ├── utils/                               ← step-private helpers
 ├── data/                                ← step-private static data (e.g. sheet-size presets in sheet-setup/)
 └── types.ts                             ← step-local types (optional)

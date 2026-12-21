@@ -26,7 +26,7 @@ import { ThemeToggle } from '@/components/ThemeToggle';
 import { useNestStore } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
 import { useRemnantStore } from '@/stores/remnantStore';
-import { dxfFileCache, dxfLayerInfoCache, useLayerOverridesStore, useImportMessagesStore } from '@/stores/dxfFileCache';
+import { dxfFileCache, dxfLayerInfoCache, useLayerOverridesStore, useImportMessagesStore, cancelActiveDxfRead } from '@/stores/dxfFileCache';
 import { useProjectSession } from '@/hooks/useProjectSession';
 
 const iconButtonClass = 'h-8 w-8 text-muted-foreground';
@@ -39,6 +39,7 @@ export function AppHeader() {
     if (!window.confirm('Reset the current session? This clears all imported parts, quantities, and sheet settings.')) {
       return;
     }
+    cancelActiveDxfRead();
     useNestStore.getState().reset();
     useSheetStore.getState().resetSheet();
     useRemnantStore.getState().clearSavedRemnants();
@@ -66,6 +67,7 @@ export function AppHeader() {
     if (!window.confirm('Start a new project? This clears all imported parts and sheet settings.')) {
       return;
     }
+    cancelActiveDxfRead();
     useNestStore.getState().reset();
     useSheetStore.getState().resetSheet();
     useRemnantStore.getState().clearSavedRemnants();

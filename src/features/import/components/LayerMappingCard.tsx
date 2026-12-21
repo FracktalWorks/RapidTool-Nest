@@ -6,10 +6,11 @@
 import { Layers, RefreshCw } from 'lucide-react';
 import { Card, Button } from '@rapidtool/cad-ui';
 import type { LayerRoleOverride } from '@rapidtool/nest-core';
-import { useLayerOverridesStore } from '@/stores/dxfFileCache';
+import { currentLayerChoices, useLayerOverridesStore, type LayerChoices } from '@/stores/dxfFileCache';
 
 interface LayerMappingCardProps {
-  onReparse: () => void;
+  /** `before`: the choices from before the change being applied, put back if the re-read is cancelled or stopped. */
+  onReparse: (before?: LayerChoices) => void;
   isReparsing?: boolean;
 }
 
@@ -33,17 +34,19 @@ export function LayerMappingCard({ onReparse, isReparsing }: LayerMappingCardPro
   const hasAnyCustomOverride = Object.values(overrides).some((role) => role !== 'auto');
 
   const handleRoleChange = (layerName: string, newRole: LayerRoleOverride) => {
+    const before = currentLayerChoices();
     setOverride(layerName, newRole);
     // Trigger immediate reparse on change
     setTimeout(() => {
-      onReparse();
+      onReparse(before);
     }, 0);
   };
 
   const handleReset = () => {
+    const before = currentLayerChoices();
     resetOverrides();
     setTimeout(() => {
-      onReparse();
+      onReparse(before);
     }, 0);
   };
 
@@ -63,6 +66,7 @@ export function LayerMappingCard({ onReparse, isReparsing }: LayerMappingCardPro
             variant="ghost"
             size="sm"
             onClick={handleReset}
+            disabled={isReparsing}
             className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
           >
             Reset to Auto
@@ -120,7 +124,7 @@ export function LayerMappingCard({ onReparse, isReparsing }: LayerMappingCardPro
         variant="outline"
         size="sm"
         disabled={isReparsing}
-        onClick={onReparse}
+        onClick={() => onReparse()}
         className="w-full h-7 text-xs flex items-center justify-center gap-1.5 mt-1"
       >
         <RefreshCw className={`w-3 h-3 ${isReparsing ? 'animate-spin' : ''}`} />

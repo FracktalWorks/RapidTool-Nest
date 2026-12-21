@@ -93,7 +93,7 @@ Do not defer this "until it's a problem" — retrofitting it after the store alr
 
 Decided 2026-12-07: Nest has **no server compute path**. Every job, small or large, runs in the user's browser in Web Workers, using `packages/nest-core` (`nestBLF` for the fast engine, `nestNFP` for true shape; `src/utils/nestRouting.ts` picks one).
 
-- **Why workers:** the main thread draws the page; nesting there would freeze it. A worker keeps the page responsive, streams improving layouts and makes Stop work. For true-shape jobs `runNestInWorker` (`src/features/nest/worker/`) starts several seeded searches in parallel (half the logical cores, capped) and keeps the best.
+- **Why workers:** the main thread draws the page; nesting there would freeze it. A worker keeps the page responsive, streams improving layouts and makes Stop work. For true-shape jobs `runNestInWorker` (`src/features/nest/worker/`) starts several seeded searches in parallel (half the logical cores, capped) and keeps the best. DXF reading runs in a worker too (`src/features/import/worker/`), with Cancel and a time limit per file.
 - **Why no backend:** client compute costs RapidTool nothing per job, and the true-shape search is time-budgeted (`defaultTimeBudgetMs`), so every job ends in bounded time on the user's machine. A `RapidTool-Backend` `JobType.NEST_LAYOUT` overflow path was planned earlier and dropped; don't reintroduce one without a new decision. Large jobs are handled by making the engine scale, not by moving them to a server.
 - `RapidTool-Backend` provides Nest with auth (below) and nothing else.
 

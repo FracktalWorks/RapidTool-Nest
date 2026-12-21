@@ -1,17 +1,33 @@
 /**
- * Step 1 — Import Parts. DXF upload -> @rapidtool/nest-core's parseDXF ->
- * geometryCache + nestStore (Invariant 2, root CLAUDE.md).
+ * Step 1 — Import Parts. DXF upload -> @rapidtool/nest-core's parseDXF (in a
+ * worker, `readDxfInWorker`) -> geometryCache + nestStore (Invariant 2, root CLAUDE.md).
  * Phase B.4: Supports DXF layer inspection, per-layer role overrides, and live re-parse.
  * Everything here is listed per uploaded file, never per extracted part.
+ *
+ * Every handler reads all its files first and changes the stores only after
+ * the last one, in one synchronous step, so Cancel (which stops the whole
+ * batch) leaves everything as it was. A file stopped at the time limit is
+ * left out of an upload with an error naming it; in a re-read, it stops the
+ * re-read, since a re-read replaces every file's parts at once.
  */
-import { useCallback, useRef, useState } from 'react';
-import { Upload, Trash2, Sparkles, Box } from 'lucide-react';
+import { useCallback, useRef } from 'react';
+import { Upload, Trash2, Sparkles, Box, Loader2 } from 'lucide-react';
 import { Button } from '@rapidtool/cad-ui';
-import { parseDXF, inspectDXFLayers, type DxfLengthUnit, type DxfUnits } from '@rapidtool/nest-core';
+import type { DxfLayerInfo, DxfLengthUnit, DxfUnits } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
 import { geometryCache } from '@/stores/geometryCache';
 import { useSheetStore, stockSheetSize, type SheetState } from '@/stores/sheetStore';
-import { dxfFileCache, dxfLayerInfoCache, useLayerOverridesStore, useImportMessagesStore } from '@/stores/dxfFileCache';
+import {
+  dxfFileCache,
+  dxfLayerInfoCache,
+  useLayerOverridesStore,
+  useImportMessagesStore,
+  useDxfReadingStore,
+  registerActiveDxfReadCancel,
+  cancelActiveDxfRead,
+  currentLayerChoices,
+  type LayerChoices,
+} from '@/stores/dxfFileCache';
 import { buildReimportedNestResult } from '@/utils/buildReimportedNestResult';
 import { ImportedFileRow } from './ImportedFileRow';
 import { LayerMappingCard } from './LayerMappingCard';
@@ -21,6 +37,7 @@ import { mergeLayerInfo } from '../utils/mergeLayerInfo';
 import { matchReparsedParts, reparseScale, type PreviousPart } from '../utils/matchReparsedParts';
 import { useRemoveImportedFile } from '../hooks/useRemoveImportedFile';
 import { useImportedFiles } from '../hooks/useImportedFiles';
+import { createDxfReader, DXF_READ_TIME_LIMIT_MS, type DxfReader, type DxfReadOutcome } from '../worker/readDxfInWorker';
 import { MAX_PROJECT_INSTANCES } from '@rapidtool/storage';
 
 /**
@@ -86,12 +103,37 @@ function markRigidGroup(entries: PartEntry[], fileName: string) {
   for (const e of entries) e.meta.groupId = fileName;
 }
 
+const timeLimitMessage = (fileName: string, consequence: string) =>
+  `${fileName}: reading stopped after ${Math.round(DXF_READ_TIME_LIMIT_MS / 1000)} s, so ${consequence}. The drawing is too complex to read in time.`;
+
+/**
+ * Starts a batch read that the Cancel button (and Reset, New project, opening
+ * a project) can stop. `onCancel` runs inside that stop, before whatever
+ * stopped it goes on, so a Reset isn't undone by it afterwards.
+ */
+function beginDxfRead(onCancel?: () => void): { reader: DxfReader; show: (fileName: string, index: number, count: number) => void; end: () => void } {
+  const reader = createDxfReader();
+  const { setReading } = useDxfReadingStore.getState();
+  registerActiveDxfReadCancel(() => {
+    reader.cancel();
+    onCancel?.();
+  });
+  return {
+    reader,
+    show: (fileName, index, count) => setReading({ fileName, index, count }),
+    end: () => {
+      reader.close();
+      registerActiveDxfReadCancel(null);
+      setReading(null);
+    },
+  };
+}
+
 export function ImportStepContent() {
   const parts = useNestStore((s) => s.parts);
   const addParts = useNestStore((s) => s.addParts);
   const resetStore = useNestStore((s) => s.reset);
 
-  const overrides = useLayerOverridesStore((s) => s.overrides);
   const setDetectedLayers = useLayerOverridesStore((s) => s.setDetectedLayers);
   const resetOverrides = useLayerOverridesStore((s) => s.resetOverrides);
   const fileUnits = useLayerOverridesStore((s) => s.fileUnits);
@@ -104,39 +146,65 @@ export function ImportStepContent() {
   const setErrors = useImportMessagesStore((s) => s.setErrors);
   const warnings = useImportMessagesStore((s) => s.warnings);
   const setWarnings = useImportMessagesStore((s) => s.setWarnings);
-  const [isImporting, setIsImporting] = useState(false);
+  const reading = useDxfReadingStore((s) => s.reading);
+  const isImporting = reading !== null;
   const inputRef = useRef<HTMLInputElement>(null);
   const removeFile = useRemoveImportedFile();
 
   const handleFiles = useCallback(
     async (fileList: FileList | null) => {
-      if (!fileList || fileList.length === 0) return;
+      if (!fileList || fileList.length === 0 || useDxfReadingStore.getState().reading) return;
       const files = Array.from(fileList);
+      const { overrides } = useLayerOverridesStore.getState();
 
-      setIsImporting(true);
       const newErrors: string[] = [];
       const newWarnings: string[] = [];
       const allEntries: PartEntry[] = [];
       const exportedSheets: ExportedSheetFile[] = [];
       const readFileNames = new Set<string>();
+      const readContents = new Map<string, string>();
+      const readLayers = new Map<string, DxfLayerInfo[]>();
       const readUnits: Record<string, DxfUnits> = {};
       let everyFileIsAnExport = true;
-      useLayerOverridesStore.getState().clearUnitChoices(files.map((f) => f.name));
 
-      for (const file of files) {
-        if (file.size > MAX_FILE_SIZE_BYTES) {
-          newErrors.push(`${file.name}: exceeds ${MAX_FILE_SIZE_BYTES / (1024 * 1024)}MB limit`);
-          everyFileIsAnExport = false;
-          continue;
-        }
-        let contents: string | undefined;
-        try {
-          contents = await file.text();
-          dxfFileCache.set(file.name, contents);
+      const { reader, show, end } = beginDxfRead();
+      try {
+        for (const [index, file] of files.entries()) {
+          show(file.name, index, files.length);
+          if (file.size > MAX_FILE_SIZE_BYTES) {
+            newErrors.push(`${file.name}: exceeds ${MAX_FILE_SIZE_BYTES / (1024 * 1024)}MB limit`);
+            everyFileIsAnExport = false;
+            continue;
+          }
+          let contents: string;
+          try {
+            contents = await file.text();
+          } catch (err) {
+            newErrors.push(err instanceof Error ? err.message : String(err));
+            everyFileIsAnExport = false;
+            continue;
+          }
+          // parseDXF throws before returning `layers` (e.g. "no closed part
+          // outlines found"), so a failed read scans the layers on its own and
+          // the file still shows up in the Layer Mapping card.
+          const outcome = await reader.read({ contents, fileName: file.name, overrides, layersOnError: true });
+          if (outcome.status === 'cancelled') return;
+          if (outcome.status === 'timed-out') {
+            newErrors.push(timeLimitMessage(file.name, 'it was not imported'));
+            everyFileIsAnExport = false;
+            continue;
+          }
+          readContents.set(file.name, contents);
           readFileNames.add(file.name);
+          if (outcome.status === 'failed') {
+            newErrors.push(outcome.message);
+            if (outcome.layers) readLayers.set(file.name, outcome.layers);
+            everyFileIsAnExport = false;
+            continue;
+          }
 
-          const { parts: extractedParts, warnings: fileWarnings, layers, isReimportedNestSheet, reimportedSheetSize, reimportedPhysicalSheetSize, units } = parseDXF(contents, file.name, overrides);
-          dxfLayerInfoCache.set(file.name, layers);
+          const { parts: extractedParts, warnings: fileWarnings, layers, isReimportedNestSheet, reimportedSheetSize, reimportedPhysicalSheetSize, units } = outcome.parsed;
+          readLayers.set(file.name, layers);
           readUnits[file.name] = units;
           const { errors: fileErrors, warnings: classifiedWarnings, entries } = ingestParsedParts(file.name, extractedParts, fileWarnings);
           if (isReimportedNestSheet) markRigidGroup(entries, file.name);
@@ -148,16 +216,15 @@ export function ImportStepContent() {
           } else {
             everyFileIsAnExport = false;
           }
-        } catch (err) {
-          newErrors.push(err instanceof Error ? err.message : String(err));
-          // parseDXF throws before returning `layers` (e.g. "no closed part
-          // outlines found") — fall back to a standalone layer scan so this
-          // file still shows up in the Layer Mapping card instead of
-          // vanishing from it entirely just because it had zero parts.
-          if (contents !== undefined) dxfLayerInfoCache.set(file.name, inspectDXFLayers(contents));
-          everyFileIsAnExport = false;
         }
+      } finally {
+        end();
+        if (inputRef.current) inputRef.current.value = '';
       }
+
+      useLayerOverridesStore.getState().clearUnitChoices(files.map((f) => f.name));
+      for (const [name, contents] of readContents) dxfFileCache.set(name, contents);
+      for (const [name, layers] of readLayers) dxfLayerInfoCache.set(name, layers);
 
       // Re-uploading a file replaces it — the file is the unit, so its old
       // parts must not linger alongside the new ones under the same name.
@@ -183,20 +250,56 @@ export function ImportStepContent() {
       setDetectedLayers(mergeLayerInfo(dxfLayerInfoCache));
       setErrors(newErrors);
       setWarnings(newWarnings);
-      setIsImporting(false);
-      if (inputRef.current) inputRef.current.value = '';
     },
-    [addParts, overrides, setDetectedLayers, setErrors, setFileUnits, setWarnings],
+    [addParts, setDetectedLayers, setErrors, setFileUnits, setWarnings],
   );
 
-  const reparseAllFiles = useCallback(() => {
-    if (dxfFileCache.size === 0) return;
-    setIsImporting(true);
+  /**
+   * `before`: the layer and unit choices from before the change this re-read
+   * applies, put back if it is cancelled or stopped, so the Layer Mapping
+   * card and file list don't show a choice the parts weren't read with.
+   */
+  const reparseAllFiles = useCallback(async (before?: LayerChoices) => {
+    if (dxfFileCache.size === 0 || useDxfReadingStore.getState().reading) return;
+
+    // Live store read, not a closure-captured hook value: `LayerMappingCard`
+    // calls this via a `setTimeout(() => onReparse(), 0)` indirection (to let
+    // its own state-setting call land first), which means the `onReparse`
+    // reference it invokes was captured at ITS last render — i.e. from
+    // *before* the very store update that triggered this call. Reading the
+    // store directly here is what actually guarantees this reparse sees the
+    // change that triggered it, independent of how many renders have or
+    // haven't happened yet.
+    const { overrides: currentOverrides, unitChoices } = useLayerOverridesStore.getState();
+    const restoreChoices = () => {
+      if (before) useLayerOverridesStore.getState().restoreLayerChoices(before);
+    };
+    const files = [...dxfFileCache.entries()];
+    const outcomes: { fileName: string; outcome: Extract<DxfReadOutcome, { status: 'parsed' | 'failed' }> }[] = [];
+    const { reader, show, end } = beginDxfRead(restoreChoices);
+    try {
+      for (const [index, [fileName, contents]] of files.entries()) {
+        show(fileName, index, files.length);
+        const outcome = await reader.read({ contents, fileName, overrides: currentOverrides, options: { units: unitChoices[fileName] } });
+        if (outcome.status === 'cancelled') return;
+        if (outcome.status === 'timed-out') {
+          restoreChoices();
+          setErrors([timeLimitMessage(fileName, 'no file was re-read and the parts are as they were')]);
+          return;
+        }
+        outcomes.push({ fileName, outcome });
+      }
+    } finally {
+      end();
+    }
+
     const newErrors: string[] = [];
     const newWarnings: string[] = [];
     const allEntries: PartEntry[] = [];
 
-    // Before `resetStore`, which clears geometryCache: the outlines are how each part is found again after the re-parse.
+    // After the reads, so edits made while they ran are kept, and before
+    // `resetStore`, which clears geometryCache: the outlines are how each
+    // part is found again after the re-parse.
     const previousParts = new Map<string, PreviousPart[]>();
     for (const p of useNestStore.getState().parts) {
       const outline = geometryCache.get(p.id);
@@ -209,42 +312,35 @@ export function ImportStepContent() {
 
     resetStore();
 
-    // Live store read, not the closure-captured `overrides` hook value
-    // above: `LayerMappingCard` calls this via a `setTimeout(() =>
-    // onReparse(), 0)` indirection (to let its own state-setting call land
-    // first), which means the `onReparse` reference it invokes was captured
-    // at ITS last render — i.e. from *before* the very store update that
-    // triggered this call. Reading the store directly here is what actually
-    // guarantees this reparse sees the change that triggered it, independent
-    // of how many renders have or haven't happened yet.
-    const { overrides: currentOverrides, unitChoices } = useLayerOverridesStore.getState();
     const exportedSheets: { fileName: string; entries: PartEntry[] }[] = [];
     const readUnits: Record<string, DxfUnits> = {};
     let everyFileIsAnExport = true;
 
-    for (const [fileName, contents] of dxfFileCache.entries()) {
-      try {
-        const { parts: extractedParts, warnings: fileWarnings, isReimportedNestSheet, units } = parseDXF(contents, fileName, currentOverrides, { units: unitChoices[fileName] });
-        readUnits[fileName] = units;
-        const scale = reparseScale(previousUnits[fileName]?.unit, units.unit);
-        // An unknown scale matches nothing: every part back at the default beats a guess.
-        const kept = scale === null ? [] : matchReparsedParts(previousParts.get(fileName) ?? [], extractedParts.map((p) => p.outline), scale);
-        const { errors: fileErrors, warnings: classifiedWarnings, entries } = ingestParsedParts(
-          fileName,
-          extractedParts,
-          fileWarnings,
-          (_, i) => kept[i],
-        );
-        if (isReimportedNestSheet) markRigidGroup(entries, fileName);
-        if (isReimportedNestSheet && entries.length > 0) exportedSheets.push({ fileName, entries });
-        else everyFileIsAnExport = false;
-        newErrors.push(...fileErrors);
-        newWarnings.push(...classifiedWarnings);
-        allEntries.push(...entries);
-      } catch (err) {
-        newErrors.push(err instanceof Error ? err.message : String(err));
+    for (const { fileName, outcome } of outcomes) {
+      // Removed while the files were being read.
+      if (!dxfFileCache.has(fileName)) continue;
+      if (outcome.status === 'failed') {
+        newErrors.push(outcome.message);
         everyFileIsAnExport = false;
+        continue;
       }
+      const { parts: extractedParts, warnings: fileWarnings, isReimportedNestSheet, units } = outcome.parsed;
+      readUnits[fileName] = units;
+      const scale = reparseScale(previousUnits[fileName]?.unit, units.unit);
+      // An unknown scale matches nothing: every part back at the default beats a guess.
+      const kept = scale === null ? [] : matchReparsedParts(previousParts.get(fileName) ?? [], extractedParts.map((p) => p.outline), scale);
+      const { errors: fileErrors, warnings: classifiedWarnings, entries } = ingestParsedParts(
+        fileName,
+        extractedParts,
+        fileWarnings,
+        (_, i) => kept[i],
+      );
+      if (isReimportedNestSheet) markRigidGroup(entries, fileName);
+      if (isReimportedNestSheet && entries.length > 0) exportedSheets.push({ fileName, entries });
+      else everyFileIsAnExport = false;
+      newErrors.push(...fileErrors);
+      newWarnings.push(...classifiedWarnings);
+      allEntries.push(...entries);
     }
 
     const trimmed = addParts(allEntries);
@@ -263,7 +359,6 @@ export function ImportStepContent() {
     setDetectedLayers(mergeLayerInfo(dxfLayerInfoCache));
     setErrors(newErrors);
     setWarnings(newWarnings);
-    setIsImporting(false);
   }, [resetStore, addParts, setDetectedLayers, setErrors, setFileUnits, setWarnings]);
 
   // Re-reads every file, not just this one: the same path "Apply Layer
@@ -271,13 +366,15 @@ export function ImportStepContent() {
   // geometryCache write with its store entry.
   const handleChooseUnits = useCallback(
     (fileName: string, unit: DxfLengthUnit) => {
+      const before = currentLayerChoices();
       useLayerOverridesStore.getState().chooseUnits(fileName, unit);
-      reparseAllFiles();
+      void reparseAllFiles(before);
     },
     [reparseAllFiles],
   );
 
   const handleClearAll = () => {
+    cancelActiveDxfRead();
     resetStore();
     dxfFileCache.clear();
     dxfLayerInfoCache.clear();
@@ -286,8 +383,22 @@ export function ImportStepContent() {
     setWarnings([]);
   };
 
-  const handleLoadFixtures = (fixtures: SampleFixture[]) => {
-    setIsImporting(true);
+  const handleLoadFixtures = async (fixtures: SampleFixture[]) => {
+    if (useDxfReadingStore.getState().reading) return;
+    const { overrides } = useLayerOverridesStore.getState();
+    const outcomes: { file: SampleFixture; outcome: DxfReadOutcome }[] = [];
+    const { reader, show, end } = beginDxfRead();
+    try {
+      for (const [index, file] of fixtures.entries()) {
+        show(file.name, index, fixtures.length);
+        const outcome = await reader.read({ contents: file.content, fileName: file.name, overrides });
+        if (outcome.status === 'cancelled') return;
+        outcomes.push({ file, outcome });
+      }
+    } finally {
+      end();
+    }
+
     const newErrors: string[] = [];
     const newWarnings: string[] = [];
     const allEntries: PartEntry[] = [];
@@ -302,19 +413,23 @@ export function ImportStepContent() {
     resetOverrides();
 
     const readUnits: Record<string, DxfUnits> = {};
-    for (const file of fixtures) {
-      try {
-        dxfFileCache.set(file.name, file.content);
-        const { parts: extractedParts, warnings: fileWarnings, layers, units } = parseDXF(file.content, file.name, overrides);
-        dxfLayerInfoCache.set(file.name, layers);
-        readUnits[file.name] = units;
-        const { errors: fileErrors, warnings: classifiedWarnings, entries } = ingestParsedParts(file.name, extractedParts, fileWarnings);
-        newErrors.push(...fileErrors);
-        newWarnings.push(...classifiedWarnings);
-        allEntries.push(...entries);
-      } catch (err) {
-        newErrors.push(err instanceof Error ? err.message : String(err));
+    for (const { file, outcome } of outcomes) {
+      if (outcome.status === 'timed-out') {
+        newErrors.push(timeLimitMessage(file.name, 'it was not imported'));
+        continue;
       }
+      dxfFileCache.set(file.name, file.content);
+      if (outcome.status !== 'parsed') {
+        if (outcome.status === 'failed') newErrors.push(outcome.message);
+        continue;
+      }
+      const { parts: extractedParts, warnings: fileWarnings, layers, units } = outcome.parsed;
+      dxfLayerInfoCache.set(file.name, layers);
+      readUnits[file.name] = units;
+      const { errors: fileErrors, warnings: classifiedWarnings, entries } = ingestParsedParts(file.name, extractedParts, fileWarnings);
+      newErrors.push(...fileErrors);
+      newWarnings.push(...classifiedWarnings);
+      allEntries.push(...entries);
     }
 
     const trimmed = addParts(allEntries);
@@ -323,7 +438,6 @@ export function ImportStepContent() {
     setDetectedLayers(mergeLayerInfo(dxfLayerInfoCache));
     setErrors(newErrors);
     setWarnings(newWarnings);
-    setIsImporting(false);
   };
 
   const { files } = useImportedFiles();
@@ -333,7 +447,7 @@ export function ImportStepContent() {
       <label className="flex flex-col items-center gap-2 border-2 border-dashed border-border rounded-lg p-6 text-center text-sm text-muted-foreground cursor-pointer hover:border-primary/40 hover:bg-primary/5 transition-colors">
         <Upload className="w-6 h-6 text-muted-foreground" />
         <span className="font-medium text-foreground text-xs">
-          {isImporting ? 'Importing…' : 'Click or drop DXF file(s)'}
+          {isImporting ? 'Reading…' : 'Click or drop DXF file(s)'}
         </span>
         <span className="text-[11px] text-muted-foreground">Auto-extracts profiles, holes, and bend lines</span>
         <input
@@ -347,6 +461,18 @@ export function ImportStepContent() {
         />
       </label>
 
+      {reading && (
+        <div role="status" className="flex items-center gap-2 rounded-md border border-border bg-card/60 px-2.5 py-1.5 text-xs">
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary" />
+          <span className="min-w-0 flex-1 truncate text-foreground" title={reading.fileName}>
+            Reading {reading.fileName}…{reading.count > 1 ? ` (${reading.index + 1} of ${reading.count})` : ''}
+          </span>
+          <Button type="button" variant="ghost" size="sm" onClick={cancelActiveDxfRead} className="h-6 px-1.5 text-[11px]">
+            Cancel
+          </Button>
+        </div>
+      )}
+
       {/* Sample Fixtures Quick-Load */}
       <div className="rounded-lg border border-border/70 bg-card/60 p-3 space-y-2">
         <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
@@ -359,7 +485,7 @@ export function ImportStepContent() {
             variant="outline"
             size="sm"
             disabled={isImporting}
-            onClick={() => handleLoadFixtures(SAMPLE_SHEET_METAL_FIXTURES)}
+            onClick={() => void handleLoadFixtures(SAMPLE_SHEET_METAL_FIXTURES)}
             className="w-full text-xs justify-start h-8 px-2.5 gap-2 border-border hover:bg-secondary cursor-pointer"
             title="Load Top Plate (25 holes, 4 bends) + 4 Z-Frame brackets from /fixtures"
           >
