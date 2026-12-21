@@ -147,6 +147,53 @@ function missingRequiredValue(e: DxfEntity): boolean {
   }
 }
 
+const TURN = 2 * Math.PI;
+
+/** The `dxf` package's own tolerance at the end of an arc: a sweep shorter than this draws as one point. */
+const ANGLE_EPS = 1e-6;
+
+/**
+ * Radians (an ARC's degrees are converted on parsing: about 5.7e11°). Below
+ * this an angle is held to within 2e-6 rad, so reducing it to one turn moves
+ * an arc end by 0.002 mm on a 1 m radius, far inside the 0.1 mm gap the parser
+ * closes. Above it the angle the file meant is lost to rounding (past about
+ * 2e15 the package's 5° step no longer changes it, so its loop never ends).
+ */
+const MAX_ANGLE = 1e10;
+
+function angleTooLarge(e: DxfEntity): boolean {
+  return (e.type === 'ARC' || e.type === 'ELLIPSE') && (Math.abs(e.startAngle!) > MAX_ANGLE || Math.abs(e.endAngle!) > MAX_ANGLE);
+}
+
+const reduceAngle = (a: number): number => {
+  const r = a % TURN;
+  return r < 0 ? r + TURN : r;
+};
+
+/**
+ * The package steps 5° from start to end, adding a turn to the end only when
+ * it's below the start, so a huge angle (1e9°) draws hundreds of millions of
+ * points before the point cap is checked. DXF reads angles modulo a turn: a
+ * sweep past one turn becomes the part of a turn it ends on (whole turns: one
+ * full turn), and a huge start is reduced, since stepping from it drifts with
+ * rounding. Every real file's angles are left exactly as they are.
+ */
+function sweepWithinOneTurn(e: DxfEntity): DxfEntity {
+  if (e.type !== 'ARC' && e.type !== 'ELLIPSE') return e;
+  const start = e.startAngle!;
+  const end = e.endAngle!;
+  const sweep = (end < start ? end + TURN : end) - start;
+  const withinTurn = sweep >= -ANGLE_EPS && sweep <= TURN + ANGLE_EPS;
+  if (withinTurn && Math.abs(start) <= 2 * TURN && Math.abs(end) <= 2 * TURN) return e;
+  const from = reduceAngle(start);
+  // A sweep just under none draws one point, as start == end does: an end below the start would wrap to a full turn instead.
+  if (withinTurn) return { ...e, startAngle: from, endAngle: from + Math.max(sweep, 0) };
+  let reduced = reduceAngle(end) - from;
+  if (reduced < 0) reduced += TURN;
+  if (reduced < ANGLE_EPS || reduced > TURN - ANGLE_EPS) reduced = TURN;
+  return { ...e, startAngle: from, endAngle: from + reduced };
+}
+
 const isInfinite = (v: number): boolean => v === Infinity || v === -Infinity;
 
 function hasNonFiniteInsert(e: DxfEntity, block: DxfBlock): boolean {
@@ -348,9 +395,13 @@ export function readEntityPolylines(helper: Helper, contents: string): { polylin
       count(report.missingValues, typeLabel(entity));
       continue;
     }
+    if (angleTooLarge(entity)) {
+      count(report.unreadable, typeLabel(entity));
+      continue;
+    }
     let drawn: [number, number][];
     try {
-      const raw = toPolylines({ entities: [entity], blocks: [], tables: parsed.tables, header: {} }).polylines[0]?.vertices ?? [];
+      const raw = toPolylines({ entities: [sweepWithinOneTurn(entity)], blocks: [], tables: parsed.tables, header: {} }).polylines[0]?.vertices ?? [];
       drawn = applyTransforms(raw, transforms);
     } catch {
       count(report.unreadable, typeLabel(entity));

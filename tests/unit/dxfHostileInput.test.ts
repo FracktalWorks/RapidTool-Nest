@@ -1,4 +1,6 @@
+import { Helper } from 'dxf';
 import { describe, expect, it } from 'vitest';
+import { readEntityPolylines } from '../../packages/nest-core/src/dxf/entities';
 import { parseDXF } from '../../packages/nest-core/src/dxf/parser';
 
 const pair = (code: number, value: string | number) => `${code}\n${value}\n`;
@@ -176,6 +178,88 @@ describe("DXF entities with coordinates that aren't numbers", () => {
       points.map(() => pair(41, 0)).join('') + points.map(([x, y]) => pair(10, x) + pair(20, y) + pair(30, 0)).join('');
     const { warnings } = parseDXF(dxf('', plate + spline), 'zero-weights.dxf');
     expect(warnings).toEqual(["1 SPLINE entity couldn't be read (malformed in the file) and was skipped."]);
+  });
+});
+
+// The package steps 5° at a time from start to end: a finite but huge angle drew hundreds of millions of points (#1533).
+describe('DXF arcs and ellipses with huge angles', () => {
+  const arc = (start: number, end: number) => pair(0, 'ARC') + pair(8, '0') + pair(10, 0) + pair(20, 0) + pair(30, 0) + pair(40, 1) + pair(50, start) + pair(51, end);
+  const ellipse = (start: number, end: number) =>
+    pair(0, 'ELLIPSE') + pair(8, '0') + pair(10, 0) + pair(20, 0) + pair(30, 0) + pair(11, 10) + pair(21, 0) + pair(31, 0) + pair(40, 0.5) + pair(41, start) + pair(42, end);
+  const outline = (entity: string) => {
+    const text = dxf('', entity);
+    const { polylines, report } = readEntityPolylines(new Helper(text), text);
+    return { vertices: polylines[0]?.vertices ?? [], report };
+  };
+  const expectSameOutline = (actual: [number, number][], expected: [number, number][], tolerance = 0) => {
+    expect(actual).toHaveLength(expected.length);
+    actual.forEach(([x, y], i) => {
+      expect(Math.abs(x - expected[i][0])).toBeLessThanOrEqual(tolerance);
+      expect(Math.abs(y - expected[i][1])).toBeLessThanOrEqual(tolerance);
+    });
+  };
+  const timed = <T>(read: () => T): T => {
+    const t0 = Date.now();
+    const result = read();
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    return result;
+  };
+
+  // An ARC's degrees become radians on parsing, rounded to ulp(1e9 * π/180) ≈ 3.7e-9: that, not the reduction, is the difference.
+  it.each([
+    ['end', 0, 1e9, 0, 280],
+    ['start', 1e9, 1e9 + 90, 280, 10],
+    ['negative start', -1e9, 0, 80, 0],
+    ['negative end', 0, -1e9, 0, 80],
+  ])('draws an ARC with a huge %s like the same angle within one turn', (_, start, end, inStart, inEnd) => {
+    const huge = timed(() => outline(arc(start, end)));
+    expectSameOutline(huge.vertices, outline(arc(inStart, inEnd)).vertices, 1e-8);
+  });
+
+  it.each([
+    ['end', 0, 1e9],
+    ['start', 1e9, 1e9 + 1],
+    ['negative start', -1e9, 0],
+    ['negative end', 0, -1e9],
+  ])('draws an ELLIPSE with a huge %s parameter like the same parameter modulo 2π', (_, start, end) => {
+    const turn = 2 * Math.PI;
+    const reduce = (a: number) => ((a % turn) + turn) % turn;
+    const huge = timed(() => outline(ellipse(start, end)));
+    expect(huge.vertices.length).toBeGreaterThan(2);
+    expectSameOutline(huge.vertices, outline(ellipse(reduce(start), reduce(end))).vertices);
+  });
+
+  it('draws a sweep past a full turn as the part of a turn it ends on', () => {
+    expectSameOutline(outline(arc(30, 400)).vertices, outline(arc(30, 40)).vertices, 1e-12);
+  });
+
+  it('draws a sweep of whole turns as one full circle', () => {
+    const circleOutline = outline(circle(0, 0, 1)).vertices;
+    expectSameOutline(outline(arc(0, 720)).vertices, circleOutline);
+    expectSameOutline(timed(() => outline(arc(0, 360 * 1e6))).vertices, circleOutline);
+  });
+
+  it('leaves a full circle drawn as an ARC 0 → 360 and a full ELLIPSE 0 → 2π as the package draws them', () => {
+    expectSameOutline(outline(arc(0, 360)).vertices, outline(circle(0, 0, 1)).vertices);
+    const { vertices } = outline(ellipse(0, 2 * Math.PI));
+    expect(vertices).toHaveLength(73);
+    expectSameOutline([vertices[0], vertices[72]], [[10, 0], [10, 0]], 1e-12);
+  });
+
+  it('still draws an ARC whose start and end are equal as a single point, which is skipped', () => {
+    expect(outline(arc(45, 45)).vertices).toEqual([]);
+    expect(outline(arc(360, 0)).vertices).toEqual([]);
+  });
+
+  it('skips an angle so large its value is lost to rounding, as malformed', () => {
+    const t0 = Date.now();
+    const { parts, warnings } = parseDXF(dxf('', circle(0, 0, 50) + arc(0, 1e300) + ellipse(-1e300, 0)), 'huge-angle.dxf');
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    expect(parts).toHaveLength(1);
+    expect(warnings).toEqual([
+      "1 ARC entity couldn't be read (malformed in the file) and was skipped.",
+      "1 ELLIPSE entity couldn't be read (malformed in the file) and was skipped.",
+    ]);
   });
 });
 
