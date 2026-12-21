@@ -50,7 +50,7 @@ Every `src/features/<step>/` follows:
 src/features/<step>/
 ├── components/   React UI for the step
 ├── hooks/        Step-local hooks (e.g. useNest)
-├── worker/       Web-worker adapter entry (step 4 only — thin wrapper around nest-core)
+├── worker/       Web-worker adapter entry (steps 1 and 4 only — thin wrapper around nest-core)
 ├── utils/        Pure helpers private to the step
 ├── data/         Static catalogs / presets (optional — e.g. sheet material presets)
 └── types.ts      Step-local types (optional)
@@ -62,7 +62,7 @@ Step UI is registered in `src/components/ContextOptionsPanel/` via a `STEP_COMPO
 
 ```
 DXF upload
-  → parse via nest-core (main thread for small files; worker for large ones)
+  → parseDXF in a Web Worker (src/features/import/worker/: Cancel, 60 s limit per file)
   → geometryCache.set(partId, polygons) + nestStore.addPart(meta)
   → PartList renders extracted parts, quantities, thumbnails
   → User sets quantities + rotation allowance

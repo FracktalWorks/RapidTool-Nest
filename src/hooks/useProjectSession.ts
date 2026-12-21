@@ -37,7 +37,7 @@ import type { SheetState } from '@/stores/sheetStore';
 import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
 import { bendLinesCache } from '@/stores/bendLinesCache';
-import { dxfFileCache, dxfLayerInfoCache, useLayerOverridesStore, useImportMessagesStore } from '@/stores/dxfFileCache';
+import { dxfFileCache, dxfLayerInfoCache, useLayerOverridesStore, useImportMessagesStore, cancelActiveDxfRead } from '@/stores/dxfFileCache';
 import { mergeLayerInfo } from '@/features/import/utils/mergeLayerInfo';
 
 const HISTORY_DEBOUNCE_MS = 500;
@@ -187,6 +187,7 @@ export function useProjectSession() {
       // is set or anything is restored — a flag left set would stop undo
       // history and autosave for the rest of the session.
       const snapshot = fileToSnapshot(file);
+      cancelActiveDxfRead();
       isRestoringRef.current = true;
       try {
         restoreSnapshot(snapshot);
