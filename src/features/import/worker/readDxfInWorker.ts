@@ -35,6 +35,7 @@ export type DxfReadOutcome =
 export interface DxfWorkerLike {
   onmessage: ((event: MessageEvent<DxfReadResponse>) => void) | null;
   onerror: ((event: ErrorEvent) => void) | null;
+  onmessageerror: ((event: MessageEvent) => void) | null;
   postMessage: (message: DxfReadRequest) => void;
   terminate: () => void;
 }
@@ -84,6 +85,7 @@ export function createDxfReader({ timeLimitMs = DXF_READ_TIME_LIMIT_MS, createWo
         clearTimeout(timer);
         current.onmessage = null;
         current.onerror = null;
+        current.onmessageerror = null;
         if (!keepWorker) dropWorker();
         stopCurrent = null;
         resolve(outcome);
@@ -97,6 +99,9 @@ export function createDxfReader({ timeLimitMs = DXF_READ_TIME_LIMIT_MS, createWo
       current.onerror = (event) => {
         event.preventDefault();
         finish({ status: 'failed', message: `Couldn't read "${request.fileName}": ${event.message || 'the file reader stopped unexpectedly.'}` });
+      };
+      current.onmessageerror = () => {
+        finish({ status: 'failed', message: `Couldn't read "${request.fileName}": the file reader's answer couldn't be passed back to the page.` });
       };
       current.postMessage(request);
     });
