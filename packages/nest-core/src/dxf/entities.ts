@@ -149,16 +149,13 @@ function missingRequiredValue(e: DxfEntity): boolean {
 
 const TURN = 2 * Math.PI;
 
-/** The `dxf` package's own tolerance at the end of an arc: a sweep shorter than this draws as one point. */
-const ANGLE_EPS = 1e-6;
-
 /**
- * Radians (an ARC's degrees are converted on parsing: about 5.7e11°). Below
- * this an angle is held to within 2e-6 rad, so reducing it to one turn moves
- * an arc end by 0.002 mm on a 1 m radius, far inside the 0.1 mm gap the parser
- * closes. Above it the angle the file meant is lost to rounding (past about
- * 2e15 the package's 5° step no longer changes it, so its loop never ends).
+ * Within this the package draws at most 128 turns at 72 points a turn (about
+ * 9,200 points): bounded, so it is left to draw exactly as it always has.
  */
+const DRAWN_AS_IS = 64 * TURN;
+
+/** Radians (about 5.7e11° for an ARC). Above it the angle a file meant is lost to rounding; past about 2e15 the package's 5° step stops changing it and its loop never ends. */
 const MAX_ANGLE = 1e10;
 
 function angleTooLarge(e: DxfEntity): boolean {
@@ -171,27 +168,25 @@ const reduceAngle = (a: number): number => {
 };
 
 /**
- * The package steps 5° from start to end, adding a turn to the end only when
- * it's below the start, so a huge angle (1e9°) draws hundreds of millions of
- * points before the point cap is checked. DXF reads angles modulo a turn: a
- * sweep past one turn becomes the part of a turn it ends on (whole turns: one
- * full turn), and a huge start is reduced, since stepping from it drifts with
- * rounding. Every real file's angles are left exactly as they are.
+ * Past `DRAWN_AS_IS` the package would step through every turn (1e9° is
+ * hundreds of millions of points), so the angles are read modulo a turn, as
+ * DXF means them. A sweep within the tolerance of none or of a whole turn is a
+ * full turn: 1e-4 rad covers a full circle rounded to 3 decimals of a degree,
+ * the relative term the rounding of angles this large. Only hostile files get
+ * here, so a tiny arc reading as a full circle costs nothing real.
  */
-function sweepWithinOneTurn(e: DxfEntity): DxfEntity {
+function anglesWithinOneTurn(e: DxfEntity): DxfEntity {
   if (e.type !== 'ARC' && e.type !== 'ELLIPSE') return e;
   const start = e.startAngle!;
   const end = e.endAngle!;
-  const sweep = (end < start ? end + TURN : end) - start;
-  const withinTurn = sweep >= -ANGLE_EPS && sweep <= TURN + ANGLE_EPS;
-  if (withinTurn && Math.abs(start) <= 2 * TURN && Math.abs(end) <= 2 * TURN) return e;
+  const magnitude = Math.max(Math.abs(start), Math.abs(end));
+  if (magnitude <= DRAWN_AS_IS) return e;
+  const tolerance = Math.max(1e-4, 1e-12 * magnitude);
   const from = reduceAngle(start);
-  // A sweep just under none draws one point, as start == end does: an end below the start would wrap to a full turn instead.
-  if (withinTurn) return { ...e, startAngle: from, endAngle: from + Math.max(sweep, 0) };
-  let reduced = reduceAngle(end) - from;
-  if (reduced < 0) reduced += TURN;
-  if (reduced < ANGLE_EPS || reduced > TURN - ANGLE_EPS) reduced = TURN;
-  return { ...e, startAngle: from, endAngle: from + reduced };
+  let sweep = reduceAngle(end) - from;
+  if (sweep < 0) sweep += TURN;
+  if (sweep < tolerance || sweep > TURN - tolerance) sweep = TURN;
+  return { ...e, startAngle: from, endAngle: from + sweep };
 }
 
 const isInfinite = (v: number): boolean => v === Infinity || v === -Infinity;
@@ -401,7 +396,7 @@ export function readEntityPolylines(helper: Helper, contents: string): { polylin
     }
     let drawn: [number, number][];
     try {
-      const raw = toPolylines({ entities: [sweepWithinOneTurn(entity)], blocks: [], tables: parsed.tables, header: {} }).polylines[0]?.vertices ?? [];
+      const raw = toPolylines({ entities: [anglesWithinOneTurn(entity)], blocks: [], tables: parsed.tables, header: {} }).polylines[0]?.vertices ?? [];
       drawn = applyTransforms(raw, transforms);
     } catch {
       count(report.unreadable, typeLabel(entity));
