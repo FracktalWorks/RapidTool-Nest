@@ -37,7 +37,7 @@ import type { SheetState } from '@/stores/sheetStore';
 import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
 import { bendLinesCache } from '@/stores/bendLinesCache';
-import { dxfFileCache, dxfLayerInfoCache, useLayerOverridesStore, useImportMessagesStore, cancelActiveDxfRead } from '@/stores/dxfFileCache';
+import { dxfFileCache, dxfLayerInfoCache, useLayerOverridesStore, useImportMessagesStore, useDxfReadingStore, cancelActiveDxfRead } from '@/stores/dxfFileCache';
 import { mergeLayerInfo } from '@/features/import/utils/mergeLayerInfo';
 
 const HISTORY_DEBOUNCE_MS = 500;
@@ -162,6 +162,9 @@ export function useProjectSession() {
 
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
+  // Off while a DXF batch is being read: it commits on top of whatever the
+  // session holds when it ends, so an undo in the meantime would be lost.
+  const reading = useDxfReadingStore((s) => s.reading !== null);
   const refreshFlags = useCallback(() => {
     setCanUndo(history.canUndo);
     setCanRedo(history.canRedo);
@@ -239,6 +242,7 @@ export function useProjectSession() {
   }, [history, refreshFlags]);
 
   const undo = useCallback(() => {
+    if (useDxfReadingStore.getState().reading) return;
     const snapshot = history.undo();
     if (snapshot) {
       isRestoringRef.current = true;
@@ -250,6 +254,7 @@ export function useProjectSession() {
   }, [history, refreshFlags]);
 
   const redo = useCallback(() => {
+    if (useDxfReadingStore.getState().reading) return;
     const snapshot = history.redo();
     if (snapshot) {
       isRestoringRef.current = true;
@@ -268,5 +273,5 @@ export function useProjectSession() {
     await fileSessionRef.current.detach();
   }, [history, refreshFlags]);
 
-  return { undo, redo, canUndo, canRedo, fileSession, clearHistoryAndFile };
+  return { undo, redo, canUndo: canUndo && !reading, canRedo: canRedo && !reading, fileSession, clearHistoryAndFile };
 }

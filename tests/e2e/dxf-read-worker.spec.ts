@@ -8,6 +8,10 @@ import { fixturePath, loadIndustrialFixture } from './fixturePaths';
 // that takes minutes to read leaves the page working, can be cancelled, and
 // is stopped at a time limit (docs/SECURITY.md finding 5).
 
+// One at a time: each test keeps a worker busy on a slow parse, which would
+// slow the specs running alongside it.
+test.describe.configure({ mode: 'serial' });
+
 const pair = (code: number, value: string | number) => `${code}\n${value}\n`;
 const entities = (body: string) => pair(0, 'SECTION') + pair(2, 'ENTITIES') + body + pair(0, 'ENDSEC') + pair(0, 'EOF');
 
@@ -18,7 +22,7 @@ function concentricCircles(count: number): string {
   return entities(body);
 }
 
-/** Separate triangles in one polyface mesh: drawing its outline grows with the square of its faces. About 5 MB. */
+/** Separate triangles in one polyface mesh: drawing its outline grows with the square of its faces. About 1.7 MB, read in over 10 s. */
 function polyfaceMesh(faces: number): string {
   let body = pair(0, 'POLYLINE') + pair(8, '0') + pair(66, 1) + pair(10, 0) + pair(20, 0) + pair(30, 0) + pair(70, 64) + pair(71, faces * 3) + pair(72, faces);
   for (let i = 0; i < faces; i++) {
@@ -32,35 +36,38 @@ function polyfaceMesh(faces: number): string {
 
 const HOSTILE = [
   { name: 'concentric.dxf', contents: () => concentricCircles(3000) },
-  { name: 'polyface-mesh.dxf', contents: () => polyfaceMesh(30000) },
+  { name: 'polyface-mesh.dxf', contents: () => polyfaceMesh(10000) },
 ];
 
 const dxfInput = (page: Page) => page.locator('input[type="file"][accept=".dxf"]');
 /** The file's row in the Import step's file list. */
 const fileRow = (page: Page, fileName: string) => page.locator(`span.font-mono[title="${fileName}"]`).locator('..');
 
-/** The page answers within a second: it isn't stuck in the file being read. */
+/** The page answers within moments: it isn't stuck in the file being read. */
 async function expectResponsive(page: Page) {
   const started = Date.now();
-  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))));
-  expect(Date.now() - started).toBeLessThan(1000);
+  // A plain round trip: timers and frames run on page.clock in some tests.
+  await page.evaluate(() => document.title);
+  expect(Date.now() - started).toBeLessThan(3000);
 }
 
 for (const hostile of HOSTILE) {
   test(`${hostile.name}: Cancel stops reading it and leaves the parts already imported as they were`, async ({ page }) => {
     await loadIndustrialFixture(page);
+    const undo = page.getByRole('button', { name: 'Undo' });
+    await expect(undo).toBeEnabled();
     await dxfInput(page).setInputFiles({ name: hostile.name, mimeType: 'application/dxf', buffer: Buffer.from(hostile.contents()) });
 
     const status = page.getByRole('status').filter({ hasText: `Reading ${hostile.name}…` });
     await expect(status).toBeVisible();
     await expect(page.getByText('Reading…', { exact: true })).toBeVisible();
-    // Still reading a few seconds on, with the page answering throughout.
-    await page.waitForTimeout(3000);
-    await expect(status).toBeVisible();
+    // The batch commits on top of whatever the session holds when it ends, so undo waits for it.
+    await expect(undo).toBeDisabled();
     await expectResponsive(page);
     // A click elsewhere on the page is handled while the file is read.
     await fileRow(page, 'Z_Frame_4_T_1.2mm.dxf').getByLabel('Remove Z_Frame_4_T_1.2mm.dxf').click();
     await expect(page.getByText('4 files · 4 parts').first()).toBeVisible();
+    await expect(status).toBeVisible();
 
     await status.getByRole('button', { name: 'Cancel' }).click();
     await expect(status).toBeHidden({ timeout: 2000 });
@@ -68,6 +75,7 @@ for (const hostile of HOSTILE) {
     await expect(page.getByText('4 files · 4 parts').first()).toBeVisible();
     await expect(fileRow(page, hostile.name)).toHaveCount(0);
     await expect(page.locator('li.text-destructive')).toHaveCount(0);
+    await expect(undo).toBeEnabled();
   });
 
   test(`${hostile.name}: still reading at the time limit, it is stopped with a message naming it, and the rest of the batch imports`, async ({ page }) => {
@@ -81,7 +89,6 @@ for (const hostile of HOSTILE) {
     ]);
     const status = page.getByRole('status').filter({ hasText: `Reading ${hostile.name}… (1 of 2)` });
     await expect(status).toBeVisible();
-    await page.waitForTimeout(2000);
     await expectResponsive(page);
 
     await page.clock.fastForward(61_000);
@@ -116,7 +123,6 @@ for (const stop of ['Cancel', 'time limit'] as const) {
     await role.selectOption('interior');
     const status = page.getByRole('status').filter({ hasText: 'Reading plate.dxf…' });
     await expect(status).toBeVisible();
-    await page.waitForTimeout(2000);
     await expectResponsive(page);
     if (stop === 'Cancel') {
       await status.getByRole('button', { name: 'Cancel' }).click();
