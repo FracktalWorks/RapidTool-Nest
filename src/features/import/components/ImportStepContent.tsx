@@ -260,7 +260,14 @@ export function ImportStepContent() {
    * card and file list don't show a choice the parts weren't read with.
    */
   const reparseAllFiles = useCallback(async (before?: LayerChoices) => {
-    if (dxfFileCache.size === 0 || useDxfReadingStore.getState().reading) return;
+    const restoreChoices = () => {
+      if (before) useLayerOverridesStore.getState().restoreLayerChoices(before);
+    };
+    if (dxfFileCache.size === 0) return;
+    if (useDxfReadingStore.getState().reading) {
+      restoreChoices();
+      return;
+    }
 
     // Live store read, not a closure-captured hook value: `LayerMappingCard`
     // calls this via a `setTimeout(() => onReparse(), 0)` indirection (to let
@@ -271,9 +278,6 @@ export function ImportStepContent() {
     // change that triggered it, independent of how many renders have or
     // haven't happened yet.
     const { overrides: currentOverrides, unitChoices } = useLayerOverridesStore.getState();
-    const restoreChoices = () => {
-      if (before) useLayerOverridesStore.getState().restoreLayerChoices(before);
-    };
     const files = [...dxfFileCache.entries()];
     const outcomes: { fileName: string; outcome: Extract<DxfReadOutcome, { status: 'parsed' | 'failed' }> }[] = [];
     const { reader, show, end } = beginDxfRead(restoreChoices);

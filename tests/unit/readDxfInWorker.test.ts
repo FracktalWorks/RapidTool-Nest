@@ -9,6 +9,7 @@ import type { DxfReadRequest, DxfReadResponse } from '@/features/import/worker/p
 class FakeWorker implements DxfWorkerLike {
   onmessage: DxfWorkerLike['onmessage'] = null;
   onerror: DxfWorkerLike['onerror'] = null;
+  onmessageerror: DxfWorkerLike['onmessageerror'] = null;
   sent: DxfReadRequest[] = [];
   terminated = false;
   postMessage(message: DxfReadRequest) {
@@ -22,6 +23,9 @@ class FakeWorker implements DxfWorkerLike {
   }
   crash(message: string) {
     this.onerror?.({ message, preventDefault: () => {} } as ErrorEvent);
+  }
+  undeliverable() {
+    this.onmessageerror?.({ data: null } as MessageEvent);
   }
 }
 
@@ -120,6 +124,21 @@ describe('createDxfReader', () => {
     workers[0].crash('');
     await expect(pending).resolves.toEqual({ status: 'failed', message: 'Couldn\'t read "broken.dxf": the file reader stopped unexpectedly.' });
     expect(workers[0].terminated).toBe(true);
+  });
+
+  it('an answer that cannot be passed back reads as a failure at once, not a timeout', async () => {
+    vi.useFakeTimers();
+    const { workers, createWorker } = fakeWorkers();
+    const reader = createDxfReader({ createWorker });
+    const pending = reader.read(request('big.dxf'));
+    workers[0].undeliverable();
+    await expect(pending).resolves.toEqual({ status: 'failed', message: 'Couldn\'t read "big.dxf": the file reader\'s answer couldn\'t be passed back to the page.' });
+    expect(workers[0].terminated).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    const next = reader.read(request('next.dxf'));
+    expect(workers).toHaveLength(2);
+    workers[1].reply({ type: 'parsed', parsed });
+    await expect(next).resolves.toEqual({ status: 'parsed', parsed });
   });
 
   it('a worker that cannot start reads as a failure, not a rejection', async () => {
