@@ -112,6 +112,14 @@ describe('the frame warning', () => {
     expect(frameWarnings(ignored.warnings)).toEqual([]);
   });
 
+  it('says to move the frame to a layer of its own when a real part outside it shares its layer', () => {
+    const entities = [...frame('FRAME', 420, 297), rect('0', 40, 80, 170, 200), rect('0', 70, 110, 140, 170), rect('FRAME', 500, 0, 560, 60)];
+    const { parts, warnings } = parseDXF(dxf(entities), 'loose-part.dxf');
+    expect(parts.map((p) => `${p.bbox.width}x${p.bbox.height}`).sort()).toEqual(['420x297', '60x60', '70x60']);
+    expect(frameWarnings(warnings)).toHaveLength(1);
+    expect(frameWarnings(warnings)[0]).toMatch(/on layer "FRAME" .* If it is a frame, put it on a layer of its own in your CAD software and set that layer to Ignore in Layer Mapping;/);
+  });
+
   it('gives the size in millimetres for an inch file', () => {
     const inch = 1 / 25.4;
     const entities = [...frame('0', 420, 297, inch), rect('0', 20 * inch, 100 * inch, 120 * inch, 200 * inch), circle('0', [70 * inch, 150 * inch], 10 * inch)];

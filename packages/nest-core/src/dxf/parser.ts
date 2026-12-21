@@ -867,7 +867,8 @@ interface DrawingFrame {
   index: number;
   /** Cut-outs directly inside the frame that hold a part. */
   holdingCount: number;
-  contentLayers: Set<string>;
+  /** Layers of every loop but the frame and its title-block cells. */
+  otherLayers: Set<string>;
 }
 
 /**
@@ -882,13 +883,12 @@ function findDrawingFrames(
     roles: LayerRole[];
     areas: number[];
     bboxes: LoopBbox[];
-    containers: number[][];
     directParent: (number | null)[];
     resolvedState: ('solid' | 'hole')[];
   },
   layersOf: (i: number) => string[],
 ): DrawingFrame[] {
-  const { loops, roles, areas, bboxes, containers, directParent, resolvedState } = tree;
+  const { loops, roles, areas, bboxes, directParent, resolvedState } = tree;
   const n = loops.length;
   const children: number[][] = Array.from({ length: n }, () => []);
   const holdsSolid: boolean[] = new Array(n).fill(false);
@@ -925,19 +925,20 @@ function findDrawingFrames(
     );
     if (borderRing) continue;
 
-    const contentLayers = new Set<string>();
+    // Every other loop in the file, inside the frame or not: setting a layer to Ignore drops them all.
+    const otherLayers = new Set<string>();
     for (let k = 0; k < n; k++) {
-      if (containers[k].includes(i) && !cellSet.has(k)) for (const name of layersOf(k)) contentLayers.add(name);
+      if (k !== i && !cellSet.has(k)) for (const name of layersOf(k)) otherLayers.add(name);
     }
-    frames.push({ index: i, holdingCount: content.filter((j) => holdsSolid[j]).length, contentLayers });
+    frames.push({ index: i, holdingCount: content.filter((j) => holdsSolid[j]).length, otherLayers });
   }
   return frames;
 }
 
-function formatFrameWarning(frame: Loop, box: LoopBbox, { holdingCount, contentLayers }: DrawingFrame): string {
+function formatFrameWarning(frame: Loop, box: LoopBbox, { holdingCount, otherLayers }: DrawingFrame): string {
   const names = frame.layers.map((name) => `"${name}"`).join(', ');
   const layerText = `${frame.layers.length === 1 ? 'layer' : 'layers'} ${names}`;
-  const ignore = frame.layers.every((name) => !contentLayers.has(name))
+  const ignore = frame.layers.every((name) => !otherLayers.has(name))
     ? `set ${layerText} to Ignore in Layer Mapping`
     : 'put it on a layer of its own in your CAD software and set that layer to Ignore in Layer Mapping';
   return (
@@ -1023,7 +1024,7 @@ function groupLoopsIntoParts(
     }
   }
 
-  const frames = findDrawingFrames({ loops, roles, areas, bboxes, containers, directParent, resolvedState }, (i) => loopEntries[i].layers);
+  const frames = findDrawingFrames({ loops, roles, areas, bboxes, directParent, resolvedState }, (i) => loopEntries[i].layers);
   const warnings: string[] = frames.map((f) => formatFrameWarning(loopEntries[f.index], bboxes[f.index], f));
   const result: { outline: Polygon; holes: Polygon[] }[] = [];
 
