@@ -11,7 +11,7 @@ This is Nest's equivalent of `cad-core`, but for the 2D nesting domain instead o
 
 That means:
 
-- **No `self`, `window`, `postMessage`, or any Worker/DOM global inside the algorithm itself.** Those belong only in the thin adapter files (`src/features/nest/worker/`) that wrap these pure functions.
+- **No `self`, `window`, `postMessage`, or any Worker/DOM global inside the algorithm itself.** Those belong only in the thin adapter files (`src/features/nest/worker/`, `src/features/import/worker/`) that wrap these pure functions.
 - **No React, no DOM, no `three`.** This package doesn't render anything.
 - **No import from `cad-ui` or `cad-core` or `src/`.** It has zero dependency on the rest of this monorepo — the whole point is that Node tests and benchmarks run it with nothing from the app attached.
 - Standard TypeScript/JS only, plus whatever DXF/geometry libraries are chosen — vetted for **no browser-only or Node-only APIs** before adoption.
