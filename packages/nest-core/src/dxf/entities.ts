@@ -147,6 +147,44 @@ function missingRequiredValue(e: DxfEntity): boolean {
   }
 }
 
+const TURN = 2 * Math.PI;
+
+/** Within this the package draws at most 128 turns, 72 points each (about 9,200): left to draw exactly as it always has. */
+const DRAWN_AS_IS = 64 * TURN;
+
+/** Radians (about 5.7e11° for an ARC): a limit far past any drawing's angles, set by policy. */
+const MAX_ANGLE = 1e10;
+
+function angleTooLarge(e: DxfEntity): boolean {
+  return (e.type === 'ARC' || e.type === 'ELLIPSE') && (Math.abs(e.startAngle!) > MAX_ANGLE || Math.abs(e.endAngle!) > MAX_ANGLE);
+}
+
+const reduceAngle = (a: number): number => {
+  const r = a % TURN;
+  return r < 0 ? r + TURN : r;
+};
+
+/**
+ * Past `DRAWN_AS_IS` the package steps through every turn (1e9° is hundreds of
+ * millions of points). Moving the start by whole turns into the first draws
+ * the same, so the entity becomes the pair within the bound it equals; only a
+ * sweep too long for the bound is read modulo a turn, as DXF means it.
+ */
+function anglesWithinOneTurn(e: DxfEntity): DxfEntity {
+  if (e.type !== 'ARC' && e.type !== 'ELLIPSE') return e;
+  const start = e.startAngle!;
+  const end = e.endAngle!;
+  const magnitude = Math.max(Math.abs(start), Math.abs(end));
+  if (magnitude <= DRAWN_AS_IS) return e;
+  const from = reduceAngle(start);
+  const sweep = end - start;
+  if (Math.abs(sweep) <= DRAWN_AS_IS - TURN) return { ...e, startAngle: from, endAngle: from + sweep };
+  // Angles this large carry a few ulps of rounding, an ARC's more for its conversion from degrees: a remainder that close to a whole turn is one.
+  const rounding = 8 * Number.EPSILON * magnitude;
+  const rest = reduceAngle(sweep);
+  return { ...e, startAngle: from, endAngle: from + (rest < rounding || rest > TURN - rounding ? TURN : rest) };
+}
+
 const isInfinite = (v: number): boolean => v === Infinity || v === -Infinity;
 
 function hasNonFiniteInsert(e: DxfEntity, block: DxfBlock): boolean {
@@ -348,9 +386,13 @@ export function readEntityPolylines(helper: Helper, contents: string): { polylin
       count(report.missingValues, typeLabel(entity));
       continue;
     }
+    if (angleTooLarge(entity)) {
+      count(report.unreadable, typeLabel(entity));
+      continue;
+    }
     let drawn: [number, number][];
     try {
-      const raw = toPolylines({ entities: [entity], blocks: [], tables: parsed.tables, header: {} }).polylines[0]?.vertices ?? [];
+      const raw = toPolylines({ entities: [anglesWithinOneTurn(entity)], blocks: [], tables: parsed.tables, header: {} }).polylines[0]?.vertices ?? [];
       drawn = applyTransforms(raw, transforms);
     } catch {
       count(report.unreadable, typeLabel(entity));
