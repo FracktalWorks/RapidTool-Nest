@@ -681,3 +681,55 @@ On main the first parts and the end of the run were the same moment: about 67 mi
 **Routing cutoff: unchanged at 3,000.** `nestBLF` is now 3.7× faster than `nestNFP`'s first pass at 3,007 parts, and both show parts within seconds, so the wait for a first layout no longer decides the route. What's left is sheets against time. Up to 3,000 parts `nestNFP` saves about a tenth of the sheets (82 against 92) and its whole run on 2,976 parts ended in 482 s in the browser on the 4× stand-in (the #1520 table above), about 8 minutes. Past it, its first pass grows faster than the job: 6,014 parts would take about 40 minutes on that laptop (575 s × 4) against about 6 for `nestBLF` (82 s × 4), and 10,013 parts about 90 minutes (1,323 s × 4) against about 9. So jobs above 3,000 stay on `nestBLF`.
 
 Commands: one-core runs were throwaway scripts calling `nestBLF` and `nestNFP` (`timeBudgetMs: 1`) on the same parts, as above; `npx tsx scripts/nest-benchmark/runBenchmark.ts --jobs albano,jakobs1,jakobs2,shapes0,shapes1,fixtures,fixtures:18 --work 20/150 --seeds 2` (fingerprints compared); `npx tsx scripts/nest-benchmark/measureBrowser.ts --dir <folder> --qty N --sheets 400 --slowdown 4 --cores 4`.
+
+## One order for picking the best layout (#1535, 2026-12-22)
+
+`compareNestResultCosts` ranked two layouts packed along the same axis with bands: used lengths within 1 mm tied and the offcut decided, offcuts within 100 mm² tied and the stair area decided. A band is not transitive (0, 0.8 and 1.6 mm each tie with the next only), so three layouts could each rank above the next, and the app's picker (`layoutPicker.ts`), which keeps whichever layout beats the one it holds, could end on a different layout depending on the order the parallel searches reported in.
+
+Over 200,000 seeded triples of costs packed along one axis (`tests/unit/costSamples.ts`'s generators; irreflexivity, asymmetry, transitivity and transitivity of ties):
+
+| Comparator | Uniform over a few bands | A step apart around the bands |
+|---|---|---|
+| Bands (main) | 3,018 transitivity violations | 2,917 transitivity, 3 tie-transitivity violations |
+| Buckets (this change) | 0 | 0 |
+
+**Buckets, not bands.** Any pairwise order in which the offcut can decide between nearly equal lengths must split the lengths into classes that tie with each other and with nothing else: a strict weak order needs ties to be transitive. So the length, offcut and stair bands became buckets the width of the old band, then the extent across and the exact length. The buckets are centred on whole millimetres (and whole multiples of 100 mm²): a part flush with the border sets a whole-millimetre length, and float noise around one must not cross an edge. With floor buckets, two of the hand-built unit layouts (49.5 against 50 mm) split across an edge; a layout 0.4 mm longer with a larger offcut still wins, 0.6 mm longer now loses on length.
+
+**Across axes nothing changed**, because no single order can do both: within an axis length comes first, across axes the offcut does (A shorter than B with a smaller offcut, and C along the other axis with an offcut between theirs, makes a cycle under any rule that keeps both). The comparator is a strict weak order over layouts packed along one axis; `nestBLF` and the picker compare one best layout per axis across.
+
+**The engine's progress reports are ranked the same way.** `nestNFP` passes on a layout only when it beats its last report; it ranked those by its own 1 mm band, which the buckets can disagree with: in the replays below, 3 of 414 consecutive reports from one search were better by the band and worse by the buckets. It now ranks reports by `compareNestResultCosts`, so the picker never holds a search's report above that search's later one. The search itself, and so every returned layout, is unchanged.
+
+**Real jobs: the same layout picked.** Every finished layout of 4-search pools as the app runs them (longer side: default seed, 2; shorter side: default, 3), plus two more pools (seeds 4–7, 8–11) on the small jobs, at equal work (20/150, clock frozen), 1250 × 2500, spacing 3, border 5, replayed through the picker in 500 random arrival orders each:
+
+| Job | Pools | Main: layouts picked | This change: layouts picked | Same layout |
+|---|---|---|---|---|
+| Real 34-part | 3 | 1 each | 1 each | yes |
+| Fixtures (17) | 3 | 1 each | 1 each | yes |
+| Fixtures ×3 (51) | 1 | 1 | 1 | yes |
+| MS 1.2 (27) | 3 | 1 each | 1 each | yes |
+| MS 1.2 ×4 (108) | 1 | 1 | 1 | yes |
+| MS 1.5 (10) | 3 | 1 each | 1 each | yes |
+| MS 1.5 ×3 (30) | 1 | 1 | 1 | yes |
+| MS 2 (2) | 3 | 1 each | 1 each | yes |
+| Acrylic (27) | 3 | 1 each | 1 each | yes |
+| Acrylic ×3 (81) | 1 | 1 | 1 | yes |
+
+The cycle needs three layouts of one axis inside a band of each other, rare in real runs: none of these replays hit it. `nestBLF`'s axis pick is unchanged on every job. With progress reports attached, each search's returned layout is byte-identical to main on fixtures, MS 1.2, MS 1.5, MS 2 and acrylic (4 searches each), with the same number of reports.
+
+**Equal-work benchmarks: identical.** `runBenchmark.ts` and `measureJob.ts` attach no progress listener, so this change can't reach them; the numbers confirm it.
+
+| Job (work 20/150; mean of seeds 1–2, real jobs per seed) | Main | This change |
+|---|---|---|
+| ALBANO (2000 mm) | 4,021.9 mm, 88.35% | same |
+| JAKOBS1 | 550.3 mm, 89.03% | same |
+| JAKOBS2 | 688.2 mm, 80.12% | same |
+| SHAPES0 | 3,025.7 mm, 65.93% | same |
+| SHAPES1 | 2,800.8 mm, 71.21% | same |
+| Fixtures (1219 × 2438) | 827.7 mm, 79.48% | same |
+| Real 34-part (seeds 1, 2) | 1,863.8 / 1,847.5 mm, 0.789 / 0.809 m² | same |
+| MS 1.2 (27) | 1,993.6 mm, 1.989 m² | same |
+| MS 1.5 (10) | 2 sheets, 0.622 m² | same |
+| MS 2 (2) | 534.5 mm, 2.653 m² | same |
+| Acrylic (27) | 414.0 mm, 2.871 / 2.872 m² | same |
+
+Commands: `npx tsx scripts/nest-benchmark/runBenchmark.ts --jobs albano,jakobs1,jakobs2,shapes0,shapes1,fixtures --work 20/150 --seeds 2`; `npm run bench:job -- --dir <folder> --work 20/150 --seeds 1,2` (add `--qty "QTY?\s*=?\s*(\d+)"` for files named `QT 2`); the pool replays and triples were throwaway scripts over `nestNFP` with `onImprovement`, as above.

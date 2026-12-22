@@ -4,15 +4,15 @@ import { remnantAreaOfBoxes, stairArea, type RemnantBox } from '../remnant/remna
 import { resultSqueezeAxis } from './squeezeAxis';
 
 /**
- * Used lengths closer than this rank as equal and the extent across decides
- * — the same 1 mm band `nestNFP` ranks its own layouts by
- * (`HEIGHT_TIE_EPSILON_MM`). When one part sets the length, every layout
- * ties on it, and only the extent across tells a compact layout from one
- * strung over the whole sheet.
+ * Width of the used-length buckets `compareNestResultCosts` ranks by, inside
+ * which the offcut and then the extent across decide — the size of the 1 mm
+ * band `nestNFP` ranks its own layouts by (`HEIGHT_TIE_EPSILON_MM`). When one
+ * part sets the length, every layout ties on it, and only what's beside that
+ * part tells a compact layout from one strung over the whole sheet.
  */
 export const USED_LENGTH_TIE_MM = 1;
 
-/** Offcut areas closer than this (1 mm along the smallest reusable remnant side) rank as equal — the band `nestNFP` uses. */
+/** 1 mm along the smallest reusable remnant side: offcut areas closer than this tie in `nestNFP`'s own ranking, and `compareNestResultCosts` ranks offcut and stair areas in buckets this wide. */
 export const OFFCUT_TIE_MM2 = 100;
 
 /** What ranks two layouts of the same job — the same priorities `nestNFP` uses internally. */
@@ -73,16 +73,31 @@ export function nestResultCost(result: NestResult, parts: Part[], sheet: SheetCo
   };
 }
 
+/** Centred on whole multiples of `band`: a part flush with the border sets a whole-millimetre length, and float noise around one must not straddle an edge. */
+function bucket(value: number, band: number): number {
+  return Math.floor(value / band + 0.5);
+}
+
 /**
  * Negative when `a` is the better layout, positive when `b` is, 0 on a tie:
- * more placed, then fewer sheets. Packed along different axes, used lengths
- * don't compare, so the larger offcut decides, and on a tie the layout packed
- * along the width (a full-height offcut). Packed along the same axis: a
- * shorter last sheet, then — within `USED_LENGTH_TIE_MM` — the larger offcut,
- * the smaller stair area and the narrower layout. Length stays first there:
- * a shorter sheet frees a full-width strip, and ranking a longer layout first
- * on a slightly larger offcut picked layouts the engine's last-sheet settling
- * then did less with.
+ * more placed, then fewer sheets. Packed along the same axis: a shorter last
+ * sheet, then — in the same `USED_LENGTH_TIE_MM` bucket — the larger offcut,
+ * the smaller stair area (`OFFCUT_TIE_MM2` buckets), the narrower layout and
+ * the shorter one. Length stays first there: a shorter sheet frees a
+ * full-width strip, and ranking a longer layout first on a slightly larger
+ * offcut picked layouts the engine's last-sheet settling then did less with.
+ *
+ * Buckets, not "closer than the band ties": that tie isn't transitive (0,
+ * 0.8 and 1.6 mm each tie with the next only), so three layouts could each
+ * rank above the next, and which one a run kept depended on the order its
+ * searches reported in. Over layouts packed along one axis this is a strict
+ * weak order.
+ *
+ * Packed along different axes, used lengths don't compare, so the larger
+ * offcut decides, and within `OFFCUT_TIE_MM2` the layout packed along the
+ * width (a full-height offcut). No single order can rank by offcut across
+ * axes and by length first along one, so compare the best layout of each
+ * axis this way, as `nestBLF` and the app's layout picker do.
  */
 export function compareNestResultCosts(a: NestResultCost, b: NestResultCost): number {
   if (a.placed !== b.placed) return b.placed - a.placed;
@@ -91,9 +106,9 @@ export function compareNestResultCosts(a: NestResultCost, b: NestResultCost): nu
     if (Math.abs(a.offcutArea - b.offcutArea) > OFFCUT_TIE_MM2) return b.offcutArea - a.offcutArea;
     return a.squeezeAxis === 'width' ? -1 : 1;
   }
-  const length = a.usedLength - b.usedLength;
-  if (Math.abs(length) > USED_LENGTH_TIE_MM) return length;
-  if (Math.abs(a.offcutArea - b.offcutArea) > OFFCUT_TIE_MM2) return b.offcutArea - a.offcutArea;
-  if (Math.abs(a.stairArea - b.stairArea) > OFFCUT_TIE_MM2) return a.stairArea - b.stairArea;
-  return a.usedAcross - b.usedAcross || length;
+  return bucket(a.usedLength, USED_LENGTH_TIE_MM) - bucket(b.usedLength, USED_LENGTH_TIE_MM)
+    || bucket(b.offcutArea, OFFCUT_TIE_MM2) - bucket(a.offcutArea, OFFCUT_TIE_MM2)
+    || bucket(a.stairArea, OFFCUT_TIE_MM2) - bucket(b.stairArea, OFFCUT_TIE_MM2)
+    || a.usedAcross - b.usedAcross
+    || a.usedLength - b.usedLength;
 }

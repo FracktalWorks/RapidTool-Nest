@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { nestResultCost, compareNestResultCosts } from '../../packages/nest-core/src/algorithms/resultCost';
+import { nestResultCost, compareNestResultCosts, type NestResultCost } from '../../packages/nest-core/src/algorithms/resultCost';
+import { mulberry32 } from '../../packages/nest-core/src/nfp/sequenceSearch';
+import { closeCosts, nearBandCosts } from './costSamples';
 import type { NestResult, SheetConfig } from '../../packages/nest-core/src/types';
 import { rectOutline, testPart } from './testParts';
 
@@ -66,16 +68,60 @@ describe('compareNestResultCosts', () => {
     expect(compareNestResultCosts(wideShort, narrowLong)).toBeLessThan(0);
   });
 
-  it('within the length band, ranks by the offcut, then the stair area, then the extent across', () => {
+  it('in the same 1 mm length bucket, ranks by the offcut, then the stair area, then the extent across', () => {
     const low = nestResultCost(result([{ partId: 'bar', x: 0, y: 0, rotationDeg: 0 }, { partId: 'bar', x: 0, y: 30, rotationDeg: 0 }]), [bar], portrait);
-    expect(compareNestResultCosts({ ...low, offcutArea: low.offcutArea + 500, usedLength: low.usedLength + 0.5, usedAcross: low.usedAcross + 100 }, low)).toBeLessThan(0);
+    expect(compareNestResultCosts({ ...low, offcutArea: low.offcutArea + 500, usedLength: low.usedLength + 0.4, usedAcross: low.usedAcross + 100 }, low)).toBeLessThan(0);
+    // The bucket is centred on the whole-millimetre length: 0.6 mm longer is the next one, and length decides.
+    expect(compareNestResultCosts({ ...low, offcutArea: low.offcutArea + 500, usedLength: low.usedLength + 0.6 }, low)).toBeGreaterThan(0);
     expect(compareNestResultCosts({ ...low, stairArea: low.stairArea - 500, usedAcross: low.usedAcross + 100 }, low)).toBeLessThan(0);
-    expect(compareNestResultCosts({ ...low, offcutArea: low.offcutArea + 50, usedAcross: low.usedAcross - 1 }, low)).toBeLessThan(0);
+    expect(compareNestResultCosts({ ...low, offcutArea: low.offcutArea + 20, usedAcross: low.usedAcross - 1 }, low)).toBeLessThan(0);
+    expect(compareNestResultCosts({ ...low, offcutArea: low.offcutArea - 20, usedAcross: low.usedAcross - 1 }, low)).toBeLessThan(0);
   });
 
   it('compares multi-sheet layouts by their last sheet', () => {
     const shortLast = nestResultCost(multiSheet([{ partId: 'bar', x: 0, y: 900, rotationDeg: 0 }], [{ partId: 'bar', x: 0, y: 50, rotationDeg: 0 }]), [bar], portrait);
     const longLast = nestResultCost(multiSheet([{ partId: 'bar', x: 0, y: 0, rotationDeg: 0 }], [{ partId: 'bar', x: 0, y: 400, rotationDeg: 0 }]), [bar], portrait);
     expect(compareNestResultCosts(shortLast, longLast)).toBeLessThan(0);
+  });
+});
+
+describe('compareNestResultCosts order', () => {
+  const sign = (a: NestResultCost, b: NestResultCost) => Math.sign(compareNestResultCosts(a, b));
+  const permutations = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+
+  /** Violations of each strict-weak-order property over `count` triples. */
+  function violations(sample: (rand: () => number) => NestResultCost[], count: number) {
+    const rand = mulberry32(1535);
+    const found = { irreflexivity: 0, asymmetry: 0, transitivity: 0, incomparability: 0 };
+    for (let n = 0; n < count; n++) {
+      const t = sample(rand);
+      for (const x of t) if (sign(x, x) !== 0) found.irreflexivity++;
+      for (const [i, j] of [[0, 1], [1, 2], [0, 2]]) if (sign(t[i], t[j]) !== -sign(t[j], t[i])) found.asymmetry++;
+      for (const [i, j, k] of permutations) {
+        const ij = sign(t[i], t[j]);
+        const jk = sign(t[j], t[k]);
+        const ik = sign(t[i], t[k]);
+        if (ij < 0 && jk < 0 && ik >= 0) found.transitivity++;
+        if (ij === 0 && jk === 0 && ik !== 0) found.incomparability++;
+      }
+    }
+    return found;
+  }
+  const none = { irreflexivity: 0, asymmetry: 0, transitivity: 0, incomparability: 0 };
+
+  it('is a strict weak order on layouts packed along one axis, at a real sheet\'s magnitudes', () => {
+    expect(violations((rand) => closeCosts(rand, 3), 50_000)).toEqual(none);
+    expect(violations((rand) => closeCosts(rand, 3, 'width'), 20_000)).toEqual(none);
+  });
+
+  it('is a strict weak order on values a step apart around the tie bands', () => {
+    expect(violations((rand) => nearBandCosts(rand, 3), 50_000)).toEqual(none);
+  });
+
+  it('ranks three layouts that each beat the next inside a 1 mm band in one order', () => {
+    const base: NestResultCost = { placed: 30, sheets: 1, squeezeAxis: 'height', usedLength: 600.2, offcutArea: 1_000_000, stairArea: 0, usedAcross: 900 };
+    const layouts = [base, { ...base, usedLength: 601.0, offcutArea: 1_002_000 }, { ...base, usedLength: 601.8, offcutArea: 1_004_000 }];
+    const orders = permutations.map((p) => p.map((i) => layouts[i]).sort(compareNestResultCosts));
+    for (const order of orders) expect(order).toEqual(orders[0]);
   });
 });

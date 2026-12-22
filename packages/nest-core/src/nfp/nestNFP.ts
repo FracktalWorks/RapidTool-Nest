@@ -94,7 +94,8 @@ import { backfillTopIntoHoles, computeHoleStatsByPart } from './holes';
 import { runOneNfpPass } from './nfpPass';
 import { compactSkylinePeaks, END_PASS_GRACE_MS, fillHolesAndPockets, settleLastSheet } from './endPasses';
 import { compactEarlierSheets, compactSheet, EARLIER_SHEETS_COMPACTION_SHARE } from './compaction';
-import { buildConcaveHostSeeds, compareCost, optimizeSequence, passCost, type PassCost } from './sequenceSearch';
+import { buildConcaveHostSeeds, optimizeSequence } from './sequenceSearch';
+import { compareNestResultCosts, nestResultCost, type NestResultCost } from '../algorithms/resultCost';
 
 /**
  * Default wall-clock budget scales with job size instead of a flat constant
@@ -157,7 +158,9 @@ export interface NestNFPOptions {
   workLimits?: { layouts?: number; compactionAttempts?: number };
   /**
    * Called with each better layout found while the search runs (the first
-   * pass, a better order, a verified compaction), so a UI can show progress
+   * pass, a better order, a verified compaction) — better by
+   * `compareNestResultCosts`, the order a caller ranks layouts by across
+   * searches, not the search's own band — so a UI can show progress
    * and keep the best so far if the run is stopped. Every reported layout has
    * passed the true-outline check; the returned result is still final. It
    * skips the hole backfill and peak relocation that only the final result
@@ -279,20 +282,17 @@ export async function nestNFP(parts: Part[], sheet: SheetConfig, options?: NestN
     onFirstPassProgress({ sheets: toNestSheets(sheetsState), requested, placed: placedCount, failureReason: null, squeezeAxis });
   }));
   // Compaction hands over every layout it keeps, and those can rank below
-  // what the sequence search already reported, so only a better one is passed on.
-  let reportedCost: PassCost | null = null;
+  // what the sequence search already reported, so only a better one is passed
+  // on. Ranked as callers rank layouts: the search's 1 mm band can call a
+  // layout better that `compareNestResultCosts`'s buckets put behind.
+  let reportedCost: NestResultCost | null = null;
   const report = (pass: NfpPassResult) => {
     if (!options?.onImprovement || pass.placedCount === 0) return;
-    const cost = passCost(pass, requested, axisIsWidth, sheet);
-    if (reportedCost && compareCost(cost, reportedCost) >= 0) return;
+    const layout: NestResult = { sheets: toNestSheets(pass.sheetsState), requested, placed: pass.placedCount, failureReason: null, squeezeAxis };
+    const cost = nestResultCost(layout, parts, sheet);
+    if (reportedCost && compareNestResultCosts(cost, reportedCost) >= 0) return;
     reportedCost = cost;
-    options.onImprovement({
-      sheets: toNestSheets(pass.sheetsState),
-      requested,
-      placed: pass.placedCount,
-      failureReason: null,
-      squeezeAxis,
-    });
+    options.onImprovement(layout);
   };
   report(anchorPass);
 
