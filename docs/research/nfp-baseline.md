@@ -622,6 +622,18 @@ Without that fix, 2 of 4 ×3 runs still had a first layout's task over 200 ms (2
 
 **What still passes 200 ms is pressing Nest.** In 4 of the 5 ×3 runs, the one task over 200 ms is the click (0.1–0.5 s after it, 234–251 ms). In the trace, sending the parts to both workers (`postMessage` copies every outline and hole once per worker) took 120–145 ms of a 196–228 ms task. It happens once per run, before any layout. Shortening it means sending the geometry once, in transferable buffers, which changes the worker protocol; not done here.
 
+**Fixed by #1534 (2026-12-22).** A fresh trace on main (unminified build, ×3 job, 4×) confirmed it: of a 227 ms click task, `postMessage` took 148 ms. Structured clone copies an array of point objects one object at a time, and the 31 parts have 39,691 points, copied once per worker. Building the message cost nothing measurable (`collapseRigidGroups` 1 ms). `runNestInWorker` now packs the parts once (`packParts`, `src/features/nest/worker/protocol.ts`): every outline and hole goes into one `Float64Array` of x, y pairs, with a `Uint32Array` of where each polygon starts, and the worker unpacks it (`unpackParts`). A typed array clones as one block copy, so each worker still gets its own copy without a transfer list; transferring would need a copy per worker all the same. Packing takes about 1 ms at full speed. In the trace of the branch the click task took 78 ms, with no `postMessage` in its profile.
+
+Main and this change alternated, back to back, 5 runs each, `measureBrowser.ts --dir <31-file folder> --qty 3 --slowdown 4 --cores 4 --url <served build>` on minified builds. Other agents were nesting on this machine at the same time (runs ended at 160–210 s against 75 s quiet), so every figure is high; main's click task was 234–251 ms on the quieter machine above. The new `startTaskMs` is the click's task (0 means under 50 ms, the shortest long task):
+
+| 31-file ×3 (93), 5 runs each | main | now |
+|---|---|---|
+| Click task (`startTaskMs`) | 334 ms (307–469) | 96 ms (under 50–176) |
+| Tasks over 200 ms | 1 in every run (the click) | 0 in every run |
+| Longest task of any kind | 334 ms | 124 ms (98–176) |
+
+**Same layouts.** The worker gets back exactly the parts structured clone gave it: the same numbers (a `Float64Array` holds any JS number, `-0` included), the same keys in the same order, `holes` absent, `undefined` or empty as sent, and a polygon two parts share is still one shared array. `tests/unit/nestRequestPacking.test.ts` checks this on fixture parts and edge cases (`toStrictEqual` and key order), and that `nestBLF` and `nestNFP` (frozen clock, `workLimits`, two seeds) give byte-identical JSON either way. On the 31-file job ×3, joined as the app joins it (`buildFullParts` after the import worker's clone), `nestBLF`, `nestBLFAlong('width')` and `nestNFP` with the default seed along both axes and seeds 2 and 3 gave byte-identical results sent both ways: 6 of 6.
+
 Commands: `npx tsx scripts/nest-benchmark/measureBrowser.ts --dir <folder> --qty 3 --slowdown 4 --cores 4 --url <served build> [--trace <file>]`. `longestLandingTaskMs` and `landingTasksOver200` count the tasks in which a layout arrived; `longTasksOver200At` lists every task over 200 ms by its start after the click.
 
 ## Large jobs on the fast engine (#1528, 2026-12-18)

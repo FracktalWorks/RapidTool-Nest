@@ -33,7 +33,7 @@ import { longerSideAxis, stripLengthBound, type NestResult, type NestResultCost,
 import { createLayoutPicker } from './layoutPicker';
 import { nfpSearchCount } from '@/utils/nestRouting';
 import { collapseRigidGroups, type NestablePart } from '@/utils/rigidGroups';
-import type { NestRequest, NestWorkerResponse } from './protocol';
+import { packParts, type NestRequest, type NestWorkerResponse } from './protocol';
 
 export interface NestRun {
   promise: Promise<NestResult>;
@@ -84,6 +84,7 @@ export function runNestInWorker(
     sheetCount: sheet.sheetCount,
     bendClearance: sheet.bendClearance,
   };
+  const packed = packParts(nestParts);
   const requested = nestParts.reduce((sum, p) => sum + Math.max(0, p.quantity), 0);
   const count = algorithm === 'nfp' ? nfpSearchCount(requested, logicalCores()) : 1;
   const workers: Worker[] = [];
@@ -165,7 +166,7 @@ export function runNestInWorker(
         anyFailed = true;
         finishOne();
       };
-      const request: NestRequest = { parts: nestParts, sheet: cleanSheet, algorithm, seed: i < 2 ? undefined : i, squeezeAxis: axisOf(i), firstPassProgress: i === 0 };
+      const request: NestRequest = { parts: packed, sheet: cleanSheet, algorithm, seed: i < 2 ? undefined : i, squeezeAxis: axisOf(i), firstPassProgress: i === 0 };
       worker.postMessage(request);
     });
   });

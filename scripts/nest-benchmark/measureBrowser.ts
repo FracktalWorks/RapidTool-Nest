@@ -45,6 +45,8 @@
  * produced one. `landingTasksOver200` and `longestLandingTaskMs` count only
  * the long tasks in which a worker's message arrived (a layout landing),
  * leaving out, for one, the click that sends the job to the workers.
+ * `startTaskMs` is that click's task: the one that started the run's
+ * workers (0 when it was under 50 ms, the shortest long task).
  */
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
@@ -387,6 +389,7 @@ async function main(): Promise<void> {
     // The probe stamps a worker's message in the same task as the app's handler, so a task holding a stamp is a layout arriving.
     const arrivals = nestWorkers.flatMap((w) => w.messages.map((m) => m.at));
     const landingDuring = longTasksDuring.filter((t) => arrivals.some((at) => at >= t.at && at <= t.at + t.duration)).map((t) => t.duration);
+    const startTask = longTasksDuring.find((t) => nestWorkers.some((w) => w.createdAt >= t.at && w.createdAt <= t.at + t.duration));
 
     const workerErrors = nestWorkers.flatMap((w) => w.messages.filter((m) => m.type === 'error').map((m) => m.error ?? 'unknown error'));
     const round = (n: number, d = 1) => Math.round(n * 10 ** d) / 10 ** d;
@@ -412,6 +415,7 @@ async function main(): Promise<void> {
       longTasksOver200At: longTasksDuring.filter((t) => t.duration > 200).map((t) => [round((t.at - clickAt) / 1000), round(t.duration, 0)]),
       landingTasksOver200: landingDuring.filter((d) => d > 200).length,
       longestLandingTaskMs: round(Math.max(0, ...landingDuring), 0),
+      startTaskMs: round(startTask?.duration ?? 0, 0),
       peakRendererMb: round(peakMb, 0),
       workerErrors,
       errors,
