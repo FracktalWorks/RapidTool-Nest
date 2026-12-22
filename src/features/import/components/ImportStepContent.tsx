@@ -389,13 +389,14 @@ export function ImportStepContent() {
 
   const handleLoadFixtures = async (fixtures: SampleFixture[]) => {
     if (useDxfReadingStore.getState().reading) return;
-    const { overrides } = useLayerOverridesStore.getState();
     const outcomes: { file: SampleFixture; outcome: DxfReadOutcome }[] = [];
     const { reader, show, end } = beginDxfRead();
     try {
       for (const [index, file] of fixtures.entries()) {
         show(file.name, index, fixtures.length);
-        const outcome = await reader.read({ contents: file.content, fileName: file.name, overrides });
+        // Auto rules, not the ones in force now: the commit below resets the
+        // rules to Auto, so parts read under any other rules wouldn't match the card.
+        const outcome = await reader.read({ contents: file.content, fileName: file.name, overrides: {} });
         if (outcome.status === 'cancelled') return;
         outcomes.push({ file, outcome });
       }
