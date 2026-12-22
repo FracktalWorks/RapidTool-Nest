@@ -19,6 +19,7 @@
     "bench": "tsx scripts/nest-benchmark/runBenchmark.ts",
     "bench:job": "tsx scripts/nest-benchmark/measureJob.ts",
     "check:deploy": "tsx scripts/deploy/checkDeployment.ts",
+    "release": "tsx scripts/deploy/release.ts",
     "simulate": "tsx scripts/nest-simulation/runSimulation.ts",
     "typecheck": "tsc -b --noEmit"
   },

@@ -13,11 +13,13 @@
  *     so it must be built with sign-in off (docs/DEPLOY.md, "Previews").
  *   --api <origin>    backend the bundle must point at (default https://rapi.appliedadditive.com)
  *   --portal <origin> Portal the bundle must send sign-ins to (default https://portal.appliedadditive.com)
+ *   --expect-commit <sha> the page must be built from this commit (npm run release uses it)
  *
  * Exits 1 when any check fails.
  */
 import { fileURLToPath } from 'node:url';
 import { headersForPath, readPagesHeaders } from './pagesHeaders';
+import { COMMIT_META, servedCommit } from './appCommit';
 
 interface Check {
   name: string;
@@ -34,6 +36,11 @@ const url = arg('--url', 'https://nest.appliedadditive.com').replace(/\/$/, '');
 const api = arg('--api', 'https://rapi.appliedadditive.com').replace(/\/$/, '');
 const portal = arg('--portal', 'https://portal.appliedadditive.com').replace(/\/$/, '');
 const preview = process.argv.includes('--preview');
+const expectCommit = arg('--expect-commit', '').toLowerCase();
+if (process.argv.includes('--expect-commit') && !/^[0-9a-f]{7,40}$/.test(expectCommit)) {
+  console.error('--expect-commit needs a commit sha (7 to 40 hex characters).');
+  process.exit(1);
+}
 
 const checks: Check[] = [];
 const check = (name: string, ok: boolean, detail: string) => checks.push({ name, ok, detail });
@@ -62,6 +69,9 @@ async function main() {
   const page = await text(`${url}/`);
   check('page loads', page.status === 200 && page.type.includes('text/html'), `${page.status} ${page.type}`);
   checkHeaders('page', '/', page.headers);
+  const commit = servedCommit(page.body);
+  check('page names its commit', commit !== undefined && /^[0-9a-f]{40}$/.test(commit), commit ?? `no <meta name="${COMMIT_META}">`);
+  if (expectCommit) check('serves the commit being released', commit !== undefined && expectCommit.length >= 7 && commit.startsWith(expectCommit), `serves ${commit ?? 'no commit'}, expected ${expectCommit}`);
   const entry = /src="(\/assets\/[^"]+\.js)"/.exec(page.body)?.[1];
   check('page names its script', entry !== undefined, entry ?? 'no /assets/*.js script tag');
   if (!entry) return;
