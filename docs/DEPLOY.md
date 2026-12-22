@@ -65,9 +65,9 @@ To make previews usable, choose one:
 This script (`scripts/deploy/checkDeployment.ts`) checks the live site from outside, with no login. It checks that:
 
 - the page and its script load;
-- the page and the nesting worker send every header in `public/_headers`, with the same values (security headers: `docs/SECURITY.md`);
+- the page and both workers (DXF reading and nesting) send every header in `public/_headers`, with the same values (security headers: `docs/SECURITY.md`);
 - the bundle was built with the production backend and Portal URLs and with sign-in on;
-- the nesting worker and its clipper WASM load, the WASM as `application/wasm`;
+- the DXF reading worker loads, and the nesting worker and its clipper WASM load, the WASM as `application/wasm`;
 - `http` redirects to `https`;
 - the backend answers a signed-out `/api/auth/me` with 401;
 - the backend's CORS allows this origin with credentials, and refuses other origins;

@@ -1,7 +1,7 @@
 /**
  * check-deployment — checks a deployed Nest from the outside, the way a
  * browser meets it: the page, the bundle's build-time settings, the files the
- * nesting worker loads, and the sign-in chain (backend and Portal).
+ * workers load, and the sign-in chain (backend and Portal).
  *
  * It needs no login and changes nothing. What it can't check is a real
  * sign-in and a real job; docs/DEPLOY.md lists those as the manual steps.
@@ -74,12 +74,20 @@ async function main() {
   const signInOff = bundle.body.includes('mock-user-id');
   check(preview ? 'sign-in off (preview)' : 'sign-in on', preview ? signInOff : !signInOff, signInOff ? 'built with VITE_DISABLE_AUTH=true (mock user)' : 'built with real sign-in');
 
-  const worker = /assets\/[\w.-]*worker[\w.-]*\.js/i.exec(bundle.body)?.[0];
-  check('nesting worker is referenced', worker !== undefined, worker ?? 'no worker asset in the bundle');
+  const dxfWorker = /assets\/dxfRead\.worker[\w.-]*\.js/.exec(bundle.body)?.[0];
+  check('DXF reading worker is referenced', dxfWorker !== undefined, dxfWorker ?? 'no dxfRead.worker asset in the bundle');
+  if (dxfWorker) {
+    const w = await text(`${url}/${dxfWorker}`);
+    check('DXF reading worker loads', w.status === 200 && w.type.includes('javascript'), `${w.status} ${w.type}`);
+    checkHeaders('DXF worker', `/${dxfWorker}`, w.headers);
+  }
+
+  const worker = /assets\/nest\.worker[\w.-]*\.js/.exec(bundle.body)?.[0];
+  check('nesting worker is referenced', worker !== undefined, worker ?? 'no nest.worker asset in the bundle');
   if (worker) {
     const w = await text(`${url}/${worker}`);
     check('nesting worker loads', w.status === 200 && w.type.includes('javascript'), `${w.status} ${w.type}`);
-    checkHeaders('worker', `/${worker}`, w.headers);
+    checkHeaders('nesting worker', `/${worker}`, w.headers);
     const wasm = /assets\/[\w.-]+\.wasm/.exec(w.body)?.[0];
     if (wasm) {
       const res = await fetch(`${url}/${wasm}`, { signal: timeout() });
