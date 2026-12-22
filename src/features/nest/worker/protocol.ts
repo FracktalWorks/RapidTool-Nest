@@ -23,7 +23,11 @@ export interface PackedParts {
   starts: Uint32Array;
 }
 
-/** A polygon two parts share is packed once and shared again when unpacked, as structured clone would. */
+/**
+ * A polygon two parts share is packed once and shared again when unpacked, as structured clone would.
+ * Only each point's x and y travel, and every polygon gets its own point objects: points are plain
+ * `{ x, y }` (`parseDXF` and `parseProjectFile` build them so), and the engines never rely on a point's identity.
+ */
 export function packParts(parts: Part[]): PackedParts {
   const indexOf = new Map<Polygon, number>();
   const polygons: Polygon[] = [];
