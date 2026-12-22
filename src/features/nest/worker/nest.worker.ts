@@ -14,7 +14,7 @@
  */
 import { nestBLF, nestBLFAlong, nestNFP, nestResultCost } from '@rapidtool/nest-core';
 import type { NestResult, NestStopReason } from '@rapidtool/nest-core';
-import type { NestRequest, NestWorkerResponse } from './protocol';
+import { unpackParts, type NestRequest, type NestWorkerResponse } from './protocol';
 
 interface DedicatedWorkerScope {
   onmessage: ((event: MessageEvent<NestRequest>) => void) | null;
@@ -28,7 +28,8 @@ ctx.onmessage = async (event) => {
     // `nestNFP` is async (its own `clipper2-wasm` module load), `nestBLF`
     // isn't — `await` on a plain, already-resolved value is a no-op, so this
     // handles both without branching on which path was taken.
-    const { parts, sheet, algorithm, seed, squeezeAxis, firstPassProgress } = event.data;
+    const { sheet, algorithm, seed, squeezeAxis, firstPassProgress } = event.data;
+    const parts = unpackParts(event.data.parts);
     let stopReason: NestStopReason = 'converged';
     const onFirstPassProgress = firstPassProgress
       ? (partial: NestResult) => ctx.postMessage({ type: 'progress', result: partial, cost: nestResultCost(partial, parts, sheet), unfinished: partial.placed < partial.requested })
