@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { NestResult, NestResultCost } from '../../packages/nest-core/src';
+import { mulberry32 } from '../../packages/nest-core/src/nfp/sequenceSearch';
+import { nearBandCosts } from './costSamples';
 import { createLayoutPicker, type LayoutEntry } from '../../src/features/nest/worker/layoutPicker';
 
 function entry(index: number, unfinished: boolean, placed: number, usedLength: number, squeezeAxis: 'height' | 'width' = 'height'): LayoutEntry {
@@ -49,5 +51,41 @@ describe('createLayoutPicker', () => {
     expect(picker.offer(lower)).toBe(true);
     expect(picker.offer(entry(2, false, 100, 900, 'width'))).toBe(false);
     expect(picker.best()).toBe(lower);
+  });
+});
+
+describe('createLayoutPicker arrival order', () => {
+  function finished(cost: NestResultCost, index: number): LayoutEntry {
+    const result: NestResult = { sheets: [{ placements: [] }], requested: 30, placed: cost.placed, failureReason: null, squeezeAxis: cost.squeezeAxis };
+    return { result, cost, index, unfinished: false };
+  }
+
+  function permutations<T>(items: T[]): T[][] {
+    if (items.length <= 1) return [items];
+    return items.flatMap((item, i) => permutations([...items.slice(0, i), ...items.slice(i + 1)]).map((rest) => [item, ...rest]));
+  }
+
+  function bestInEveryOrder(entries: LayoutEntry[]): Set<LayoutEntry | null> {
+    const chosen = new Set<LayoutEntry | null>();
+    for (const order of permutations(entries)) {
+      const picker = createLayoutPicker();
+      for (const e of order) picker.offer(e);
+      chosen.add(picker.best());
+    }
+    return chosen;
+  }
+
+  it('ends on one layout whichever order three layouts that each beat the next inside a 1 mm band arrive in', () => {
+    const base: NestResultCost = { placed: 30, sheets: 1, squeezeAxis: 'height', usedLength: 600.2, offcutArea: 1_000_000, stairArea: 0, usedAcross: 900 };
+    const entries = [base, { ...base, usedLength: 601.0, offcutArea: 1_002_000 }, { ...base, usedLength: 601.8, offcutArea: 1_004_000 }].map(finished);
+    expect(bestInEveryOrder(entries).size).toBe(1);
+  });
+
+  it('ends on one layout in every order of searches along both axes', () => {
+    const rand = mulberry32(1528);
+    for (let set = 0; set < 100; set++) {
+      const costs = [...nearBandCosts(rand, 4, 'height'), ...nearBandCosts(rand, 2, 'width')];
+      expect(bestInEveryOrder(costs.map(finished)).size).toBe(1);
+    }
   });
 });
