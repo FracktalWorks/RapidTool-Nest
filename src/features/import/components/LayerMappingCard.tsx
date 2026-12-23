@@ -36,18 +36,16 @@ export function LayerMappingCard({ onReparse, isReparsing }: LayerMappingCardPro
   const handleRoleChange = (layerName: string, newRole: LayerRoleOverride) => {
     const before = currentLayerChoices();
     setOverride(layerName, newRole);
-    // Trigger immediate reparse on change
-    setTimeout(() => {
-      onReparse(before);
-    }, 0);
+    // At once, not after a tick: the read marks itself as reading before its
+    // first await, and until it does an undo snapshot would pair the new rule
+    // with the parts read under the old one.
+    onReparse(before);
   };
 
   const handleReset = () => {
     const before = currentLayerChoices();
     resetOverrides();
-    setTimeout(() => {
-      onReparse(before);
-    }, 0);
+    onReparse(before);
   };
 
   return (

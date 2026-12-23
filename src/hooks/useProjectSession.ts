@@ -29,7 +29,7 @@ import {
   RAPIDTOOL_NEST_MIME_TYPE,
 } from '@rapidtool/storage';
 import type { RapidToolNestFile, SerializedPoint } from '@rapidtool/storage';
-import type { BendDirection, DxfLengthUnit } from '@rapidtool/nest-core';
+import type { BendDirection, DxfLayerInfo } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
 import type { PartMeta } from '@/stores/nestStore';
 import { useSheetStore, stockSheetSize, DEFAULT_SHEET } from '@/stores/sheetStore';
@@ -38,6 +38,7 @@ import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
 import { bendLinesCache } from '@/stores/bendLinesCache';
 import { dxfFileCache, dxfLayerInfoCache, useLayerOverridesStore, useImportMessagesStore, useDxfReadingStore, cancelActiveDxfRead } from '@/stores/dxfFileCache';
+import type { LayerChoices } from '@/stores/dxfFileCache';
 import { mergeLayerInfo } from '@/features/import/utils/mergeLayerInfo';
 
 const HISTORY_DEBOUNCE_MS = 500;
@@ -50,8 +51,16 @@ interface Snapshot {
   /** Only present for parts that actually have bend lines — mirrors bendLinesCache's own sparse Map. */
   bendLines: Record<string, { start: SerializedPoint; end: SerializedPoint; direction?: BendDirection }[]>;
   sheet: SheetState;
-  /** Units chosen for files that don't state theirs — what the outlines above were scaled by. Not written to project files: those hold millimetres and no source DXF. */
-  unitChoices: Record<string, DxfLengthUnit>;
+  /**
+   * The uploaded files and how the parts above were read from them: layer
+   * rules, units. An undo puts these back with the parts, so the Layer Mapping
+   * card shows the rules the parts were read with and a later re-read uses
+   * them. Holds the cached strings, not copies. Not written to project files:
+   * those hold millimetres and no source DXF.
+   */
+  files: [string, string][];
+  layerInfo: [string, DxfLayerInfo[]][];
+  reading: Omit<LayerChoices, 'detectedLayers'>;
 }
 
 function currentSheetState(): SheetState {
@@ -71,10 +80,20 @@ function takeSnapshot(): Snapshot {
     const partBendLines = bendLinesCache.get(part.id);
     if (partBendLines && partBendLines.length > 0) bendLines[part.id] = partBendLines;
   }
-  return { parts, outlines, holes, bendLines, sheet: currentSheetState(), unitChoices: { ...useLayerOverridesStore.getState().unitChoices } };
+  const { overrides, fileUnits, unitChoices } = useLayerOverridesStore.getState();
+  return {
+    parts,
+    outlines,
+    holes,
+    bendLines,
+    sheet: currentSheetState(),
+    files: [...dxfFileCache],
+    layerInfo: [...dxfLayerInfoCache],
+    reading: { overrides, fileUnits, unitChoices },
+  };
 }
 
-/** Applies a snapshot into nestStore/sheetStore/geometryCache/holesCache/bendLinesCache — the one place both undo/redo and file-load restore through. */
+/** Applies a snapshot into nestStore/sheetStore/geometryCache/holesCache/bendLinesCache and the uploaded-file caches — the one place both undo/redo and file-load restore through. */
 function restoreSnapshot(snapshot: Snapshot): void {
   geometryCache.clear();
   holesCache.clear();
@@ -88,19 +107,14 @@ function restoreSnapshot(snapshot: Snapshot): void {
   }
   useNestStore.getState().restoreParts(snapshot.parts);
   useSheetStore.getState().updateSheet(snapshot.sheet);
-  useLayerOverridesStore.getState().restoreUnitChoices(snapshot.unitChoices);
-  // The Import step lists uploaded files from `dxfFileCache` and "Apply Layer
-  // Rules" re-parses it — a file whose parts this restore removed (undoing
-  // its import) must leave both, or it lingers and its parts come back.
-  const restoredFiles = new Set(snapshot.parts.map((p) => p.sourceFileName));
-  let pruned = false;
-  for (const name of [...dxfFileCache.keys()]) {
-    if (restoredFiles.has(name)) continue;
-    dxfFileCache.delete(name);
-    dxfLayerInfoCache.delete(name);
-    pruned = true;
-  }
-  if (pruned) useLayerOverridesStore.getState().setDetectedLayers(mergeLayerInfo(dxfLayerInfoCache));
+  // The Import step lists files from `dxfFileCache` and Apply Layer Rules
+  // re-reads it: an undone import must leave it, and the files an undone
+  // Quick-Load or Clear all replaced must come back.
+  dxfFileCache.clear();
+  for (const [name, contents] of snapshot.files) dxfFileCache.set(name, contents);
+  dxfLayerInfoCache.clear();
+  for (const [name, layers] of snapshot.layerInfo) dxfLayerInfoCache.set(name, layers);
+  useLayerOverridesStore.getState().restoreLayerChoices({ ...snapshot.reading, detectedLayers: mergeLayerInfo(dxfLayerInfoCache) });
 }
 
 function snapshotToFile(snapshot: Snapshot, projectName: string): RapidToolNestFile {
@@ -147,7 +161,16 @@ function fileToSnapshot(file: RapidToolNestFile): Snapshot {
     stripWidth: stripWidth ?? DEFAULT_SHEET.stripWidth,
     stripLength: stripLength ?? null,
   };
-  return { parts, outlines, holes, bendLines, sheet: { ...stock, ...sheet, ...stockSheetSize(sheet, preTightenSize) }, unitChoices: {} };
+  return {
+    parts,
+    outlines,
+    holes,
+    bendLines,
+    sheet: { ...stock, ...sheet, ...stockSheetSize(sheet, preTightenSize) },
+    files: [],
+    layerInfo: [],
+    reading: { overrides: {}, fileUnits: {}, unitChoices: {} },
+  };
 }
 
 export function useProjectSession() {
@@ -175,6 +198,10 @@ export function useProjectSession() {
   // history entry, or undo would immediately re-push what it just popped.
   const isRestoringRef = useRef(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const cancelPendingRecord = () => {
+    clearTimeout(debounceRef.current);
+    debounceRef.current = undefined;
+  };
 
   const fileSession = useFileSession<RapidToolNestFile>({
     fileType: {
@@ -197,20 +224,12 @@ export function useProjectSession() {
       } finally {
         isRestoringRef.current = false;
       }
-      // A saved project file doesn't carry raw DXF content or import
-      // warnings (restoreSnapshot's own doc comment: parts/outlines/holes/
-      // bendLines/sheet only) — so without this, opening a different
-      // project left whatever the Import step was showing before (stale
-      // warnings, a now-irrelevant dxfFileCache/layer-override state) on
-      // screen, same bug class AppHeader.tsx's Reset/New-file actions
-      // already guard against for exactly this reason. Deliberately not
-      // inside restoreSnapshot itself — undo/redo also calls that, and
-      // undoing an unrelated quantity/sheet edit should not wipe an
-      // import warning that's still accurate.
-      dxfFileCache.clear();
-      dxfLayerInfoCache.clear();
-      useLayerOverridesStore.getState().resetOverrides();
+      // A project file carries no DXF, so the restore above emptied the
+      // uploaded files and layer rules; the Import step's messages are about
+      // those files, so they go too. Not inside restoreSnapshot: undoing an
+      // unrelated quantity or sheet edit must keep a warning that's still accurate.
       useImportMessagesStore.getState().clearMessages();
+      cancelPendingRecord();
       history.reset(takeSnapshot());
       refreshFlags();
     },
@@ -221,14 +240,22 @@ export function useProjectSession() {
   });
 
   useEffect(() => {
+    const record = () => {
+      // A read sets the layer rules or units it reads with before its parts
+      // land: a snapshot now would pair those with the parts from before.
+      if (useDxfReadingStore.getState().reading) {
+        debounceRef.current = setTimeout(record, HISTORY_DEBOUNCE_MS);
+        return;
+      }
+      debounceRef.current = undefined;
+      history.push(takeSnapshot());
+      refreshFlags();
+    };
     const onDocumentChanged = () => {
       if (isRestoringRef.current) return;
       fileSessionRef.current.markDirty();
       clearTimeout(debounceRef.current);
-      debounceRef.current = setTimeout(() => {
-        history.push(takeSnapshot());
-        refreshFlags();
-      }, HISTORY_DEBOUNCE_MS);
+      debounceRef.current = setTimeout(record, HISTORY_DEBOUNCE_MS);
     };
 
     const unsubParts = useNestStore.subscribe((state) => state.parts, onDocumentChanged);
@@ -241,8 +268,17 @@ export function useProjectSession() {
     };
   }, [history, refreshFlags]);
 
+  // An undo or redo pressed before an edit's record landed records the edit
+  // first: otherwise the undo skips it, and the late record wipes the redo steps.
+  const recordPending = useCallback(() => {
+    if (debounceRef.current === undefined) return;
+    cancelPendingRecord();
+    history.push(takeSnapshot());
+  }, [history]);
+
   const undo = useCallback(() => {
     if (useDxfReadingStore.getState().reading) return;
+    recordPending();
     const snapshot = history.undo();
     if (snapshot) {
       isRestoringRef.current = true;
@@ -251,10 +287,11 @@ export function useProjectSession() {
       fileSessionRef.current.markDirty();
     }
     refreshFlags();
-  }, [history, refreshFlags]);
+  }, [history, refreshFlags, recordPending]);
 
   const redo = useCallback(() => {
     if (useDxfReadingStore.getState().reading) return;
+    recordPending();
     const snapshot = history.redo();
     if (snapshot) {
       isRestoringRef.current = true;
@@ -263,10 +300,11 @@ export function useProjectSession() {
       fileSessionRef.current.markDirty();
     }
     refreshFlags();
-  }, [history, refreshFlags]);
+  }, [history, refreshFlags, recordPending]);
 
   /** Clears undo history and detaches the open file — for a full session Reset, so it can't silently overwrite a saved file with an empty project on the next autosave tick. */
   const clearHistoryAndFile = useCallback(async () => {
+    cancelPendingRecord();
     history.clear();
     history.reset(takeSnapshot());
     refreshFlags();

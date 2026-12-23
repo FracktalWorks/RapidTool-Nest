@@ -270,13 +270,9 @@ export function ImportStepContent() {
     }
 
     // Live store read, not a closure-captured hook value: `LayerMappingCard`
-    // calls this via a `setTimeout(() => onReparse(), 0)` indirection (to let
-    // its own state-setting call land first), which means the `onReparse`
-    // reference it invokes was captured at ITS last render — i.e. from
-    // *before* the very store update that triggered this call. Reading the
-    // store directly here is what actually guarantees this reparse sees the
-    // change that triggered it, independent of how many renders have or
-    // haven't happened yet.
+    // calls this right after changing the rules, through an `onReparse`
+    // captured at its last render, before that change. Reading the store
+    // here is what guarantees this reparse sees the change that triggered it.
     const { overrides: currentOverrides, unitChoices } = useLayerOverridesStore.getState();
     const files = [...dxfFileCache.entries()];
     const outcomes: { fileName: string; outcome: Extract<DxfReadOutcome, { status: 'parsed' | 'failed' }> }[] = [];
