@@ -43,13 +43,7 @@ interface LayerOverridesState {
   chooseUnits: (fileName: string, unit: DxfLengthUnit) => void;
   /** Forgets everything known about these files' units — for a removed file, or a re-uploaded one, which starts from what it states. */
   clearUnitChoices: (fileNames: Iterable<string>) => void;
-  /**
-   * Puts back the choices an undo/redo snapshot was taken with, so a later
-   * re-read doesn't silently re-apply a choice the user undid, and the list
-   * shows the units the restored outlines are actually in.
-   */
-  restoreUnitChoices: (choices: Record<string, DxfLengthUnit>) => void;
-  /** Puts back what `currentLayerChoices` returned — for a re-read that was cancelled or stopped, which leaves the parts as they were. */
+  /** Puts back what `currentLayerChoices` returned — for a re-read that was cancelled or stopped, which leaves the parts as they were — or what an undo/redo snapshot was taken with. */
   restoreLayerChoices: (choices: LayerChoices) => void;
   resetOverrides: () => void;
 }
@@ -84,16 +78,6 @@ export const useLayerOverridesStore = create<LayerOverridesState>((set) => ({
         delete fileUnits[name];
       }
       return { unitChoices, fileUnits };
-    }),
-  restoreUnitChoices: (choices) =>
-    set((state) => {
-      const fileUnits = { ...state.fileUnits };
-      for (const [name, units] of Object.entries(fileUnits)) {
-        if (units.stated) continue;
-        const chosen = choices[name];
-        fileUnits[name] = { stated: false, unit: chosen ?? 'mm', chosen: chosen !== undefined };
-      }
-      return { unitChoices: { ...choices }, fileUnits };
     }),
   restoreLayerChoices: ({ overrides, detectedLayers, fileUnits, unitChoices }) => set({ overrides, detectedLayers, fileUnits, unitChoices }),
   resetOverrides: () =>
