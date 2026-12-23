@@ -4,9 +4,7 @@ Nest is a static web app: Vite builds it into `dist/`, and Cloudflare Pages serv
 
 ## How a release goes out
 
-**Until the one-time switch below ("Switching production to the `release` branch") is done, production still builds from `main`, and every merge goes live.** After it:
-
-Merging to `main` does not reach customers. `main` deploys to **staging**, `https://main.rapidtool-nest.pages.dev`. Production is the `release` branch, and it only moves forward to a `main` commit that has been checked.
+Since 2026-12-23 (Metorite #1519) merging to `main` does not reach customers. `main` deploys to **staging**, `https://main.rapidtool-nest.pages.dev`. Production is the `release` branch, and it only moves forward to a `main` commit that has been checked.
 
 1. Merge to `main`. CI (`.github/workflows/ci.yml`) runs on the pull request and again on the push to `main`; the release gate reads the push run's checks on that commit: the typecheck, lint, unit tests, the real-DXF suite, and the browser tests in all three engines.
 2. Cloudflare Pages builds `main` as a preview and serves it at the staging address.
@@ -30,7 +28,7 @@ Release from a quiet `main`: staging always serves `main`'s newest build, so the
 | Setting | Value |
 |---|---|
 | Project | `rapidtool-nest` (Cloudflare dashboard → Workers & Pages) |
-| Production branch | `release` (before #1519's switch: `main`) |
+| Production branch | `release` (since 2026-12-23; `main` before #1519) |
 | Preview branches | All non-production branches: `main` is staging, and every pull request gets its own preview |
 | Build command | `npm run build` |
 | Build output directory | `dist` |
@@ -53,7 +51,7 @@ Set these under Settings → Environment variables → **Production**:
 
 ### Switching production to the `release` branch (one-time, Metorite #1519)
 
-The repo side (`npm run release`, the commit stamp, `--expect-commit`) is in place. The switch itself is done by a member:
+Done on 2026-12-23: steps 1 and 4 from the repo, steps 2 and 3 by a member in the dashboard. Kept as the record of how it was set up:
 
 1. Create `release` at the commit production serves now: `git push origin <that sha>:refs/heads/release`. Find the sha in the Pages dashboard (Deployments → the current production deployment). Builds made before #1519 carry no commit stamp, so `npm run check:deploy`'s "page names its commit" shows it only from the first stamped production build on.
 2. In the Pages project → Settings → Builds & deployments, set **Production branch** to `release`. `main` then builds as a preview at `https://main.rapidtool-nest.pages.dev`.
@@ -65,16 +63,13 @@ The repo side (`npm run release`, the commit stamp, `--expect-commit`) is in pla
 
 Every pull request gets a preview at `https://<hash>.rapidtool-nest.pages.dev`, plus a branch alias. The suite's sign-in cookie lives on `.appliedadditive.com`, so it never reaches a `pages.dev` address. A preview built with sign-in on sends you to Portal and can never come back signed in.
 
-As of 2026-12-15 the **Preview** environment has no variables set. Its builds call `http://localhost:3000` and require sign-in, so a preview can't be used. Check with:
+Since 2026-12-23 the **Preview** environment has its variables, with sign-in off (`VITE_DISABLE_AUTH=true`, decided 2026-12-22), so previews and staging open without signing in, and anyone who finds a preview URL can use that build. Check one with:
 
 ```bash
 npm run check:deploy -- --url https://<hash>.rapidtool-nest.pages.dev --preview
 ```
 
-Staging (`main`'s preview) has the same problem, and `npm run release` checks staging with `--preview`, so the Preview environment needs its variables before the first release. Choose one:
-
-- **Previews without sign-in.** Set `VITE_DISABLE_AUTH=true` (and the two URLs above) under the Preview environment. Anyone who finds a preview URL can then use that build.
-- **Previews behind Cloudflare Access.** The same variables, plus a Cloudflare Access policy on `*.rapidtool-nest.pages.dev`, so only the team can open previews. `check:deploy` can't sign in to Access, so the policy would have to leave `main.rapidtool-nest.pages.dev` open, or the staging check in `npm run release` fails.
+`npm run release` checks staging the same way. To keep previews to the team instead, add a Cloudflare Access policy on `*.rapidtool-nest.pages.dev`; `check:deploy` can't sign in to Access, so the policy would have to leave `main.rapidtool-nest.pages.dev` open, or the staging check in `npm run release` fails.
 
 ## Domain, HTTPS and sign-in
 
