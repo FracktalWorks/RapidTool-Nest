@@ -60,12 +60,22 @@ const CASES: Case[] = [
   { file: 'dxf/openscad_export.dxf', parts: 5, holes: 5, warnings: {} },
   { file: 'dxf/polyfacemesh.dxf', parts: 1, holes: 1, warnings: {} },
   // The circle is on a paper-space layout: only the model-space square is a part.
+  // A section profile drawn only as one hatch (67 line edges and an arc): no outline of its own.
+  { file: 'dxf/testHatch.dxf', parts: 1, holes: 0, warnings: { 'hatch-outlines': 1, 'units-unstated': 1 } },
   { file: 'dxf/testModelPaperSpace.dxf', parts: 1, holes: 0, warnings: { 'paper-space': 1 }, mentions: ['Left out 1 entity'] },
   { file: 'dxf-parser/arcs-as-splines.dxf', parts: 2, holes: 0, warnings: { 'open-contour': 1 } },
   { file: 'dxf-parser/polylines.dxf', parts: 8, holes: 4, warnings: {} },
   // Viewport frames drawn in paper space; the two model-space polylines are open.
   { file: 'ezdxf/VP4.dxf', parts: 0, holes: 0, warnings: { 'open-contour': 2, 'paper-space': 1 }, mentions: ['Left out 16 entities'] },
   { file: 'ezdxf/hatch_issues.dxf', parts: 4, holes: 4, warnings: {} },
+  // Two fill-only regions meeting along an arc, with clockwise arc edges stored by mirrored angles.
+  { file: 'ezdxf/clockwise_arcs_hatch.dxf', parts: 2, holes: 0, warnings: { 'hatch-outlines': 1 } },
+  // Fills over drawn outlines with an ellipse edge and a spline edge (whose fit data loses the next lines' starts in the dxf package).
+  { file: 'ezdxf/hatches_2.dxf', parts: 2, holes: 0, warnings: {} },
+  // A fill with a box round its text: the box adds no hole (the one hole is the drawn island).
+  { file: 'ezdxf/hatch_text_box_in_fill.dxf', parts: 1, holes: 1, warnings: {} },
+  // Fills over squares, in blocks inserted scaled and turned, and seven squares drawn only as fills.
+  { file: 'ezdxf/transform_hatch_pattern.dxf', parts: 19, holes: 0, warnings: { 'hatch-outlines': 1 } },
   // BricsCAD: arrays of arrow blocks (open lines) in six frames.
   { file: 'ezdxf/insert_bricscad_level_1.dxf', parts: 6, holes: 0, warnings: { 'open-contour': 10, 'more-open-contours': 1 } },
   // AutoCAD 2018: an empty polyface mesh made the whole file fail to import.
@@ -90,6 +100,7 @@ function warningKind(w: string): string {
   if (/^Open contour/.test(w)) return 'open-contour';
   if (/^…and \d+ more open contour/.test(w)) return 'more-open-contours';
   if (/^Closed \d+ gap/.test(w)) return 'gaps-closed';
+  if (/^Read \d+ outlines? from (a )?HATCH fills?:/.test(w)) return 'hatch-outlines';
   if (/duplicate outline/.test(w)) return 'duplicate-outlines';
   if (/lying along an outline/.test(w)) return 'overlapping-lines';
   if (/degenerate loop/.test(w)) return 'degenerate';

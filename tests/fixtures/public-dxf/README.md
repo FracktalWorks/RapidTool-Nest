@@ -41,11 +41,16 @@ The writer is read from the file's own header or comment where it names one; oth
 | `dxf/issue42.dxf` | AutoCAD R12 (AC1009) | Panel with 14 holes, dimensions and an insert |
 | `dxf/openscad_export.dxf` | OpenSCAD | Outlines as LINE segments; thin rings |
 | `dxf/polyfacemesh.dxf` | AC1015 | Polyface mesh outline |
+| `dxf/testHatch.dxf` | AC1032, no units | A profile drawn only as a hatch fill |
 | `dxf/testModelPaperSpace.dxf` | AC1032 | A circle on a paper-space layout |
 | `dxf-parser/arcs-as-splines.dxf` | no header | Arcs written as splines |
 | `dxf-parser/polylines.dxf` | no header | Lettering as polylines with holes |
 | `ezdxf/VP4.dxf` | AC1027, metres | Viewport frames in paper space only |
 | `ezdxf/hatch_issues.dxf` | AC1032, metres | Rings with hatch fills |
+| `ezdxf/clockwise_arcs_hatch.dxf` | ezdxf (AC1027), metres | Two regions drawn only as fills, with clockwise arc edges |
+| `ezdxf/hatches_2.dxf` | AC1032, inches | Fills over drawn outlines, with ellipse and spline edges |
+| `ezdxf/hatch_text_box_in_fill.dxf` | AC1027, metres | A fill with a box round its text |
+| `ezdxf/transform_hatch_pattern.dxf` | ezdxf (AC1027), metres | Fills in blocks inserted scaled and turned; squares drawn only as fills |
 | `ezdxf/insert_bricscad_level_1.dxf` | BricsCAD (AC1027) | Nested inserts of open arrow blocks |
 | `ezdxf/uncommon.dxf` | AutoCAD (AC1032) | An empty polyface mesh, MESH, 3DSOLID and SOLID beside ordinary parts |
 | `three-dxf/demo.dxf` | AutoCAD (AC1032) | Splines, SOLID fills, text and open curves |
