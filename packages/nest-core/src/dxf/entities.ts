@@ -22,12 +22,14 @@
  * transforms applied afterwards in the package's own order.
  */
 import { toPolylines } from 'dxf';
-import type { DxfBlock, DxfEntity, DxfLayer, DxfParsed, DxfPoint, DxfTransform, Helper } from 'dxf';
+import type { DxfBlock, DxfEntity, DxfHatchEdge, DxfHatchLoop, DxfLayer, DxfParsed, DxfPoint, DxfTransform, Helper } from 'dxf';
 
 export interface EntityPolyline {
   vertices: [number, number][];
   /** The layer's table entry (for its linetype), or just its name when the file never declared the layer. */
   layer?: DxfLayer;
+  /** Set on a HATCH boundary loop (closed): which hatch it bounds, numbered from 1, so the parser can tell a hatch's islands from another hatch. */
+  hatchId?: number;
 }
 
 export interface EntityReadReport {
@@ -219,8 +221,144 @@ function relativeToBase(entity: DxfEntity, baseX: number, baseY: number): DxfEnt
       e.controlPoints?.forEach(shift);
       e.fitPoints?.forEach(shift);
       break;
+    case 'HATCH':
+      for (const edge of (e.boundary?.loops ?? []).flatMap((l) => l.entities)) {
+        edge.points?.forEach(shift);
+        shift(edge.start);
+        shift(edge.end);
+        shift(edge.center);
+        edge.controlPoints?.points.forEach(shift);
+      }
+      break;
   }
   return e;
+}
+
+/** Group 92 flag: a loop the CAD program drew round text inside the fill, not a shape. */
+const HATCH_TEXT_BOX = 8;
+
+const degreesToRadians = (d: number): number => (d * Math.PI) / 180;
+
+/** An ellipse edge's angles are measured on the ellipse from its major axis; the package's ELLIPSE takes the parameter that reaches them. */
+const ellipseParameter = (angleDeg: number, ratio: number): number => {
+  const a = degreesToRadians(angleDeg);
+  return Math.atan2(Math.sin(a) / ratio, Math.cos(a));
+};
+
+/**
+ * One boundary edge as an entity the package draws, and whether its points
+ * then run backwards along the path. A clockwise arc or ellipse edge stores
+ * its angles as 360° minus the real ones, start and end swapped (ezdxf's
+ * ArcEdge and EllipseEdge load_tags), so it is drawn counter-clockwise
+ * between those and reversed. Ellipse edge angles are real angles. Null for an edge it can't draw: an unknown
+ * type, or a rational spline, whose weights the package keeps only the last of.
+ */
+function hatchEdgeEntity(edge: DxfHatchEdge): { entity: DxfEntity; reversed: boolean } | null {
+  switch (edge.type) {
+    case 'POLYLINE':
+      return { entity: { type: 'LWPOLYLINE', vertices: edge.points ?? [], closed: true }, reversed: false };
+    case 'LINE':
+      return { entity: { type: 'LINE', start: edge.start, end: edge.end }, reversed: false };
+    case 'ARC':
+    case 'ELLIPSE': {
+      const ccw = edge.counterClockWise === true;
+      const [from, to] = ccw ? [edge.startAngle!, edge.endAngle!] : [-edge.endAngle!, -edge.startAngle!];
+      const centre = { x: edge.center?.x, y: edge.center?.y };
+      if (edge.type === 'ARC') {
+        return { entity: { type: 'ARC', ...centre, r: edge.radius, startAngle: degreesToRadians(from), endAngle: degreesToRadians(to) }, reversed: !ccw };
+      }
+      const ratio = edge.minor!;
+      if (!(ratio > 0)) return null;
+      const start = ellipseParameter(from, ratio);
+      // atan2 folds a whole turn to nothing: a full ellipse edge (0° to 360°) keeps its turn.
+      const fullTurn = to !== from && (to - from) % 360 === 0;
+      const end = fullTurn ? start + TURN : ellipseParameter(to, ratio);
+      return { entity: { type: 'ELLIPSE', ...centre, majorX: edge.major?.x, majorY: edge.major?.y, axisRatio: ratio, startAngle: start, endAngle: end }, reversed: !ccw };
+    }
+    case 'SPLINE':
+      if (edge.rational) return null;
+      return { entity: { type: 'SPLINE', degree: edge.degree, knots: edge.knots?.knots ?? [], controlPoints: edge.controlPoints?.points ?? [] }, reversed: false };
+    default:
+      return null;
+  }
+}
+
+type HatchProblem = 'nonNumeric' | 'missingValues' | 'tooLarge' | 'unreadable' | 'highDegree' | 'truncated';
+
+/**
+ * Draws one boundary path: each edge on its own through the package, in path
+ * order, joined end to start. Each edge must start where the one before ended
+ * and the last end where the first began, to within a millionth of the loop's
+ * size: an edge read the wrong way round misses by about its own size, so the
+ * loop is refused instead of cutting a different shape.
+ */
+function drawHatchLoop(loop: DxfHatchLoop, tables: DxfParsed['tables'], budget: { left: number }, points: { left: number }): [number, number][] | HatchProblem {
+  budget.left -= loop.entities.length;
+  if (budget.left < 0) return 'truncated';
+  const pieces: [number, number][][] = [];
+  let afterSpline = false;
+  for (const edge of loop.entities) {
+    // The package's reader takes a spline edge's fit-data count (group 97) for
+    // the loop's last group and stops reading edge starts: every LINE after it
+    // in the loop starts at exactly (0, 0) (ezdxf's hatches_2.dxf). The parsed
+    // spline doesn't say whether it had fit data, so any LINE after a spline
+    // that starts at exactly (0, 0) is taken to start where the edge before it
+    // ended — where a path's edges start anyway, so only a lost start changes.
+    const lostStart = afterSpline && edge.type === 'LINE' && edge.start?.x === 0 && edge.start?.y === 0 && pieces.length > 0;
+    if (edge.type === 'SPLINE') afterSpline = true;
+    const previousEnd = pieces.length > 0 ? pieces[pieces.length - 1][pieces[pieces.length - 1].length - 1] : undefined;
+    const drawable = hatchEdgeEntity(lostStart && previousEnd ? { ...edge, start: { x: previousEnd[0], y: previousEnd[1] } } : edge);
+    if (!drawable) return 'unreadable';
+    const { entity, reversed } = drawable;
+    if (entity.type === 'SPLINE' && entity.degree !== undefined && entity.degree > MAX_SPLINE_DEGREE) return 'highDegree';
+    if (hasNonFiniteGeometry(entity)) return 'nonNumeric';
+    if (missingRequiredValue(entity)) return 'missingValues';
+    if (angleTooLarge(entity)) return 'unreadable';
+    let drawnPoints: [number, number][];
+    try {
+      drawnPoints = toPolylines({ entities: [anglesWithinOneTurn(entity)], blocks: [], tables, header: {} }).polylines[0]?.vertices ?? [];
+    } catch {
+      return 'unreadable';
+    }
+    if (drawnPoints.length === 0) return 'unreadable';
+    // Counted per edge, so one huge edge stops here rather than after the whole hatch is drawn.
+    points.left -= drawnPoints.length;
+    if (points.left < 0) return 'truncated';
+    pieces.push(reversed ? drawnPoints.slice().reverse() : drawnPoints);
+  }
+  const all = pieces.flat();
+  if (all.length < 3) return 'unreadable';
+  let size = 0;
+  for (const [x, y] of all) size = Math.max(size, Math.abs(x - all[0][0]), Math.abs(y - all[0][1]));
+  const tolerance = Math.max(1e-9, size * 1e-6);
+  const meets = (a: [number, number], b: [number, number]) => Math.abs(a[0] - b[0]) <= tolerance && Math.abs(a[1] - b[1]) <= tolerance;
+  const vertices: [number, number][] = pieces[0].slice();
+  for (const piece of pieces.slice(1)) {
+    if (!meets(vertices[vertices.length - 1], piece[0])) return 'unreadable';
+    // A loop, not push(...piece): an edge of a few hundred thousand points overflows the argument list.
+    for (let i = 1; i < piece.length; i++) vertices.push(piece[i]);
+  }
+  if (!meets(vertices[vertices.length - 1], vertices[0])) return 'unreadable';
+  vertices[vertices.length - 1] = vertices[0];
+  return vertices;
+}
+
+/**
+ * A HATCH's boundary paths as closed outlines, before the insert transforms.
+ * All or nothing: one path that can't be drawn would leave a hole out of a
+ * part, or a part out of its holes. A z = -1 extrusion mirrors X, as the
+ * package does for an ARC.
+ */
+function drawHatch(e: DxfEntity, tables: DxfParsed['tables'], budget: { left: number }, pointsLeft: number): [number, number][][] | HatchProblem {
+  const loops: [number, number][][] = [];
+  const points = { left: pointsLeft };
+  for (const loop of e.boundary?.loops ?? []) {
+    if (((loop.type ?? 0) & HATCH_TEXT_BOX) !== 0 || loop.entities.length === 0) continue;
+    const drawn = drawHatchLoop(loop, tables, budget, points);
+    if (typeof drawn === 'string') return drawn;
+    loops.push(e.extrusionDir?.z === -1 ? drawn.map(([x, y]) => [-x, y]) : drawn);
+  }
+  return loops;
 }
 
 interface Leaf {
@@ -368,12 +506,54 @@ export function readEntityPolylines(helper: Helper, contents: string): { polylin
   const report: EntityReadReport = { unsupported: unparsedEntityTypes(contents), unreadable: new Map(), nonNumeric: new Map(), missingValues: new Map(), tooLarge: new Map(), missingBlocks: new Set(), tooDeep: 0, truncated: false, highDegreeSplines: 0, paperSpace: 0 };
   const blocks = new Map((parsed.blocks ?? []).map((b) => [b.name, b]));
   const leaves: Leaf[] = [];
-  expand(parsed.entities ?? [], blocks, [], undefined, 0, leaves, report, { left: MAX_EXPANDED_ENTITIES }, new Map());
+  // Shared with the hatch edges below: a few HATCHes of millions of edges cost as much as that many entities.
+  const budget = { left: MAX_EXPANDED_ENTITIES };
+  expand(parsed.entities ?? [], blocks, [], undefined, 0, leaves, report, budget, new Map());
 
   const layerTable = parsed.tables?.layers ?? {};
   const polylines: EntityPolyline[] = [];
   let points = 0;
+  let hatchCount = 0;
+  const layerOf = (name: string | undefined): DxfLayer | undefined => (name === undefined ? undefined : (layerTable[name] ?? { name }));
   for (const { entity, transforms } of leaves) {
+    if (entity.type === 'HATCH') {
+      const drawn = drawHatch(entity, parsed.tables, budget, MAX_OUTLINE_POINTS - points);
+      // Past the budget this hatch is left out, but the entities already expanded are still drawn.
+      if (drawn === 'truncated') {
+        report.truncated = true;
+        continue;
+      }
+      if (drawn === 'highDegree') {
+        report.highDegreeSplines++;
+        continue;
+      }
+      if (typeof drawn === 'string') {
+        count(report[drawn], 'HATCH');
+        continue;
+      }
+      // A hatch with only text-box paths fills nothing of its own.
+      if (drawn.length === 0) {
+        count(report.unsupported, 'HATCH');
+        continue;
+      }
+      const loops = drawn.map((loop) => applyTransforms(loop, transforms));
+      if (loops.some((loop) => loop.some(([x, y]) => isInfinite(x) || isInfinite(y)))) {
+        count(report.tooLarge, 'HATCH');
+        continue;
+      }
+      if (loops.some((loop) => loop.some(([x, y]) => !Number.isFinite(x) || !Number.isFinite(y)))) {
+        count(report.unreadable, 'HATCH');
+        continue;
+      }
+      points += loops.reduce((n, loop) => n + loop.length, 0);
+      if (points > MAX_OUTLINE_POINTS) {
+        report.truncated = true;
+        break;
+      }
+      hatchCount++;
+      for (const vertices of loops) polylines.push({ vertices, layer: layerOf(entity.layer), hatchId: hatchCount });
+      continue;
+    }
     if (entity.type === 'SPLINE' && entity.degree !== undefined && entity.degree > MAX_SPLINE_DEGREE) {
       report.highDegreeSplines++;
       continue;
@@ -415,8 +595,7 @@ export function readEntityPolylines(helper: Helper, contents: string): { polylin
       report.truncated = true;
       break;
     }
-    const name = entity.layer;
-    polylines.push({ vertices, layer: name === undefined ? undefined : (layerTable[name] ?? { name }) });
+    polylines.push({ vertices, layer: layerOf(entity.layer) });
   }
   return { polylines, report };
 }
@@ -438,7 +617,7 @@ export function entityReportWarnings(report: EntityReadReport, partsFound: boole
     const total = unsupported.reduce((a, [, n]) => a + n, 0);
     warnings.push(
       `Skipped ${list} ${total === 1 ? 'entity' : 'entities'}: only lines, arcs, circles, ellipses, splines and polylines are read as part outlines ` +
-        '(3D solids, meshes, fills and multilines have no flat outline to cut). If one of these is a part, export it as a 2D flat pattern.',
+        '(3D solids, meshes and multilines have no flat outline to cut, nor does a fill with nothing but text in it). If one of these is a part, export it as a 2D flat pattern.',
     );
   }
   for (const [type, n] of report.unreadable) {

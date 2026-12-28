@@ -108,7 +108,7 @@ import { Helper } from 'dxf';
 import type { DxfLayer } from 'dxf';
 import type { BendDirection, BendLine, Part, Point, Polygon } from '../types';
 import { area, boundingBox, boundingBoxMin, pointInPolygon } from '../geometry/polygon';
-import { entityReportWarnings, readEntityPolylines, type EntityReadReport } from './entities';
+import { entityReportWarnings, readEntityPolylines, type EntityPolyline, type EntityReadReport } from './entities';
 import {
   COMMON_CUT_LAYER_NAME,
   REMNANT_CUT_LAYER_NAME,
@@ -614,6 +614,152 @@ function removeDuplicateLoops<T extends { polygon: Polygon }>(loops: T[], tolera
     kept.push(loop);
   }
   return { kept, removed };
+}
+
+/**
+ * How far a HATCH boundary may sit from the drawn outline it fills, as a
+ * share of the loop's diagonal. Both are tessellated, and not alike: a fill's
+ * polyline path draws its arcs from bulges, a drawn ARC in 5° steps from its
+ * own start, so a vertex of one can sit a chord's sagitta off the other (0.05%
+ * of the diagonal measured on ezdxf's hatches_1.dxf). That holds for the 5°
+ * steps the package draws arcs in; a coarser tessellation would need more.
+ */
+const HATCH_MATCH_FRACTION = 0.001;
+
+/** A shape covering more grid cells than this is kept aside and checked against everything, so one huge outline doesn't fill the grid. */
+const MAX_GRID_CELLS_PER_SHAPE = 4096;
+
+/** An outline as the hatch checks compare against it. */
+interface Shape {
+  polygon: Polygon;
+  box: LoopBbox;
+}
+
+function shapeOf(polygon: Polygon): Shape {
+  return { polygon, box: loopBbox(polygon) };
+}
+
+function hatchTolerance(box: LoopBbox): number {
+  return Math.max(JOIN_TOLERANCE_MM, HATCH_MATCH_FRACTION * Math.hypot(box.maxX - box.minX, box.maxY - box.minY));
+}
+
+/** Whether two outlines are one shape: the same box, and every vertex of each on the other's outline, to within `tolerance`. */
+function sameShape(a: Shape, b: Shape, tolerance: number): boolean {
+  return (
+    Math.abs(a.box.minX - b.box.minX) <= tolerance &&
+    Math.abs(a.box.minY - b.box.minY) <= tolerance &&
+    Math.abs(a.box.maxX - b.box.maxX) <= tolerance &&
+    Math.abs(a.box.maxY - b.box.maxY) <= tolerance &&
+    a.polygon.every((p) => onLoopBoundary(p, b.polygon, tolerance)) &&
+    b.polygon.every((p) => onLoopBoundary(p, a.polygon, tolerance))
+  );
+}
+
+/**
+ * Shapes bucketed by a grid over their boxes, so each hatch check visits only
+ * the shapes near it: with thousands of small fills, testing every pair runs
+ * into billions. The cell is the median shape size.
+ */
+class ShapeGrid<T extends Shape> {
+  private readonly cells = new Map<string, T[]>();
+  private readonly large: T[] = [];
+  private readonly size: number;
+
+  constructor(private readonly shapes: T[]) {
+    const sizes = shapes.map((s) => Math.max(s.box.maxX - s.box.minX, s.box.maxY - s.box.minY)).sort((a, b) => a - b);
+    this.size = Math.max(sizes[Math.floor(sizes.length / 2)] ?? 1, 1e-6);
+    for (const shape of shapes) {
+      const r = this.range(shape.box, 0);
+      if ((r.x1 - r.x0 + 1) * (r.y1 - r.y0 + 1) > MAX_GRID_CELLS_PER_SHAPE) {
+        this.large.push(shape);
+        continue;
+      }
+      for (let x = r.x0; x <= r.x1; x++) {
+        for (let y = r.y0; y <= r.y1; y++) {
+          const key = `${x},${y}`;
+          const cell = this.cells.get(key);
+          if (cell) cell.push(shape);
+          else this.cells.set(key, [shape]);
+        }
+      }
+    }
+  }
+
+  private range(box: LoopBbox, margin: number) {
+    return {
+      x0: Math.floor((box.minX - margin) / this.size),
+      x1: Math.floor((box.maxX + margin) / this.size),
+      y0: Math.floor((box.minY - margin) / this.size),
+      y1: Math.floor((box.maxY + margin) / this.size),
+    };
+  }
+
+  /** The shapes whose boxes may come within `margin` of `box`. */
+  near(box: LoopBbox, margin: number): T[] {
+    const r = this.range(box, margin);
+    if ((r.x1 - r.x0 + 1) * (r.y1 - r.y0 + 1) > MAX_GRID_CELLS_PER_SHAPE) return this.shapes;
+    const found = new Set<T>(this.large);
+    for (let x = r.x0; x <= r.x1; x++) {
+      for (let y = r.y0; y <= r.y1; y++) for (const shape of this.cells.get(`${x},${y}`) ?? []) found.add(shape);
+    }
+    return [...found];
+  }
+}
+
+/** The two boxes' overlap grown by `margin`, or null where they don't meet. */
+function overlapOf(a: LoopBbox, b: LoopBbox, margin: number): LoopBbox | null {
+  const o = { minX: Math.max(a.minX, b.minX) - margin, minY: Math.max(a.minY, b.minY) - margin, maxX: Math.min(a.maxX, b.maxX) + margin, maxY: Math.min(a.maxY, b.maxY) + margin };
+  return o.minX > o.maxX || o.minY > o.maxY ? null : o;
+}
+
+/**
+ * Whether `a` reaches inside `b` farther than `depth` from its outline,
+ * judged at `a`'s vertices and at quarters along its edges within `box`
+ * (two bars crossing as a plus sign have no vertex inside each other, but
+ * their edges' middles are). Only points in the overlap are tested, so a big
+ * outline doesn't cost its every point against every point of another.
+ */
+function reachesInsideWithin(a: Polygon, b: Polygon, box: LoopBbox, depth: number): boolean {
+  for (let i = 0; i < a.length; i++) {
+    const p = a[i];
+    const q = a[(i + 1) % a.length];
+    for (const t of [0, 0.25, 0.5, 0.75]) {
+      const s = { x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t };
+      if (s.x < box.minX || s.x > box.maxX || s.y < box.minY || s.y > box.maxY) continue;
+      if (pointInPolygon(s, b) && !onLoopBoundary(s, b, depth)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether a fill-only outline is clear to read as a part: it neither
+ * overlaps nor surrounds any drawn outline, nor reaches into another hatch's
+ * fill. A fill inside a drawn part, or inside another fill, can mark an area
+ * of it (a label, a zone), and read as an outline it would become a hole cut
+ * out of the part; one round drawn outlines can be a background, and would
+ * turn the parts into its holes. Those are left out, with a warning, rather
+ * than guessed at. A hatch's own islands are its holes, so loops of one hatch
+ * aren't tested against each other. Every outline counts as the solid it
+ * bounds: a fill or drawn outline inside another hatch's island counts as
+ * inside that hatch, and is left out too — a part nested in a hole drawn only
+ * as fills is rare, and refusing it loudly beats guessing which loop is which.
+ */
+function fillIsClear(fill: Shape & { hatch: number }, drawn: ShapeGrid<Shape>, fills: ShapeGrid<Shape & { hatch: number }>): boolean {
+  const depth = hatchTolerance(fill.box);
+  for (const d of drawn.near(fill.box, depth)) {
+    const box = overlapOf(fill.box, d.box, depth);
+    if (!box) continue;
+    if (reachesInsideWithin(fill.polygon, d.polygon, box, depth) || reachesInsideWithin(d.polygon, fill.polygon, box, depth)) return false;
+    // One that hugs the fill's outline (a chamfer the fill doesn't have) reaches in by less than the tolerance, but is still inside it.
+    if (bboxContains(fill.box, d.box) && loopFullyInside(d.polygon, fill.polygon)) return false;
+  }
+  for (const other of fills.near(fill.box, depth)) {
+    if (other.hatch === fill.hatch) continue;
+    const box = overlapOf(fill.box, other.box, depth);
+    if (box && reachesInsideWithin(fill.polygon, other.polygon, box, depth)) return false;
+  }
+  return true;
 }
 
 function orientation(a: Point, b: Point, c: Point): number {
@@ -1141,7 +1287,7 @@ export function parseDXF(
   layerOverrides?: LayerOverrides,
   options?: ParseDXFOptions,
 ): ParsedDXF {
-  let polylines: { vertices: [number, number][]; layer?: DxfLayer }[];
+  let polylines: EntityPolyline[];
   let scale: number;
   let entityReport: EntityReadReport;
   let paperSpaceCount: number;
@@ -1171,6 +1317,9 @@ export function parseDXF(
   }
 
   const closedLoops: Loop[] = [];
+  const hatchLoops: (Loop & { hatch: number })[] = [];
+  // Closed outlines left out by layer (annotation, Ignore, Mark, bend zones, this app's ready-to-cut layers): a fill of one of these shapes is left out with it.
+  const excludedShapes: Shape[] = [];
   const openSegments: (OpenChain & { isCommonCut: boolean })[] = [];
   const rawBendLines: BendLine[] = [];
   const annotationLayersSkipped = new Set<string>();
@@ -1180,7 +1329,7 @@ export function parseDXF(
   // exclusive — every entity on the ready-to-cut layers is skipped below so
   // tabs/common-line-cut damage on those layers can never produce a part,
   // a duplicate, or a stray warning.
-  const hasSourceLayers = polylines.some(({ layer }) => RESERVED_SOURCE_LAYER_NAMES_LOWER.has((layer?.name ?? '').toLowerCase()));
+  const hasSourceLayers = polylines.some(({ layer, hatchId }) => hatchId === undefined && RESERVED_SOURCE_LAYER_NAMES_LOWER.has((layer?.name ?? '').toLowerCase()));
   const readyToCutLayerNames = new Set(
     [OUTER_LAYER_NAME, INTERIOR_LAYER_NAME, COMMON_CUT_LAYER_NAME, REMNANT_CUT_LAYER_NAME, SHEET_OUTLINE_LAYER_NAME].map((n) => n.toLowerCase()),
   );
@@ -1192,10 +1341,19 @@ export function parseDXF(
   let reimportedSheetSize: { width: number; height: number } | undefined;
   let reimportedPhysicalSheetSize: { width: number; height: number } | undefined;
 
-  for (const { vertices, layer } of polylines) {
+  for (const { vertices, layer, hatchId } of polylines) {
     if (vertices.length < 2) continue;
+    const excludeIfClosed = () => {
+      if (hatchId !== undefined) return;
+      const pts = vertices.map(([x, y]): Point => ({ x: x * scale, y: y * scale }));
+      if (pts.length > 3 && isClosed(pts, JOIN_TOLERANCE_MM)) excludedShapes.push(shapeOf(pts.slice(0, -1)));
+    };
 
     const rawLayerName = layer?.name ?? '0';
+    const onSheetLayer = [SHEET_BOUNDARY_LAYER_NAME, SHEET_BOUNDARY_PHYSICAL_LAYER_NAME].some((n) => n.toLowerCase() === rawLayerName.toLowerCase());
+    // This app's exports draw the sheet as a rectangle, never a fill: a hatch there says nothing about the sheet size.
+    if (hatchId !== undefined && onSheetLayer) continue;
+    if (onSheetLayer) excludeIfClosed();
     if (rawLayerName.toLowerCase() === SHEET_BOUNDARY_LAYER_NAME.toLowerCase()) {
       const pts = vertices.map(([x, y]): Point => ({ x: x * scale, y: y * scale }));
       const { width, height } = boundingBox(pts);
@@ -1208,7 +1366,10 @@ export function parseDXF(
       reimportedPhysicalSheetSize = { width, height };
       continue;
     }
-    if (hasSourceLayers && readyToCutLayerNames.has(rawLayerName.toLowerCase())) continue;
+    if (hasSourceLayers && readyToCutLayerNames.has(rawLayerName.toLowerCase())) {
+      excludeIfClosed();
+      continue;
+    }
 
     const rawOverride = layerOverrides
       ? (layerOverrides[rawLayerName.toLowerCase()] ?? layerOverrides[rawLayerName])
@@ -1216,22 +1377,34 @@ export function parseDXF(
     const override = rawOverride === 'auto' ? undefined : rawOverride;
 
     // User chose to exclude annotations, title blocks, or mark lines from cut generation
-    if (override === 'ignore' || override === 'mark') continue;
+    if (override === 'ignore' || override === 'mark') {
+      excludeIfClosed();
+      continue;
+    }
     if (!override && isAnnotationLayer(layer)) {
-      annotationLayersSkipped.add(rawLayerName);
+      if (hatchId === undefined) annotationLayersSkipped.add(rawLayerName);
+      excludeIfClosed();
       continue;
     }
 
     const points = vertices.map(([x, y]): Point => ({ x: x * scale, y: y * scale }));
     const isBend = override === 'bend' || (!override && isBendLineLayer(layer));
 
-    if (isBend) {
+    if (hatchId !== undefined) {
+      // A fill is never a fold line: on a bend layer it marks the bend zone.
+      if (isBend) continue;
+      const role: LayerRole = override === 'outer' ? 'forced-outer' : override === 'interior' ? 'interior' : classifyLayerRole(layer);
+      hatchLoops.push({ polygon: points.slice(0, -1), role, layers: [rawLayerName], hatch: hatchId });
+    } else if (isBend) {
       // A bend line is open by design — a closed shape on a bend-ish layer
       // is a region annotation (a bend-zone/face outline under some name
       // `ANNOTATION_LAYER_KEYWORDS` doesn't cover), not a fold line, and not
       // cut geometry either. Recording it as start->end would fabricate a
       // bend along one of its own edges.
-      if (!override && isClosed(points, JOIN_TOLERANCE_MM) && points.length > 3) continue;
+      if (!override && isClosed(points, JOIN_TOLERANCE_MM) && points.length > 3) {
+        excludedShapes.push(shapeOf(points.slice(0, -1)));
+        continue;
+      }
       // Pulled out here, before it can be mistaken for a real open-contour
       // gap below.
       const direction = bendDirectionOf(layer);
@@ -1264,7 +1437,28 @@ export function parseDXF(
 
   const significantLoops = closedLoops.filter((entry) => Math.abs(area(entry.polygon)) >= MIN_LOOP_AREA_MM2);
   const degenerateCount = closedLoops.length - significantLoops.length;
-  const { kept: uniqueLoops, removed: duplicateLoopCount } = removeDuplicateLoops(significantLoops, JOIN_TOLERANCE_MM);
+  const { kept: drawnLoops, removed: duplicateLoopCount } = removeDuplicateLoops(significantLoops, JOIN_TOLERANCE_MM);
+
+  // Hatch boundaries count only for a shape drawn only as a fill (#1510): a
+  // fill of a drawn shape, kept or left out by its layer, adds nothing, and
+  // two hatches of one shape give it once.
+  const drawnShapes = closedLoops.map((l) => shapeOf(l.polygon));
+  const knownShapes = new ShapeGrid(drawnShapes.concat(excludedShapes));
+  const unmatchedFills = removeDuplicateLoops(
+    hatchLoops
+      .filter((l) => Math.abs(area(l.polygon)) >= MIN_LOOP_AREA_MM2)
+      .map((l) => ({ ...l, ...shapeOf(l.polygon) }))
+      .filter((l) => {
+        const tolerance = hatchTolerance(l.box);
+        return !knownShapes.near(l.box, tolerance).some((k) => sameShape(l, k, tolerance));
+      }),
+    JOIN_TOLERANCE_MM,
+  ).kept;
+  const drawnGrid = new ShapeGrid(drawnShapes);
+  const fillGrid = new ShapeGrid(unmatchedFills);
+  const fillOnlyLoops = unmatchedFills.filter((l) => fillIsClear(l, drawnGrid, fillGrid));
+  const fillsLeftOut = unmatchedFills.length - fillOnlyLoops.length;
+  const uniqueLoops = drawnLoops.concat(fillOnlyLoops);
 
   const loopPolygons = uniqueLoops.map((l) => l.polygon);
   const loopBoxes = loopPolygons.map(loopBbox);
@@ -1306,6 +1500,20 @@ export function parseDXF(
       : []),
     ...(closedGaps.length > 0
       ? [`Closed ${closedGaps.length} gap(s) of up to ${Math.max(...closedGaps).toFixed(3)}mm between contour ends to complete part outlines (under ${GAP_CLOSE_TOLERANCE_MM}mm, within a cut's kerf).`]
+      : []),
+    ...(fillOnlyLoops.length > 0
+      ? [
+          fillOnlyLoops.length === 1
+            ? 'Read 1 outline from a HATCH fill: the file draws this shape only as a fill, with no outline of its own. Check it is a part to cut, not a graphic.'
+            : `Read ${fillOnlyLoops.length} outlines from HATCH fills: the file draws these shapes only as fills, with no outline of their own. Check they are parts to cut, not graphics.`,
+        ]
+      : []),
+    ...(fillsLeftOut > 0
+      ? [
+          fillsLeftOut === 1
+            ? 'Left out 1 HATCH fill that overlaps or surrounds a drawn outline or another fill: it may mark an area of a part rather than a cut. If it is a part or a cut-out, draw its outline.'
+            : `Left out ${fillsLeftOut} HATCH fills that overlap or surround drawn outlines or other fills: they may mark areas of parts rather than cuts. If one is a part or a cut-out, draw its outline.`,
+        ]
       : []),
     ...(duplicateLoopCount > 0 ? [`Ignored ${duplicateLoopCount} duplicate outline(s): the same shape drawn twice in the same place.`] : []),
     ...(overlappingLines.size > 0 ? [`Ignored ${overlappingLines.size} line(s) lying along an outline already found (drawn twice or overlapping).`] : []),

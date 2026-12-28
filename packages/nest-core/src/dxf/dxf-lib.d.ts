@@ -48,7 +48,8 @@ declare module 'dxf' {
     extrusionX?: number;
     extrusionY?: number;
     extrusionZ?: number;
-    // POLYLINE (group 70 flags 16 and 64)
+    // POLYLINE (group 70 flags 16 and 64), LWPOLYLINE (group 70 flag 1)
+    closed?: boolean;
     polygonMesh?: boolean;
     polyfaceMesh?: boolean;
     // LINE, polylines, SPLINE
@@ -68,6 +69,39 @@ declare module 'dxf' {
     majorX?: number;
     majorY?: number;
     axisRatio?: number;
+    // HATCH
+    boundary?: { loops: DxfHatchLoop[] };
+    extrusionDir?: { x?: number; y?: number; z?: number };
+  }
+
+  /** One HATCH boundary path. `type` is group 92's flags: 2 = a polyline path, 8 = a box round text. */
+  export interface DxfHatchLoop {
+    type?: number;
+    entities: DxfHatchEdge[];
+  }
+
+  /**
+   * A boundary path's polyline, or one of its edges in path order. Arc and
+   * ellipse angles are degrees; an ellipse edge's `major` is its major axis
+   * end relative to the centre and `minor` the axis ratio. A spline edge keeps
+   * only its last weight.
+   */
+  export interface DxfHatchEdge {
+    type?: 'POLYLINE' | 'LINE' | 'ARC' | 'ELLIPSE' | 'SPLINE';
+    points?: DxfPoint[];
+    start?: DxfPoint;
+    end?: DxfPoint;
+    center?: DxfPoint;
+    radius?: number;
+    major?: DxfPoint;
+    minor?: number;
+    startAngle?: number;
+    endAngle?: number;
+    counterClockWise?: boolean;
+    degree?: number;
+    rational?: number;
+    knots?: { knots: number[] };
+    controlPoints?: { points: DxfPoint[] };
   }
 
   export interface DxfBlock {
