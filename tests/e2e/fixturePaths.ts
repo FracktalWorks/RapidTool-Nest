@@ -24,6 +24,8 @@ export const INDUSTRIAL_FIXTURES = [
 export async function uploadIndustrialFixtures(page: Page): Promise<void> {
   await page.locator('input[type="file"][accept=".dxf"]').setInputFiles(INDUSTRIAL_FIXTURES);
   await expect(page.getByText('5 files · 5 parts').first()).toBeVisible();
+  // Real shop files: each reads as one closed part, with no open contours.
+  await expect(page.locator('text=Open contour')).toHaveCount(0);
 }
 
 /** Opens the app and uploads {@link INDUSTRIAL_FIXTURES}: the usual starting point for specs past the Import step. */

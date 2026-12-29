@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { loadIndustrialFixture } from './fixturePaths';
+import { fixturePath, loadIndustrialFixture } from './fixturePaths';
 
 test.describe('Import step — stale dxfFileCache regression', () => {
   // AppHeader's "Reset session" button once cleared every Zustand store but
@@ -12,12 +12,13 @@ test.describe('Import step — stale dxfFileCache regression', () => {
     await page.getByRole('button', { name: 'Reset session' }).click();
     await expect(page.getByText('0 files · 0 parts').first()).toBeVisible();
 
-    // The stale-cache bug surfaces specifically via "Apply Layer Rules" —
-    // if dxfFileCache wasn't cleared, this resurrects all 5 parts.
-    const applyLayerRules = page.getByRole('button', { name: 'Apply Layer Rules' });
-    if (await applyLayerRules.isVisible().catch(() => false)) {
-      await applyLayerRules.click();
-    }
-    await expect(page.getByText('0 files · 0 parts').first()).toBeVisible();
+    // Apply Layer Rules re-reads every file in dxfFileCache, and it shows only
+    // once a file is in: upload one, then re-read. A cache Reset left full
+    // would bring the other four files back.
+    await page.locator('input[type="file"][accept=".dxf"]').setInputFiles(fixturePath('Z_Frame_2_T_1.2mm.dxf'));
+    await expect(page.getByText('1 file · 1 part').first()).toBeVisible();
+    await page.getByRole('button', { name: 'Apply Layer Rules' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Reading' })).toHaveCount(0);
+    await expect(page.getByText('1 file · 1 part').first()).toBeVisible();
   });
 });
