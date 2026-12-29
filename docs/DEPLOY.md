@@ -102,7 +102,7 @@ The script can't sign in, so after a release a person does this once:
 
 1. In a private window, open https://nest.appliedadditive.com. It should land on Portal's sign-in page.
 2. Sign in. It should return to Nest signed in: Account Settings, at the foot of the left toolbar, shows your account.
-3. Import a real DXF job, or use Quick-Load. Nest it, then export the DXF.
+3. Import a real DXF job. Nest it, then export the DXF.
 4. Open the exported DXF in the shop's CAM or CAD software, or re-import it into Nest. It should show every part.
 
 ## Supported browsers

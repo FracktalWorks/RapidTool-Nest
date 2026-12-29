@@ -91,7 +91,7 @@ if (stagingCheck.status !== 0) fail('staging does not pass check:deploy for this
 
 console.log(`
 Manual check on staging (docs/DEPLOY.md), before releasing:
-  1. Open ${staging}, import a real DXF job (or Quick-Load), nest it and export the DXF.
+  1. Open ${staging}, import a real DXF job, nest it and export the DXF.
   2. Open the export in the shop's CAM/CAD software, or re-import it: every part is there.`);
 
 if (!push) {

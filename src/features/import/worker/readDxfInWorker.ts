@@ -6,7 +6,7 @@
  * finding 5).
  *
  * One worker reads a whole batch, since each new worker loads the parser
- * again (one per file made a 5-file Quick-Load take over 5 s under the dev
+ * again (one per file made a 5-file upload take over 5 s under the dev
  * server); a stopped worker is replaced for the next file.
  *
  * Results come back by structured clone, not transferred typed arrays: the

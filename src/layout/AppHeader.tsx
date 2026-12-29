@@ -45,9 +45,8 @@ export function AppHeader() {
     useRemnantStore.getState().clearSavedRemnants();
     useWorkflowStore.getState().reset();
     // dxfFileCache/layer overrides aren't owned by any of the stores above —
-    // same bug this app already fixed once for Quick-Load (dxfFileCache
-    // accumulates every file ever uploaded, keyed by filename, independent
-    // of nestStore.parts), just never applied to Reset: without this,
+    // dxfFileCache accumulates every file ever uploaded, keyed by filename,
+    // independent of nestStore.parts: without this,
     // "Apply Layer Rules" after a confirmed Reset silently resurrects every
     // part that reset was supposed to clear. dxfLayerInfoCache mirrors
     // dxfFileCache 1:1 (see its own comment) and needs the same treatment.

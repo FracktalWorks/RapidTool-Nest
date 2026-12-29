@@ -28,7 +28,7 @@ export const dxfLayerInfoCache = new Map<string, DxfLayerInfo[]>();
 /**
  * Per-file reading choices, kept with the layer overrides because they share
  * a lifecycle: every place that clears the uploaded files (Clear all,
- * Quick-Load, Reset, New project, opening a project) calls `resetOverrides`.
+ * Reset, New project, opening a project) calls `resetOverrides`.
  */
 interface LayerOverridesState {
   overrides: Record<string, LayerRoleOverride>;

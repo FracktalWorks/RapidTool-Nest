@@ -11,18 +11,23 @@ export const BAUHAUS_FIXTURE = fixturePath(
   'Abstract Geometric Mosaic Bauhaus Pattern--Geometric-Bauhaus-Abstract-Pattern-Vector.dxf',
 );
 
-/**
- * Navigates to the app and loads the Industrial Sheet Metal Quick-Load
- * sample (5 parts: Top Plate + 4 Z-Frame brackets) — the standard starting
- * point for most Import-step-and-beyond specs. Previously repeated
- * near-verbatim across four spec files; `quick-load-fixtures.spec.ts`'s own
- * "what does the Quick-Load panel offer before anything is clicked" tests
- * deliberately don't use this (they need the pre-load state), so it isn't
- * a blanket `test.beforeEach` — called explicitly where a loaded state is
- * actually the setup, not the thing under test.
- */
+/** A plate (25 holes, 4 bend lines) and four Z-frame brackets: five files, one part each. */
+export const INDUSTRIAL_FIXTURES = [
+  'Top_Plate_Sheet_Metal_Section_T_1.2mm.dxf',
+  'Z_Frame 1_T_1.2mm.dxf',
+  'Z_Frame_2_T_1.2mm.dxf',
+  'Z_Frame_3_T_1.2mm.dxf',
+  'Z_Frame_4_T_1.2mm.dxf',
+].map(fixturePath);
+
+/** Uploads {@link INDUSTRIAL_FIXTURES} through the Import step's file input. */
+export async function uploadIndustrialFixtures(page: Page): Promise<void> {
+  await page.locator('input[type="file"][accept=".dxf"]').setInputFiles(INDUSTRIAL_FIXTURES);
+  await expect(page.getByText('5 files · 5 parts').first()).toBeVisible();
+}
+
+/** Opens the app and uploads {@link INDUSTRIAL_FIXTURES}: the usual starting point for specs past the Import step. */
 export async function loadIndustrialFixture(page: Page): Promise<void> {
   await page.goto('/');
-  await page.getByRole('button', { name: /Industrial Sheet Metal/ }).click();
-  await expect(page.getByText('5 files · 5 parts').first()).toBeVisible();
+  await uploadIndustrialFixtures(page);
 }

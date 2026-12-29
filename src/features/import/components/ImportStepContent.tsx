@@ -11,7 +11,7 @@
  * re-read, since a re-read replaces every file's parts at once.
  */
 import { useCallback, useRef } from 'react';
-import { Upload, Trash2, Sparkles, Box, Loader2 } from 'lucide-react';
+import { Upload, Trash2, Loader2 } from 'lucide-react';
 import { Button } from '@rapidtool/cad-ui';
 import type { DxfLayerInfo, DxfLengthUnit, DxfUnits } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
@@ -31,7 +31,6 @@ import {
 import { buildReimportedNestResult } from '@/utils/buildReimportedNestResult';
 import { ImportedFileRow } from './ImportedFileRow';
 import { LayerMappingCard } from './LayerMappingCard';
-import { SAMPLE_SHEET_METAL_FIXTURES, type SampleFixture } from '../sampleFixtures';
 import { ingestParsedParts, type PartEntry } from '../utils/ingestParsedParts';
 import { mergeLayerInfo } from '../utils/mergeLayerInfo';
 import { matchReparsedParts, reparseScale, type PreviousPart } from '../utils/matchReparsedParts';
@@ -383,64 +382,6 @@ export function ImportStepContent() {
     setWarnings([]);
   };
 
-  const handleLoadFixtures = async (fixtures: SampleFixture[]) => {
-    if (useDxfReadingStore.getState().reading) return;
-    const outcomes: { file: SampleFixture; outcome: DxfReadOutcome }[] = [];
-    const { reader, show, end } = beginDxfRead();
-    try {
-      for (const [index, file] of fixtures.entries()) {
-        show(file.name, index, fixtures.length);
-        // Auto rules, not the ones in force now: the commit below resets the
-        // rules to Auto, so parts read under any other rules wouldn't match the card.
-        const outcome = await reader.read({ contents: file.content, fileName: file.name, overrides: {} });
-        if (outcome.status === 'cancelled') return;
-        outcomes.push({ file, outcome });
-      }
-    } finally {
-      end();
-    }
-
-    const newErrors: string[] = [];
-    const newWarnings: string[] = [];
-    const allEntries: PartEntry[] = [];
-
-    // A Quick-Load always starts from a clean workspace — otherwise anything
-    // already uploaded or quick-loaded earlier this session lingers in
-    // dxfFileCache (never cleared by this function before) and "Apply Layer
-    // Rules" silently re-parses that stale leftover alongside the new set.
-    resetStore();
-    dxfFileCache.clear();
-    dxfLayerInfoCache.clear();
-    resetOverrides();
-
-    const readUnits: Record<string, DxfUnits> = {};
-    for (const { file, outcome } of outcomes) {
-      if (outcome.status === 'timed-out') {
-        newErrors.push(timeLimitMessage(file.name, 'it was not imported'));
-        continue;
-      }
-      dxfFileCache.set(file.name, file.content);
-      if (outcome.status !== 'parsed') {
-        if (outcome.status === 'failed') newErrors.push(outcome.message);
-        continue;
-      }
-      const { parts: extractedParts, warnings: fileWarnings, layers, units } = outcome.parsed;
-      dxfLayerInfoCache.set(file.name, layers);
-      readUnits[file.name] = units;
-      const { errors: fileErrors, warnings: classifiedWarnings, entries } = ingestParsedParts(file.name, extractedParts, fileWarnings);
-      newErrors.push(...fileErrors);
-      newWarnings.push(...classifiedWarnings);
-      allEntries.push(...entries);
-    }
-
-    const trimmed = addParts(allEntries);
-    if (trimmed > 0) newWarnings.push(copiesTrimmedWarning(trimmed));
-    setFileUnits(readUnits);
-    setDetectedLayers(mergeLayerInfo(dxfLayerInfoCache));
-    setErrors(newErrors);
-    setWarnings(newWarnings);
-  };
-
   const { files } = useImportedFiles();
 
   return (
@@ -473,31 +414,6 @@ export function ImportStepContent() {
           </Button>
         </div>
       )}
-
-      {/* Sample Fixtures Quick-Load */}
-      <div className="rounded-lg border border-border/70 bg-card/60 p-3 space-y-2">
-        <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
-          <Sparkles className="h-3.5 w-3.5 text-amber-500" />
-          Quick-Load Sample DXF Fixtures
-        </span>
-        <div className="flex flex-col gap-1.5 pt-0.5">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={isImporting}
-            onClick={() => void handleLoadFixtures(SAMPLE_SHEET_METAL_FIXTURES)}
-            className="w-full text-xs justify-start h-8 px-2.5 gap-2 border-border hover:bg-secondary cursor-pointer"
-            title="Load Top Plate (25 holes, 4 bends) + 4 Z-Frame brackets from /fixtures"
-          >
-            <Box className="h-3.5 w-3.5 text-primary shrink-0" />
-            <div className="flex-1 text-left truncate">
-              <span className="font-medium text-foreground">Industrial Sheet Metal</span>
-              <span className="text-[10px] text-muted-foreground ml-1">(5 Parts: Plate + 4 Brackets)</span>
-            </div>
-          </Button>
-        </div>
-      </div>
 
       {/* Layer Classification Card */}
       <LayerMappingCard onReparse={reparseAllFiles} isReparsing={isImporting} />

@@ -109,7 +109,7 @@ function restoreSnapshot(snapshot: Snapshot): void {
   useSheetStore.getState().updateSheet(snapshot.sheet);
   // The Import step lists files from `dxfFileCache` and Apply Layer Rules
   // re-reads it: an undone import must leave it, and the files an undone
-  // Quick-Load or Clear all replaced must come back.
+  // Clear all replaced must come back.
   dxfFileCache.clear();
   for (const [name, contents] of snapshot.files) dxfFileCache.set(name, contents);
   dxfLayerInfoCache.clear();
