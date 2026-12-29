@@ -1,10 +1,9 @@
 /**
  * Shared "turn one parsed DXF file into part entries + classified messages"
- * step — previously repeated near-verbatim three times in
- * `ImportStepContent.tsx` (`handleFiles`, `reparseAllFiles`,
- * `handleLoadFixtures`), each independently building the same
+ * step, shared by `ImportStepContent.tsx`'s `handleFiles` and
+ * `reparseAllFiles`, which once each built the same
  * `{id, sourceFileName, bbox, quantity, rotationAllowed}` meta object per
- * extracted part and running the same "no parts + has warnings -> treat as
+ * extracted part and ran the same "no parts + has warnings -> treat as
  * errors" classification. One shared helper means the next field added
  * alongside `holes`/`bendLines` only needs updating in one place.
  *
