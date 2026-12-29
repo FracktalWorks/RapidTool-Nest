@@ -39,7 +39,7 @@ test('the app cannot be framed', async ({ page }) => {
   // The page renders when it isn't framed, so the framed check below can't
   // pass just because the app failed to load.
   await page.goto('/');
-  await expect(page.getByRole('button', { name: /Industrial Sheet Metal/ })).toBeVisible();
+  await expect(page.getByText('Click or drop DXF file(s)')).toBeVisible();
   const response = await page.request.get('/');
   expect(response.headers()['content-security-policy']).toMatch(/frame-ancestors 'none'/);
 

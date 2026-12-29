@@ -1,6 +1,6 @@
 import { writeFileSync } from 'node:fs';
 import { test, expect, type Page } from '@playwright/test';
-import { BAUHAUS_FIXTURE, loadIndustrialFixture } from './fixturePaths';
+import { BAUHAUS_FIXTURE, loadIndustrialFixture, uploadIndustrialFixtures } from './fixturePaths';
 
 // Firefox and Safari have no File System Access API, so the header offers
 // "Download project" to save and "Open project" (an ordinary file input) to
@@ -72,8 +72,7 @@ test.describe('Project files without the File System Access API', () => {
     // rest of the session. Two edits, each given time to reach history
     // (recording waits 500 ms), then one Undo must step back one edit, not to
     // the empty start.
-    await page.getByRole('button', { name: /Industrial Sheet Metal/ }).click();
-    await expect(page.getByText(/· 5 parts/).first()).toBeVisible();
+    await uploadIndustrialFixtures(page);
     await page.waitForTimeout(1000);
     await page.locator('input[type="file"][accept=".dxf"]').setInputFiles(BAUHAUS_FIXTURE);
     await expect(page.getByText(/· 6 parts/).first()).toBeVisible();
