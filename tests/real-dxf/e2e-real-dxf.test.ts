@@ -274,7 +274,7 @@ async function runEndToEndTests() {
   assert(tightMaxY <= standardMaxY, `Configurable clearance and compaction reduce vertical footprint: ${tightMaxY.toFixed(1)} <= ${standardMaxY.toFixed(1)} mm`);
 
   // Metrics & Yield Calculation
-  const metrics = calculateJobMetrics(nestResult, standardSheetConfig);
+  const metrics = calculateJobMetrics(nestResult, standardSheetConfig, false);
   assert(metrics !== null, 'Job metrics calculated successfully');
   assert(metrics!.overallGrossYieldPct > 0, `Gross material yield calculated: ${metrics!.overallGrossYieldPct.toFixed(2)}%`);
   assert(metrics!.overallUsableYieldPct > metrics!.overallGrossYieldPct, `Usable material yield (${metrics!.overallUsableYieldPct.toFixed(2)}%) accounts for border margin`);

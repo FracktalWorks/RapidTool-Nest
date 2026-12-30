@@ -78,6 +78,7 @@ export function Viewport2D() {
   // every remnant save/remove.
   const showRemnantOverlay = useRemnantStore((s) => s.showRemnantOverlay);
   const setShowRemnantOverlay = useRemnantStore((s) => s.setShowRemnantOverlay);
+  const remnantsOnShear = useRemnantStore((s) => s.remnantsOnShear);
   const [showCommonCutOverlay, setShowCommonCutOverlay] = useState(true);
 
   const previewEnabled =
@@ -98,8 +99,8 @@ export function Viewport2D() {
   );
 
   const currentSheetMetrics = useMemo(
-    () => (currentSheet ? calculateSheetMetrics(currentSheet, sheetIndex, sheet, squeezeAxis) : null),
-    [currentSheet, sheetIndex, sheet, squeezeAxis],
+    () => (currentSheet ? calculateSheetMetrics(currentSheet, sheetIndex, sheet, squeezeAxis, remnantsOnShear) : null),
+    [currentSheet, sheetIndex, sheet, squeezeAxis, remnantsOnShear],
   );
 
   const requestedParts = useMemo(() => parts.filter((p) => p.quantity > 0), [parts]);

@@ -17,8 +17,11 @@ export interface SavedRemnantItem {
 
 interface RemnantState {
   showRemnantOverlay: boolean;
+  /** The shop cuts remnants free on a shear: every cut runs straight through the piece it cuts (`calculateSheetRemnant`'s `guillotineOnly`). */
+  remnantsOnShear: boolean;
   savedRemnants: SavedRemnantItem[];
   setShowRemnantOverlay: (show: boolean) => void;
+  setRemnantsOnShear: (onShear: boolean) => void;
   saveRemnantItem: (remnant: RemnantRect, sheetConfig: SheetConfig, sheetIndex: number) => void;
   removeSavedRemnant: (id: string) => void;
   clearSavedRemnants: () => void;
@@ -28,8 +31,10 @@ export const useRemnantStore = create<RemnantState>()(
   persist(
     (set) => ({
       showRemnantOverlay: true,
+      remnantsOnShear: false,
       savedRemnants: [],
       setShowRemnantOverlay: (show) => set({ showRemnantOverlay: show }),
+      setRemnantsOnShear: (onShear) => set({ remnantsOnShear: onShear }),
       saveRemnantItem: (remnant, sheetConfig, sheetIndex) =>
         set((state) => {
           const id = `remnant-${Date.now()}`;
@@ -57,7 +62,8 @@ export const useRemnantStore = create<RemnantState>()(
     }),
     {
       name: 'rapidtool-nest-remnants',
-      partialize: (state) => ({ savedRemnants: state.savedRemnants }),
+      // How the shop cuts remnants is a fact about the shop, not the job: kept across sessions.
+      partialize: (state) => ({ savedRemnants: state.savedRemnants, remnantsOnShear: state.remnantsOnShear }),
     },
   ),
 );

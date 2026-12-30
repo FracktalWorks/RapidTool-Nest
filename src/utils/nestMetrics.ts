@@ -88,13 +88,16 @@ export function calculatePartMetrics(outline: Polygon, holes?: Polygon[]): { net
  * Calculates yield metrics for one specific sheet layout. `squeezeAxis` is
  * `NestResult.squeezeAxis`; a re-imported layout has none, and the remnant's
  * first cut tells it instead — a full-height offcut means it was packed along
- * the width.
+ * the width. `remnantsOnShear` cuts the remnant with straight through-cuts
+ * only (`remnantStore.remnantsOnShear`); required, so no caller that shows or
+ * exports a remnant can leave the shop's setting out.
  */
 export function calculateSheetMetrics(
   sheet: NestSheet,
   sheetIndex: number,
   sheetConfig: SheetConfig,
-  squeezeAxis?: SqueezeAxis,
+  squeezeAxis: SqueezeAxis | undefined,
+  remnantsOnShear: boolean,
 ): SheetYieldMetrics {
   const grossSheetAreaMM2 = sheetConfig.width * sheetConfig.height;
   const usableWidth = Math.max(0, sheetConfig.width - 2 * sheetConfig.borderGap);
@@ -123,6 +126,7 @@ export function calculateSheetMetrics(
     sheetConfig,
     (id) => geometryCache.get(id),
     netPlacedAreaMM2,
+    remnantsOnShear,
   );
 
   const firstCut = remnant?.cuts[0];
@@ -168,11 +172,12 @@ export function calculateSheetMetrics(
 export function calculateJobMetrics(
   result: NestResult | null,
   sheetConfig: SheetConfig,
+  remnantsOnShear: boolean,
 ): JobYieldMetrics | null {
   if (!result || result.sheets.length === 0) return null;
 
   const sheetMetrics = result.sheets.map((sheet, index) =>
-    calculateSheetMetrics(sheet, index, sheetConfig, result.squeezeAxis),
+    calculateSheetMetrics(sheet, index, sheetConfig, result.squeezeAxis, remnantsOnShear),
   );
 
   const totalPlacedInstances = result.placed;

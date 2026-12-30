@@ -50,6 +50,7 @@ export function useExport() {
   // A strip exports cut off at its used length (src/utils/stock.ts).
   const stockSheet = useStockSheet(isStrip ? (result?.sheets[0]?.placements ?? null) : null);
   const saveRemnantItem = useRemnantStore((s) => s.saveRemnantItem);
+  const remnantsOnShear = useRemnantStore((s) => s.remnantsOnShear);
 
   const canExport = result !== null && result.placed > 0;
 
@@ -68,11 +69,12 @@ export function useExport() {
           currentSheetConfig,
           (id) => geometryCache.get(id),
           0,
+          remnantsOnShear,
         );
         return { sheetIndex: i, remnant: rem };
       })
       .filter((entry) => entry.remnant?.isUsable && entry.remnant.primaryRemnant);
-  }, [result, currentSheetConfig]);
+  }, [result, currentSheetConfig, remnantsOnShear]);
 
   // `getRemnantsForSheets` is itself a stable useCallback reference, but
   // calling it directly here re-runs its real work (a calculateSheetRemnant
@@ -109,7 +111,7 @@ export function useExport() {
       // Viewport2D pager and CutTicketModal tab strip already use, so an
       // operator unzipping the bundle sees it before opening the file.
       const sheetFileSuffix = (i: number) =>
-        isMostlyRemnantSheet(calculateSheetMetrics(result.sheets[i], i, currentSheetConfig).grossYieldPct) ? '-remnant' : '';
+        isMostlyRemnantSheet(calculateSheetMetrics(result.sheets[i], i, currentSheetConfig, undefined, remnantsOnShear).grossYieldPct) ? '-remnant' : '';
       const sheetDxfOptions = (i: number) => ({ ...dxfOptions, remnantCuts: remnants.find((r) => r.sheetIndex === i)?.remnant?.cuts });
 
       if (exportFormat === 'dxf') {
@@ -140,14 +142,15 @@ export function useExport() {
           tabConfig,
           commonLineCutting,
         };
+        const sheetSvgOptions = (i: number) => ({ ...svgOptions, remnantCuts: remnants.find((r) => r.sheetIndex === i)?.remnant?.cuts });
 
         if (result.sheets.length === 1) {
-          const svg = writeSVG(result, fullParts, 0, svgOptions);
+          const svg = writeSVG(result, fullParts, 0, sheetSvgOptions(0));
           downloadFile(svg, 'nest-sheet.svg', 'image/svg+xml');
         } else {
           const zip = new JSZip();
           result.sheets.forEach((_, i) => {
-            zip.file(`nest-sheet-${i + 1}${sheetFileSuffix(i)}.svg`, writeSVG(result, fullParts, i, svgOptions));
+            zip.file(`nest-sheet-${i + 1}${sheetFileSuffix(i)}.svg`, writeSVG(result, fullParts, i, sheetSvgOptions(i)));
           });
           // Also bundle remnants as DXF in remnants folder
           remnants.forEach(({ sheetIndex, remnant }) => {
@@ -166,7 +169,7 @@ export function useExport() {
       setStatus('error');
       setError(err instanceof Error ? err.message : String(err));
     }
-  }, [result, parts, exportFormat, tabsEnabled, tabCount, tabWidthMM, commonLineCutting, getRemnantsForSheets, currentSheetConfig, saveRemnantItem]);
+  }, [result, parts, exportFormat, tabsEnabled, tabCount, tabWidthMM, commonLineCutting, getRemnantsForSheets, currentSheetConfig, saveRemnantItem, remnantsOnShear]);
 
   const exportRemnantsOnly = useCallback(async () => {
     const remnants = getRemnantsForSheets();

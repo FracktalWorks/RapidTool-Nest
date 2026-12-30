@@ -8,6 +8,8 @@
  * - `cut-outer`: external part boundary contours (cut second)
  * - `bend-lines`: fold axis / score marks, dashed like the DXF's ACAD_ISO03W100 (12 mm dash,
  *   18 mm space): up bends red, down bends yellow, a bend with no marked direction as up
+ * - `remnant-cuts`: the cuts that free the sheet's remnant pieces, magenta like the DXF's
+ *   `REMNANT_CUT` layer, last since they come after the parts
  *
  * Honors the exact same Placement transform contract:
  * `translate(rotateAbout(outline, placement.rotationDeg, centroid), placement.x, placement.y)`.
@@ -17,6 +19,7 @@ import type { TabConfig } from '../dxf/writer';
 import { applyTabs, centroid, rotateAbout, translate } from '../geometry/polygon';
 import { findSheetCommonCuts, type CommonCutSegment } from '../common-cut/commonCut';
 import { decomposePolygonOuterSegments } from '../common-cut/commonCutWriter';
+import type { RemnantCut } from '../remnant/remnant';
 
 export interface SvgWriterOptions {
   sheetWidth: number;
@@ -25,6 +28,8 @@ export interface SvgWriterOptions {
   tabConfig?: TabConfig;
   includeSheetBoundary?: boolean;
   commonLineCutting?: boolean;
+  /** This sheet's remnant cuts (`calculateSheetRemnant`), as in the DXF writer. */
+  remnantCuts?: RemnantCut[];
 }
 
 function formatNum(n: number): string {
@@ -60,6 +65,7 @@ export function writeSVG(
     tabConfig,
     includeSheetBoundary = true,
     commonLineCutting = false,
+    remnantCuts = [],
   } = options;
   const partsById = new Map(parts.map((p) => [p.id, p]));
 
@@ -162,6 +168,7 @@ export function writeSVG(
     `      .common-cut { stroke: #06b6d4; stroke-width: 0.4; fill: none; stroke-linecap: round; stroke-linejoin: round; }`,
     `      .bend-up { stroke: #dc2626; stroke-width: 0.3; stroke-dasharray: 12,18; }`,
     `      .bend-down { stroke: #ca8a04; stroke-width: 0.3; stroke-dasharray: 12,18; }`,
+    `      .remnant-cut { stroke: #d946ef; stroke-width: 0.4; fill: none; stroke-linecap: round; }`,
     `    </style>`,
     `  </defs>`,
   ];
@@ -209,6 +216,16 @@ export function writeSVG(
   if (bendLineElements.length > 0) {
     svgLines.push(`  <g id="bend-lines">`);
     svgLines.push(...bendLineElements);
+    svgLines.push(`  </g>`);
+  }
+
+  if (remnantCuts.length > 0) {
+    svgLines.push(`  <g id="remnant-cuts">`);
+    for (const cut of remnantCuts) {
+      svgLines.push(
+        `    <line class="remnant-cut" x1="${formatNum(cut.x1)}" y1="${formatNum(cut.y1)}" x2="${formatNum(cut.x2)}" y2="${formatNum(cut.y2)}" />`,
+      );
+    }
     svgLines.push(`  </g>`);
   }
 

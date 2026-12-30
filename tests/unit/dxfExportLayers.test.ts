@@ -133,3 +133,24 @@ describe('SVG export bends', () => {
     expect(svg).toContain('stroke-dasharray: 12,18');
   });
 });
+
+describe('SVG export remnant cuts', () => {
+  const cuts = [
+    { x1: 0, y1: 600, x2: 1250, y2: 600 },
+    { x1: 700, y1: 0, x2: 700, y2: 600 },
+  ];
+
+  it('draws each remnant cut on its own layer, after the parts, as the DXF does', () => {
+    const svg = writeSVG(result, [bracket], 0, { sheetWidth: 1250, sheetHeight: 2500, remnantCuts: cuts });
+    const group = svg.slice(svg.indexOf('<g id="remnant-cuts">'));
+    expect(svg).toContain('<g id="remnant-cuts">');
+    expect((group.match(/class="remnant-cut"/g) ?? []).length).toBe(2);
+    expect(group).toContain('x1="0" y1="600" x2="1250" y2="600"');
+    expect(svg.indexOf('<g id="remnant-cuts">')).toBeGreaterThan(svg.indexOf('<g id="cut-outer">'));
+  });
+
+  it('leaves the layer out when the sheet has no remnant cuts', () => {
+    expect(writeSVG(result, [bracket], 0, { sheetWidth: 1250, sheetHeight: 2500 })).not.toContain('class="remnant-cut"');
+    expect(writeSVG(result, [bracket], 0, { sheetWidth: 1250, sheetHeight: 2500, remnantCuts: [] })).not.toContain('id="remnant-cuts"');
+  });
+});

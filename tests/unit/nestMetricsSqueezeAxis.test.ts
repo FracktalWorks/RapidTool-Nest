@@ -13,12 +13,12 @@ describe('calculateSheetMetrics used length', () => {
 
   it('measures along the axis the result says it was packed along', () => {
     geometryCache.set('strip', rectOutline(300, 1900));
-    expect(calculateSheetMetrics(sheet, 0, sheetConfig, 'width').usedLengthMM).toBeLessThan(400);
-    expect(calculateSheetMetrics(sheet, 0, sheetConfig, 'height').usedLengthMM).toBeGreaterThan(1900);
+    expect(calculateSheetMetrics(sheet, 0, sheetConfig, 'width', false).usedLengthMM).toBeLessThan(400);
+    expect(calculateSheetMetrics(sheet, 0, sheetConfig, 'height', false).usedLengthMM).toBeGreaterThan(1900);
   });
 
   it('reads the axis from the remnant when the result has none (a re-imported layout)', () => {
     geometryCache.set('strip', rectOutline(300, 1900));
-    expect(calculateSheetMetrics(sheet, 0, sheetConfig).usedLengthMM).toBeLessThan(400);
+    expect(calculateSheetMetrics(sheet, 0, sheetConfig, undefined, false).usedLengthMM).toBeLessThan(400);
   });
 });
