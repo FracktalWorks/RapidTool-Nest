@@ -13,6 +13,8 @@ import { useNestStore } from '@/stores/nestStore';
 import { useStockSheet, useStockState } from '@/hooks/useStockSheet';
 import { useInspectStore } from '@/stores/inspectStore';
 import { useRemnantStore } from '@/stores/remnantStore';
+import { useProjectStore } from '@/stores/projectStore';
+import { fileNameStem } from '@/utils/fileNameStem';
 import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
 import { bendLinesCache } from '@/stores/bendLinesCache';
@@ -45,10 +47,13 @@ export function ReviewStepContent() {
     useInspectStore();
 
   const saveRemnantItem = useRemnantStore((s) => s.saveRemnantItem);
+  const remnantsOnShear = useRemnantStore((s) => s.remnantsOnShear);
+  const setRemnantsOnShear = useRemnantStore((s) => s.setRemnantsOnShear);
+  const fileStem = fileNameStem(useProjectStore((s) => s.name));
 
   const metrics = useMemo(
-    () => calculateJobMetrics(result, sheet),
-    [result, sheet],
+    () => calculateJobMetrics(result, sheet, remnantsOnShear),
+    [result, sheet, remnantsOnShear],
   );
 
   const placedCountsByPartId = useMemo(() => {
@@ -77,7 +82,7 @@ export function ReviewStepContent() {
     const dxf = writeRemnantDXF(remnant, sheet, sheetIdx);
     downloadFile(
       dxf,
-      `sheet-${sheetIdx + 1}-remnant-${Math.round(remnant.width)}x${Math.round(remnant.height)}.dxf`,
+      `${fileStem ? `${fileStem}-` : ''}sheet-${sheetIdx + 1}-remnant-${Math.round(remnant.width)}x${Math.round(remnant.height)}.dxf`,
       'application/dxf',
     );
     saveRemnantItem(remnant, sheet, sheetIdx);
@@ -258,22 +263,43 @@ export function ReviewStepContent() {
         )}
       </Card>
 
-      {/* Salvaged Sheet Remnants Card */}
-      {usableRemnants.length > 0 && (
+      {/* Salvaged Sheet Remnants Card — shown with the shear setting on even when it leaves no piece, so it can be turned off again. */}
+      {metrics && (usableRemnants.length > 0 || remnantsOnShear) && (
         <Card className="p-3 text-xs space-y-2.5 bg-amber-500/5 border-amber-500/30">
           <div className="flex items-center justify-between">
             <span className="font-semibold text-foreground flex items-center gap-1.5">
               <Scissors className="h-3.5 w-3.5 text-amber-500" />
               Salvaged Offcut Remnants
             </span>
-            <Badge variant="outline" className="border-amber-500/40 text-amber-600 dark:text-amber-400 text-[10px]">
-              +{metrics?.overallRemnantPct.toFixed(0)}% Salvaged Stock
-            </Badge>
+            {usableRemnants.length > 0 && (
+              <Badge variant="outline" className="border-amber-500/40 text-amber-600 dark:text-amber-400 text-[10px]">
+                +{metrics.overallRemnantPct.toFixed(0)}% Salvaged Stock
+              </Badge>
+            )}
           </div>
 
-          <p className="text-[11px] text-muted-foreground leading-tight">
-            Reusable offcut plates salvaged via guillotine shear cuts. True scrap is reduced to only {metrics?.overallNetScrapPct.toFixed(1)}%.
-          </p>
+          {usableRemnants.length > 0 && (
+            <p className="text-[11px] text-muted-foreground leading-tight">
+              {remnantsOnShear
+                ? 'Reusable offcut plates, freed with straight through-cuts for a shear.'
+                : 'Reusable offcut plates, cut free on the machine, stepping down where the nest is lower.'}{' '}
+              True scrap is reduced to only {metrics.overallNetScrapPct.toFixed(1)}%.
+            </p>
+          )}
+
+          <label className="flex items-center gap-1.5 text-[11px] cursor-pointer font-medium text-foreground">
+            <input
+              type="checkbox"
+              checked={remnantsOnShear}
+              onChange={(e) => setRemnantsOnShear(e.target.checked)}
+              className="accent-primary"
+            />
+            Remnants cut on a shear (straight through-cuts only)
+          </label>
+
+          {usableRemnants.length === 0 && (
+            <p className="text-[11px] text-muted-foreground">No reusable offcut with straight through-cuts on this layout.</p>
+          )}
 
           <div className="space-y-2 pt-0.5">
             {usableRemnants.map(({ sheetIndex, piece, key }) => (

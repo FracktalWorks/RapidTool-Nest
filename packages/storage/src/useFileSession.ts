@@ -12,7 +12,8 @@
  *   - On mount: attempt silent session restore from last IDB handle
  *   - Expose `newFile()` / `openFile()` / `resumeSession()` for UI buttons
  *   - Accept a `getSnapshot` callback → called on every save tick
- *   - Expose `save()` for manual/forced saves (e.g. before export)
+ *   - Expose `save()` for the Save button: writes now, or, with no file attached,
+ *     opens the save picker, so it must be called from a click
  *   - Expose `fileName`, `status`, `lastSavedAt`, `needsPermission` for the UI
  *
  * Fallback where the File System Access API is missing (Firefox, Safari):
@@ -65,7 +66,7 @@ export interface UseFileSessionResult<TFile> {
   openFile: () => Promise<void>;
   /** Re-grant permission and restore last session (must be called from a click handler). */
   resumeSession: () => Promise<void>;
-  /** Force an immediate save with the current snapshot. */
+  /** Write the current snapshot now; with no file attached, open the save picker first (call from a click). */
   save: () => Promise<void>;
   /** Queue a save (debounced via the auto-save loop). Call on every significant state change. */
   markDirty: () => void;
@@ -127,11 +128,16 @@ export function useFileSession<TFile>({
 
   // ── Attempt silent restore on mount ───────────────────────────────────────
 
+  // While the last session's file is being read back, no file is attached yet:
+  // a Save then must not attach another one under it.
+  const restoringRef = useRef(isSupported);
+
   useEffect(() => {
     if (!isSupported) return;
 
     void (async () => {
       const result = await autoSave.tryRestore();
+      restoringRef.current = false;
 
       if (result.type === 'restored') {
         setStatus('saved');
@@ -180,10 +186,15 @@ export function useFileSession<TFile>({
     }
   }, [autoSave, onLoad]);
 
+  // With no file attached yet there is nowhere to write: ask where, keeping the current project.
   const save = useCallback(async () => {
+    if (!autoSave.currentFileName) {
+      if (!restoringRef.current) await newFile();
+      return;
+    }
     const snapshot = getSnapshotRef.current();
     await autoSave.flush(snapshot);
-  }, [autoSave]);
+  }, [autoSave, newFile]);
 
   const markDirty = useCallback(() => {
     setStatus('unsaved');

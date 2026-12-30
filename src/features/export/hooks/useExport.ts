@@ -14,6 +14,8 @@ import { useNestStore } from '@/stores/nestStore';
 import { useSheetStore } from '@/stores/sheetStore';
 import { useStockSheet } from '@/hooks/useStockSheet';
 import { useRemnantStore } from '@/stores/remnantStore';
+import { useProjectStore } from '@/stores/projectStore';
+import { fileNameStem } from '@/utils/fileNameStem';
 import { geometryCache } from '@/stores/geometryCache';
 import { buildFullParts } from '@/stores/buildFullParts';
 import { calculateSheetMetrics, isMostlyRemnantSheet } from '@/utils/nestMetrics';
@@ -26,8 +28,9 @@ function remnantPieces(remnant: SheetRemnant | null): RemnantRect[] {
   return [remnant?.primaryRemnant, remnant?.secondaryRemnant].filter((piece): piece is RemnantRect => !!piece);
 }
 
-function remnantFileName(sheetIndex: number, piece: RemnantRect, pieceIndex: number): string {
-  return `sheet-${sheetIndex + 1}-remnant-${pieceIndex + 1}-${Math.round(piece.width)}x${Math.round(piece.height)}mm.dxf`;
+/** `prefix` is the project name's file-name stem and a hyphen, or '' for a project with no name. */
+function remnantFileName(prefix: string, sheetIndex: number, piece: RemnantRect, pieceIndex: number): string {
+  return `${prefix}sheet-${sheetIndex + 1}-remnant-${pieceIndex + 1}-${Math.round(piece.width)}x${Math.round(piece.height)}mm.dxf`;
 }
 
 export function useExport() {
@@ -50,6 +53,11 @@ export function useExport() {
   // A strip exports cut off at its used length (src/utils/stock.ts).
   const stockSheet = useStockSheet(isStrip ? (result?.sheets[0]?.placements ?? null) : null);
   const saveRemnantItem = useRemnantStore((s) => s.saveRemnantItem);
+  const remnantsOnShear = useRemnantStore((s) => s.remnantsOnShear);
+  // Exported files start with the project's name, or `nest-` while it has none.
+  const stem = fileNameStem(useProjectStore((s) => s.name));
+  const base = stem || 'nest';
+  const prefix = stem ? `${stem}-` : '';
 
   const canExport = result !== null && result.placed > 0;
 
@@ -68,11 +76,12 @@ export function useExport() {
           currentSheetConfig,
           (id) => geometryCache.get(id),
           0,
+          remnantsOnShear,
         );
         return { sheetIndex: i, remnant: rem };
       })
       .filter((entry) => entry.remnant?.isUsable && entry.remnant.primaryRemnant);
-  }, [result, currentSheetConfig]);
+  }, [result, currentSheetConfig, remnantsOnShear]);
 
   // `getRemnantsForSheets` is itself a stable useCallback reference, but
   // calling it directly here re-runs its real work (a calculateSheetRemnant
@@ -109,27 +118,27 @@ export function useExport() {
       // Viewport2D pager and CutTicketModal tab strip already use, so an
       // operator unzipping the bundle sees it before opening the file.
       const sheetFileSuffix = (i: number) =>
-        isMostlyRemnantSheet(calculateSheetMetrics(result.sheets[i], i, currentSheetConfig).grossYieldPct) ? '-remnant' : '';
+        isMostlyRemnantSheet(calculateSheetMetrics(result.sheets[i], i, currentSheetConfig, undefined, remnantsOnShear).grossYieldPct) ? '-remnant' : '';
       const sheetDxfOptions = (i: number) => ({ ...dxfOptions, remnantCuts: remnants.find((r) => r.sheetIndex === i)?.remnant?.cuts });
 
       if (exportFormat === 'dxf') {
         if (result.sheets.length === 1) {
           const dxf = writeDXF(result, fullParts, 0, sheetDxfOptions(0));
-          downloadFile(dxf, 'nest-sheet.dxf', 'application/dxf');
+          downloadFile(dxf, `${base}-sheet.dxf`, 'application/dxf');
         } else {
           const zip = new JSZip();
           result.sheets.forEach((_, i) => {
-            zip.file(`nest-sheet-${i + 1}${sheetFileSuffix(i)}.dxf`, writeDXF(result, fullParts, i, sheetDxfOptions(i)));
+            zip.file(`${base}-sheet-${i + 1}${sheetFileSuffix(i)}.dxf`, writeDXF(result, fullParts, i, sheetDxfOptions(i)));
           });
           // Also bundle reusable remnants into zip if present
           remnants.forEach(({ sheetIndex, remnant }) => {
             remnantPieces(remnant).forEach((piece, i) => {
-              zip.file(`remnants/${remnantFileName(sheetIndex, piece, i)}`, writeRemnantDXF(piece, currentSheetConfig, sheetIndex));
+              zip.file(`remnants/${remnantFileName(prefix, sheetIndex, piece, i)}`, writeRemnantDXF(piece, currentSheetConfig, sheetIndex));
               saveRemnantItem(piece, currentSheetConfig, sheetIndex);
             });
           });
           const archive = await zip.generateAsync({ type: 'arraybuffer' });
-          downloadFile(archive, 'nest-sheets-dxf.zip', 'application/zip');
+          downloadFile(archive, `${base}-sheets-dxf.zip`, 'application/zip');
         }
       } else {
         // SVG format
@@ -140,24 +149,25 @@ export function useExport() {
           tabConfig,
           commonLineCutting,
         };
+        const sheetSvgOptions = (i: number) => ({ ...svgOptions, remnantCuts: remnants.find((r) => r.sheetIndex === i)?.remnant?.cuts });
 
         if (result.sheets.length === 1) {
-          const svg = writeSVG(result, fullParts, 0, svgOptions);
-          downloadFile(svg, 'nest-sheet.svg', 'image/svg+xml');
+          const svg = writeSVG(result, fullParts, 0, sheetSvgOptions(0));
+          downloadFile(svg, `${base}-sheet.svg`, 'image/svg+xml');
         } else {
           const zip = new JSZip();
           result.sheets.forEach((_, i) => {
-            zip.file(`nest-sheet-${i + 1}${sheetFileSuffix(i)}.svg`, writeSVG(result, fullParts, i, svgOptions));
+            zip.file(`${base}-sheet-${i + 1}${sheetFileSuffix(i)}.svg`, writeSVG(result, fullParts, i, sheetSvgOptions(i)));
           });
           // Also bundle remnants as DXF in remnants folder
           remnants.forEach(({ sheetIndex, remnant }) => {
             remnantPieces(remnant).forEach((piece, i) => {
-              zip.file(`remnants/${remnantFileName(sheetIndex, piece, i)}`, writeRemnantDXF(piece, currentSheetConfig, sheetIndex));
+              zip.file(`remnants/${remnantFileName(prefix, sheetIndex, piece, i)}`, writeRemnantDXF(piece, currentSheetConfig, sheetIndex));
               saveRemnantItem(piece, currentSheetConfig, sheetIndex);
             });
           });
           const archive = await zip.generateAsync({ type: 'arraybuffer' });
-          downloadFile(archive, 'nest-sheets-svg.zip', 'application/zip');
+          downloadFile(archive, `${base}-sheets-svg.zip`, 'application/zip');
         }
       }
 
@@ -166,7 +176,7 @@ export function useExport() {
       setStatus('error');
       setError(err instanceof Error ? err.message : String(err));
     }
-  }, [result, parts, exportFormat, tabsEnabled, tabCount, tabWidthMM, commonLineCutting, getRemnantsForSheets, currentSheetConfig, saveRemnantItem]);
+  }, [result, parts, exportFormat, tabsEnabled, tabCount, tabWidthMM, commonLineCutting, getRemnantsForSheets, currentSheetConfig, saveRemnantItem, remnantsOnShear, base, prefix]);
 
   const exportRemnantsOnly = useCallback(async () => {
     const remnants = getRemnantsForSheets();
@@ -175,18 +185,18 @@ export function useExport() {
     const pieces = remnants.flatMap(({ sheetIndex, remnant }) => remnantPieces(remnant).map((piece, i) => ({ sheetIndex, piece, i })));
     if (pieces.length === 1) {
       const { sheetIndex, piece } = pieces[0];
-      downloadFile(writeRemnantDXF(piece, currentSheetConfig, sheetIndex), remnantFileName(sheetIndex, piece, 0), 'application/dxf');
+      downloadFile(writeRemnantDXF(piece, currentSheetConfig, sheetIndex), remnantFileName(prefix, sheetIndex, piece, 0), 'application/dxf');
       saveRemnantItem(piece, currentSheetConfig, sheetIndex);
     } else {
       const zip = new JSZip();
       pieces.forEach(({ sheetIndex, piece, i }) => {
-        zip.file(remnantFileName(sheetIndex, piece, i), writeRemnantDXF(piece, currentSheetConfig, sheetIndex));
+        zip.file(remnantFileName(prefix, sheetIndex, piece, i), writeRemnantDXF(piece, currentSheetConfig, sheetIndex));
         saveRemnantItem(piece, currentSheetConfig, sheetIndex);
       });
       const archive = await zip.generateAsync({ type: 'arraybuffer' });
-      downloadFile(archive, 'salvaged-remnants.zip', 'application/zip');
+      downloadFile(archive, `${prefix}salvaged-remnants.zip`, 'application/zip');
     }
-  }, [getRemnantsForSheets, currentSheetConfig, saveRemnantItem]);
+  }, [getRemnantsForSheets, currentSheetConfig, saveRemnantItem, prefix]);
 
   return {
     status,

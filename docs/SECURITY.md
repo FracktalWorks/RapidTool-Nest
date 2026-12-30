@@ -68,7 +68,7 @@ So the realistic attacks are: a hostile file that runs code, crashes or freezes 
 |---|---|---|
 | SVG | `export/svgWriter.ts` writes only numbers and fixed class names; nothing from a file or the user reaches it | Pass |
 | DXF | `dxf/writer.ts` and the remnant/common-cut writers write fixed layer names and numbers; no part or file name is written, so no group-code injection | Pass |
-| Download names | Fixed patterns (`nest-sheet-N.dxf`, `sheet-N-remnant-…`) | Pass |
+| Download names | Fixed patterns (`nest-sheet-N.dxf`, `sheet-N-remnant-…`). Since #1327 (2026-12-30) they start with the project name, typed by the user or read from an opened project file (`parseProjectFile` checks it is a string; `projectStore.setName` trims it and caps it at 100 characters), passed through `src/utils/fileNameStem.ts`: characters Windows and macOS refuse (`<>:"/\?*` and the vertical bar), control characters and invisible direction or zero-width characters removed (so a shared project file can't disguise an extension inside a ZIP), no leading or trailing dot or hyphen, at most 80 characters, counted by code point so a character is never cut in half (`tests/unit/fileNameStem.test.ts`). The name reaches only file names, the project file, the printed ticket's title and the page as React text, never the contents of a DXF or SVG | Pass |
 | Cut tickets | Part names rendered by React as text | Pass |
 
 ### Delivery

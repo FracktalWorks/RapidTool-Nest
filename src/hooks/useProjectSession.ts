@@ -40,6 +40,11 @@ import { bendLinesCache } from '@/stores/bendLinesCache';
 import { dxfFileCache, dxfLayerInfoCache, useLayerOverridesStore, useImportMessagesStore, useDxfReadingStore, cancelActiveDxfRead } from '@/stores/dxfFileCache';
 import type { LayerChoices } from '@/stores/dxfFileCache';
 import { mergeLayerInfo } from '@/features/import/utils/mergeLayerInfo';
+import { useProjectStore } from '@/stores/projectStore';
+import { fileNameStem } from '@/utils/fileNameStem';
+
+/** What every project file was named before names could be edited (#1327): a placeholder, not a name anyone chose. */
+const OLD_DEFAULT_PROJECT_NAME = 'Nest Project';
 
 const HISTORY_DEBOUNCE_MS = 500;
 
@@ -210,8 +215,8 @@ export function useProjectSession() {
       description: 'RapidTool Nest Project File',
     },
     parse: parseProjectFile,
-    getSnapshot: () => snapshotToFile(takeSnapshot(), 'Nest Project'),
-    suggestedName: () => 'nest-project',
+    getSnapshot: () => snapshotToFile(takeSnapshot(), useProjectStore.getState().name),
+    suggestedName: () => fileNameStem(useProjectStore.getState().name) || 'nest-project',
     onLoad: (file) => {
       // Built first: a file of the wrong shape throws here, before the flag
       // is set or anything is restored — a flag left set would stop undo
@@ -221,6 +226,7 @@ export function useProjectSession() {
       isRestoringRef.current = true;
       try {
         restoreSnapshot(snapshot);
+        useProjectStore.getState().setName(file.projectName === OLD_DEFAULT_PROJECT_NAME ? '' : file.projectName);
       } finally {
         isRestoringRef.current = false;
       }
@@ -260,10 +266,15 @@ export function useProjectSession() {
 
     const unsubParts = useNestStore.subscribe((state) => state.parts, onDocumentChanged);
     const unsubSheet = useSheetStore.subscribe(onDocumentChanged);
+    // A rename is saved with the file but isn't an undo step.
+    const unsubName = useProjectStore.subscribe((state, previous) => {
+      if (state.name !== previous.name && !isRestoringRef.current) fileSessionRef.current.markDirty();
+    });
 
     return () => {
       unsubParts();
       unsubSheet();
+      unsubName();
       clearTimeout(debounceRef.current);
     };
   }, [history, refreshFlags]);
@@ -302,7 +313,7 @@ export function useProjectSession() {
     refreshFlags();
   }, [history, refreshFlags, recordPending]);
 
-  /** Clears undo history and detaches the open file — for a full session Reset, so it can't silently overwrite a saved file with an empty project on the next autosave tick. */
+  /** Clears undo history and detaches the open file, for a full session Reset. Callers detach before clearing the stores too: autosave writes as soon as a change is marked. */
   const clearHistoryAndFile = useCallback(async () => {
     cancelPendingRecord();
     history.clear();

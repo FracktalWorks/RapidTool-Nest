@@ -17,5 +17,4 @@ The actual Nest-specific wiring — what a "snapshot" contains (`{ parts, outlin
 
 ## Known gaps
 
-- No project-name/rename UI yet (`useProjectSession.ts`'s `buildFile()` hard-codes a project name).
 - The native-OS file-picker round-trip (`New` → pick a location → close → reopen → resume-session prompt) could not be automated by headless-browser testing (no DOM to script for a real OS dialog) — verified via code review only as of the session that built this. A manual pass is recommended before relying on it in a real workflow.

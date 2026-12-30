@@ -28,6 +28,8 @@ import { useSheetStore } from '@/stores/sheetStore';
 import { useRemnantStore } from '@/stores/remnantStore';
 import { dxfFileCache, dxfLayerInfoCache, useLayerOverridesStore, useImportMessagesStore, cancelActiveDxfRead } from '@/stores/dxfFileCache';
 import { useProjectSession } from '@/hooks/useProjectSession';
+import { useProjectStore } from '@/stores/projectStore';
+import { ProjectNameField } from './ProjectNameField';
 
 const iconButtonClass = 'h-8 w-8 text-muted-foreground';
 
@@ -39,10 +41,14 @@ export function AppHeader() {
     if (!window.confirm('Reset the current session? This clears all imported parts, quantities, and sheet settings.')) {
       return;
     }
+    // First: autosave writes the moment a change is marked, so clearing the stores
+    // with the file still attached would overwrite the saved project with an empty one.
+    await fileSession.detach();
     cancelActiveDxfRead();
     useNestStore.getState().reset();
     useSheetStore.getState().resetSheet();
     useRemnantStore.getState().clearSavedRemnants();
+    useProjectStore.getState().setName('');
     useWorkflowStore.getState().reset();
     // dxfFileCache/layer overrides aren't owned by any of the stores above —
     // dxfFileCache accumulates every file ever uploaded, keyed by filename,
@@ -66,10 +72,12 @@ export function AppHeader() {
     if (!window.confirm('Start a new project? This clears all imported parts and sheet settings.')) {
       return;
     }
+    await fileSession.detach();
     cancelActiveDxfRead();
     useNestStore.getState().reset();
     useSheetStore.getState().resetSheet();
     useRemnantStore.getState().clearSavedRemnants();
+    useProjectStore.getState().setName('');
     useWorkflowStore.getState().reset();
     dxfFileCache.clear();
     dxfLayerInfoCache.clear();
@@ -110,7 +118,7 @@ export function AppHeader() {
         </Button>
       </div>
 
-      <div className="flex items-center gap-1.5">
+      <div className="flex min-w-0 items-center gap-1.5">
         {fileSession.needsPermission ? (
           <Button variant="outline" size="sm" onClick={fileSession.resumeSession} className="gap-1.5">
             <FolderOpen className="w-3.5 h-3.5" />
@@ -127,9 +135,16 @@ export function AppHeader() {
             <Button variant="ghost" size="icon" onClick={fileSession.save} aria-label="Save project" title="Save project" className={iconButtonClass}>
               <Save className="w-4 h-4" />
             </Button>
-            <span className="text-xs text-muted-foreground min-w-0 truncate max-w-40">{fileSession.fileName ?? 'Untitled'}</span>
+            <ProjectNameField />
+            {fileSession.fileName && <span className="text-xs text-muted-foreground min-w-0 truncate max-w-40">{fileSession.fileName}</span>}
             {statusLabel && (
               <span className={`text-xs ${fileSession.status === 'error' ? 'text-destructive' : 'text-muted-foreground'}`}>{statusLabel}</span>
+            )}
+            {/* A save picker that failed with no file attached has no status label to show it. */}
+            {!fileSession.fileName && fileSession.status === 'error' && fileSession.error && (
+              <span className="text-xs text-destructive min-w-0 truncate max-w-60" title={fileSession.error}>
+                {fileSession.error}
+              </span>
             )}
           </>
         ) : (
@@ -156,6 +171,7 @@ export function AppHeader() {
               <Download className="w-3.5 h-3.5" />
               Download project
             </Button>
+            <ProjectNameField />
             {fileSession.fileName && <span className="text-xs text-muted-foreground min-w-0 truncate max-w-40">{fileSession.fileName}</span>}
             {fileSession.status === 'error' && fileSession.error && (
               <span className="text-xs text-destructive min-w-0 truncate max-w-60" title={fileSession.error}>

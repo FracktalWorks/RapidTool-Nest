@@ -3,11 +3,15 @@
  * Formats a clean, high-density production document for CNC laser / plasma / waterjet
  * operators with sheet layout diagram, part manifest table, yield metrics, and QC signoff.
  */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Printer, X, FileText, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { Button } from '@rapidtool/cad-ui';
+import type { RemnantRect } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
+import { useRemnantStore } from '@/stores/remnantStore';
+import { useProjectStore } from '@/stores/projectStore';
+import { fileNameStem } from '@/utils/fileNameStem';
 import { useSheetStore } from '@/stores/sheetStore';
 import { useStockSheet } from '@/hooks/useStockSheet';
 import { buildFullParts } from '@/stores/buildFullParts';
@@ -26,22 +30,41 @@ export function CutTicketModal({ isOpen, onClose }: CutTicketModalProps) {
   const stockSheet = useStockSheet(isStrip ? (result?.sheets[0]?.placements ?? null) : null);
   const { width: sheetWidth, height: sheetHeight, spacing: sheetSpacing, borderGap: sheetBorderGap } = stockSheet;
   const [activeSheetIndex, setActiveSheetIndex] = useState(0);
+  const remnantsOnShear = useRemnantStore((s) => s.remnantsOnShear);
+  const projectName = useProjectStore((s) => s.name);
+  // The page's own title while the ticket's stands in for it during a print.
+  const pageTitleRef = useRef<string | null>(null);
+  const restorePageTitle = () => {
+    if (pageTitleRef.current === null) return;
+    document.title = pageTitleRef.current;
+    pageTitleRef.current = null;
+  };
+  // A print that never happens (printing blocked) fires no afterprint: closing the ticket puts the title back.
+  useEffect(() => {
+    if (!isOpen) restorePageTitle();
+    return restorePageTitle;
+  }, [isOpen]);
 
   const fullParts = useMemo(() => buildFullParts(parts), [parts]);
 
   const currentSheet = result?.sheets[activeSheetIndex];
   const sheetMetrics = useMemo(() => {
     if (!currentSheet) return null;
-    return calculateSheetMetrics(currentSheet, activeSheetIndex, stockSheet);
-  }, [currentSheet, activeSheetIndex, stockSheet]);
+    return calculateSheetMetrics(currentSheet, activeSheetIndex, stockSheet, undefined, remnantsOnShear);
+  }, [currentSheet, activeSheetIndex, stockSheet, remnantsOnShear]);
+
+  const remnant = sheetMetrics?.remnant?.isUsable ? sheetMetrics.remnant : null;
+  const remnantPieces = remnant
+    ? [remnant.primaryRemnant, remnant.secondaryRemnant].filter((piece): piece is RemnantRect => !!piece)
+    : [];
 
   // Every sheet's own yield, for the tab strip below — unlike `sheetMetrics`
   // above (just the active sheet), the tab strip shows all sheets at once so
   // it needs all of their yields to flag which ones are mostly leftover stock.
   const mostlyRemnantBySheet = useMemo(() => {
     if (!result) return [];
-    return result.sheets.map((sh, i) => isMostlyRemnantSheet(calculateSheetMetrics(sh, i, stockSheet).grossYieldPct));
-  }, [result, stockSheet]);
+    return result.sheets.map((sh, i) => isMostlyRemnantSheet(calculateSheetMetrics(sh, i, stockSheet, undefined, remnantsOnShear).grossYieldPct));
+  }, [result, stockSheet, remnantsOnShear]);
 
   // Placed count per part on current sheet & across all sheets
   const partStats = useMemo(() => {
@@ -69,7 +92,12 @@ export function CutTicketModal({ isOpen, onClose }: CutTicketModalProps) {
 
   if (!isOpen || !result) return null;
 
+  // The browser names a printed PDF after the page title: the ticket's, for as long as the print lasts.
   const handlePrint = () => {
+    const stem = fileNameStem(projectName);
+    if (pageTitleRef.current === null) pageTitleRef.current = document.title;
+    document.title = `${stem ? `${stem}-` : ''}cut-ticket-sheet-${activeSheetIndex + 1}`;
+    window.addEventListener('afterprint', restorePageTitle, { once: true });
     window.print();
   };
 
@@ -146,6 +174,11 @@ export function CutTicketModal({ isOpen, onClose }: CutTicketModalProps) {
                   JOB TRAVELLER
                 </span>
               </div>
+              {projectName && (
+                <p className="text-sm font-semibold text-foreground print:text-black mt-1" data-testid="ticket-project-name">
+                  {projectName}
+                </p>
+              )}
               <p className="text-xs text-muted-foreground print:text-gray-600 mt-1">
                 CNC Cutting & Fabrication Run Ticket · Generated {currentDate}
               </p>
@@ -256,10 +289,60 @@ export function CutTicketModal({ isOpen, onClose }: CutTicketModalProps) {
                       </g>
                     );
                   })}
+                  {remnantPieces.map((piece, i) => (
+                    <rect
+                      key={`piece-${i}`}
+                      x={piece.x}
+                      y={piece.y}
+                      width={piece.width}
+                      height={piece.height}
+                      fill="currentColor"
+                      stroke="none"
+                      className="text-fuchsia-500/10 print:text-gray-100"
+                    />
+                  ))}
+                  {remnant?.cuts.map((cut, i) => (
+                    <line
+                      key={`cut-${i}`}
+                      data-testid="ticket-remnant-cut"
+                      x1={cut.x1}
+                      y1={cut.y1}
+                      x2={cut.x2}
+                      y2={cut.y2}
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      strokeDasharray="6 4"
+                      vectorEffect="non-scaling-stroke"
+                      className="text-fuchsia-500 print:text-black"
+                    />
+                  ))}
                 </g>
               </svg>
             </div>
           </div>
+
+          {remnantPieces.length > 0 && (
+            <div className="space-y-1.5" data-testid="ticket-remnants">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold uppercase font-mono tracking-wider text-muted-foreground print:text-gray-600 text-[11px]">
+                  Remnant Pieces (Sheet #{activeSheetIndex + 1})
+                </span>
+                <span className="text-muted-foreground print:text-gray-500 font-mono text-[11px]">
+                  {remnantsOnShear ? 'Cut on a shear: straight through-cuts' : 'Cut free on the machine'} · dashed lines on the layout
+                </span>
+              </div>
+              <ul className="rounded border border-border print:border-gray-300 divide-y divide-border/60 print:divide-gray-200 font-mono text-[11px]">
+                {remnantPieces.map((piece, i) => (
+                  <li key={i} className="flex items-center justify-between py-1.5 px-3">
+                    <span className="font-semibold">R-{i + 1}: {Math.round(piece.width)} × {Math.round(piece.height)} mm</span>
+                    <span className="text-muted-foreground print:text-gray-600">
+                      {(piece.areaMM2 / 1_000_000).toFixed(2)} m² · lower-left corner at x {Math.round(piece.x)}, y {Math.round(piece.y)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {/* Part Manifest Table */}
           <div className="space-y-1.5">
