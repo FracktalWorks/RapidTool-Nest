@@ -3,13 +3,15 @@
  * Formats a clean, high-density production document for CNC laser / plasma / waterjet
  * operators with sheet layout diagram, part manifest table, yield metrics, and QC signoff.
  */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Printer, X, FileText, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { Button } from '@rapidtool/cad-ui';
 import type { RemnantRect } from '@rapidtool/nest-core';
 import { useNestStore } from '@/stores/nestStore';
 import { useRemnantStore } from '@/stores/remnantStore';
+import { useProjectStore } from '@/stores/projectStore';
+import { fileNameStem } from '@/utils/fileNameStem';
 import { useSheetStore } from '@/stores/sheetStore';
 import { useStockSheet } from '@/hooks/useStockSheet';
 import { buildFullParts } from '@/stores/buildFullParts';
@@ -29,6 +31,19 @@ export function CutTicketModal({ isOpen, onClose }: CutTicketModalProps) {
   const { width: sheetWidth, height: sheetHeight, spacing: sheetSpacing, borderGap: sheetBorderGap } = stockSheet;
   const [activeSheetIndex, setActiveSheetIndex] = useState(0);
   const remnantsOnShear = useRemnantStore((s) => s.remnantsOnShear);
+  const projectName = useProjectStore((s) => s.name);
+  // The page's own title while the ticket's stands in for it during a print.
+  const pageTitleRef = useRef<string | null>(null);
+  const restorePageTitle = () => {
+    if (pageTitleRef.current === null) return;
+    document.title = pageTitleRef.current;
+    pageTitleRef.current = null;
+  };
+  // A print that never happens (printing blocked) fires no afterprint: closing the ticket puts the title back.
+  useEffect(() => {
+    if (!isOpen) restorePageTitle();
+    return restorePageTitle;
+  }, [isOpen]);
 
   const fullParts = useMemo(() => buildFullParts(parts), [parts]);
 
@@ -77,7 +92,12 @@ export function CutTicketModal({ isOpen, onClose }: CutTicketModalProps) {
 
   if (!isOpen || !result) return null;
 
+  // The browser names a printed PDF after the page title: the ticket's, for as long as the print lasts.
   const handlePrint = () => {
+    const stem = fileNameStem(projectName);
+    if (pageTitleRef.current === null) pageTitleRef.current = document.title;
+    document.title = `${stem ? `${stem}-` : ''}cut-ticket-sheet-${activeSheetIndex + 1}`;
+    window.addEventListener('afterprint', restorePageTitle, { once: true });
     window.print();
   };
 
@@ -154,6 +174,11 @@ export function CutTicketModal({ isOpen, onClose }: CutTicketModalProps) {
                   JOB TRAVELLER
                 </span>
               </div>
+              {projectName && (
+                <p className="text-sm font-semibold text-foreground print:text-black mt-1" data-testid="ticket-project-name">
+                  {projectName}
+                </p>
+              )}
               <p className="text-xs text-muted-foreground print:text-gray-600 mt-1">
                 CNC Cutting & Fabrication Run Ticket · Generated {currentDate}
               </p>

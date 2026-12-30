@@ -13,6 +13,8 @@ import { useNestStore } from '@/stores/nestStore';
 import { useStockSheet, useStockState } from '@/hooks/useStockSheet';
 import { useInspectStore } from '@/stores/inspectStore';
 import { useRemnantStore } from '@/stores/remnantStore';
+import { useProjectStore } from '@/stores/projectStore';
+import { fileNameStem } from '@/utils/fileNameStem';
 import { geometryCache } from '@/stores/geometryCache';
 import { holesCache } from '@/stores/holesCache';
 import { bendLinesCache } from '@/stores/bendLinesCache';
@@ -47,6 +49,7 @@ export function ReviewStepContent() {
   const saveRemnantItem = useRemnantStore((s) => s.saveRemnantItem);
   const remnantsOnShear = useRemnantStore((s) => s.remnantsOnShear);
   const setRemnantsOnShear = useRemnantStore((s) => s.setRemnantsOnShear);
+  const fileStem = fileNameStem(useProjectStore((s) => s.name));
 
   const metrics = useMemo(
     () => calculateJobMetrics(result, sheet, remnantsOnShear),
@@ -79,7 +82,7 @@ export function ReviewStepContent() {
     const dxf = writeRemnantDXF(remnant, sheet, sheetIdx);
     downloadFile(
       dxf,
-      `sheet-${sheetIdx + 1}-remnant-${Math.round(remnant.width)}x${Math.round(remnant.height)}.dxf`,
+      `${fileStem ? `${fileStem}-` : ''}sheet-${sheetIdx + 1}-remnant-${Math.round(remnant.width)}x${Math.round(remnant.height)}.dxf`,
       'application/dxf',
     );
     saveRemnantItem(remnant, sheet, sheetIdx);

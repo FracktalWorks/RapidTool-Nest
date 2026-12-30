@@ -170,7 +170,7 @@ export class FileAutoSave<TFile> {
     } catch (err) {
       // AbortError = user cancelled — not an error
       if (err instanceof Error && err.name === 'AbortError') return null;
-      this._setStatus('error', `Couldn't open the project: ${err instanceof Error ? err.message : String(err)}`);
+      this._setStatus('error', `Couldn't save the project: ${err instanceof Error ? err.message : String(err)}`);
       return null;
     }
   }
